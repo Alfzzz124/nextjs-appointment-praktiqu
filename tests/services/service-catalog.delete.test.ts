@@ -15,7 +15,12 @@ const write = vi.hoisted(() => ({
 }));
 vi.mock('@/repositories/wp/services.write', () => write);
 
-const staticData = vi.hoisted(() => ({ findServiceTypeById: vi.fn() }));
+const staticData = vi.hoisted(() => ({
+  findServiceTypeForClinic: vi.fn(),
+  findServiceTypeByLabelForClinic: vi.fn(),
+  serviceTypeValueTaken: vi.fn(),
+  createClinicServiceType: vi.fn(),
+}));
 vi.mock('@/repositories/wp/static-data.repo', () => staticData);
 
 const logging = vi.hoisted(() => ({ audit: vi.fn() }));

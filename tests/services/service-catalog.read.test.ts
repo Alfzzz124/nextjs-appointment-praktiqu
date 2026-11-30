@@ -20,7 +20,7 @@ vi.mock('@/repositories/wp/services.write', () => ({
   softDeleteMapping: vi.fn(),
   countBlockingAppointments: vi.fn(),
 }));
-vi.mock('@/repositories/wp/static-data.repo', () => ({ findServiceTypeById: vi.fn() }));
+vi.mock('@/repositories/wp/static-data.repo', () => ({ findServiceTypeForClinic: vi.fn() }));
 vi.mock('@/lib/logging', () => ({ audit: vi.fn() }));
 
 import { listServices, getService } from '@/services/service-catalog/service';

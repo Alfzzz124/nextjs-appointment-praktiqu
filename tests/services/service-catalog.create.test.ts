@@ -16,7 +16,12 @@ const write = vi.hoisted(() => ({
 }));
 vi.mock('@/repositories/wp/services.write', () => write);
 
-const staticData = vi.hoisted(() => ({ findServiceTypeById: vi.fn() }));
+const staticData = vi.hoisted(() => ({
+  findServiceTypeForClinic: vi.fn(),
+  findServiceTypeByLabelForClinic: vi.fn(),
+  serviceTypeValueTaken: vi.fn(),
+  createClinicServiceType: vi.fn(),
+}));
 vi.mock('@/repositories/wp/static-data.repo', () => staticData);
 
 const logging = vi.hoisted(() => ({ audit: vi.fn() }));
@@ -47,10 +52,10 @@ const category = {
 
 beforeEach(() => {
   Object.values(write).forEach((f) => f.mockReset());
-  staticData.findServiceTypeById.mockReset();
+  staticData.findServiceTypeForClinic.mockReset();
   logging.audit.mockReset();
 
-  staticData.findServiceTypeById.mockResolvedValue(category);
+  staticData.findServiceTypeForClinic.mockResolvedValue(category);
   write.doctorsMappedToClinic.mockResolvedValue([8100001n, 8100002n]);
   write.findConflictingMapping.mockResolvedValue(null);
   write.findCatalogueByNameAndType.mockResolvedValue(null);
@@ -102,7 +107,7 @@ describe('createService', () => {
   });
 
   it('rejects an unknown category with a validation error', async () => {
-    staticData.findServiceTypeById.mockResolvedValue(null);
+    staticData.findServiceTypeForClinic.mockResolvedValue(null);
     await expectError(() => createService(input, 3, 'actor-1'), 'validation');
     expect(write.createServiceWithMappings).not.toHaveBeenCalled();
   });

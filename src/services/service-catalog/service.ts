@@ -30,7 +30,13 @@ import {
   type OptionPlan,
   type WantedOption,
 } from './duration-options';
-import { findServiceTypeById } from '@/repositories/wp/static-data.repo';
+import {
+  createClinicServiceType,
+  findServiceTypeByLabelForClinic,
+  findServiceTypeForClinic,
+  serviceTypeValueTaken,
+  type ServiceTypeRow,
+} from '@/repositories/wp/static-data.repo';
 import { idrFromUsd, parseUsdInput, readUsdPrice, withUsdPrice } from '@/repositories/wp/usd-price-marker';
 import {
   resolveClinicPayment,
@@ -298,20 +304,91 @@ export type CreatedService = {
   mappings: Array<{ id: number; doctorId: number }>;
 };
 
+type ResolvedCategory = { type: string; json: string; category: ServiceCategory };
+
 /**
- * Resolve `categoryId` into the two things the catalogue row needs: the `type` string
- * and the JSON snapshot KiviCare keeps beside it.
+ * What a request's service type comes to, decided before anything is written.
+ *
+ * `existing`: a type the clinic may already use. `new`: a typed name nobody at this clinic
+ * has used yet. Its `type` value is reserved now, so the catalogue lookups run on it, but
+ * the row itself is only made by `settleCategory`, once every check has passed. A
+ * rejected request must not leave a stray type in the clinic's list.
  */
-async function resolveCategory(categoryId: number): Promise<{ type: string; json: string; category: ServiceCategory }> {
-  const row = await findServiceTypeById(BigInt(categoryId));
+type CategoryPlan =
+  | ({ kind: 'existing' } & ResolvedCategory)
+  | { kind: 'new'; type: string; label: string };
+
+function resolvedFrom(row: ServiceTypeRow): ResolvedCategory {
+  const category: ServiceCategory = { id: Number(row.id), label: row.label, value: row.value };
+  return { type: row.value ?? '', json: JSON.stringify(category), category };
+}
+
+/**
+ * The `value` for a new type: KiviCare-style snake case of the label. Never one already
+ * in use — see `serviceTypeValueTaken` — so a clash gets the clinic id appended.
+ */
+export function typeValueBase(label: string): string {
+  const slug = label
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80)
+    .replace(/_+$/, '');
+  return slug || 'jenis_layanan';
+}
+
+async function freeTypeValue(label: string, clinicId: bigint): Promise<string> {
+  const base = typeValueBase(label);
+  const candidates = [base, `${base}_k${clinicId}`];
+  for (let n = 2; n <= 20; n++) candidates.push(`${base}_k${clinicId}_${n}`);
+  for (const value of candidates) {
+    if (!(await serviceTypeValueTaken(value))) return value;
+  }
+  throw {
+    _tag: 'validation',
+    errors: { categoryName: ['Too many service types with this name. Pick one from the list.'] },
+  } satisfies ServiceCatalogError;
+}
+
+/**
+ * Resolve `categoryId` (picked) or `categoryName` (typed) for `clinicId`.
+ *
+ * A picked id must be built in or the clinic's own; another clinic's type answers the same
+ * "unknown" as a missing one. A typed name reuses a visible type with the same label,
+ * ignoring case, so "konseling online" lands on "Konseling Online".
+ */
+async function planCategory(
+  ref: { categoryId?: number; categoryName?: string },
+  clinicId: bigint,
+): Promise<CategoryPlan> {
+  if (ref.categoryName !== undefined) {
+    const found = await findServiceTypeByLabelForClinic(ref.categoryName, clinicId);
+    if (found) return { kind: 'existing', ...resolvedFrom(found) };
+    return { kind: 'new', label: ref.categoryName, type: await freeTypeValue(ref.categoryName, clinicId) };
+  }
+  const row = await findServiceTypeForClinic(BigInt(ref.categoryId!), clinicId);
   if (!row) {
     throw {
       _tag: 'validation',
       errors: { categoryId: ['Unknown service category'] },
     } satisfies ServiceCatalogError;
   }
-  const category: ServiceCategory = { id: Number(row.id), label: row.label, value: row.value };
-  return { type: row.value ?? '', json: JSON.stringify(category), category };
+  return { kind: 'existing', ...resolvedFrom(row) };
+}
+
+/** Make the planned type real, if it is new. Call only once nothing can reject the request. */
+async function settleCategory(plan: CategoryPlan, clinicId: bigint, actorId: string): Promise<ResolvedCategory> {
+  if (plan.kind === 'existing') return { type: plan.type, json: plan.json, category: plan.category };
+  const row = await createClinicServiceType({ label: plan.label, value: plan.type, clinicId, createdBy: actorId });
+  await audit('service_type.created', {
+    userId: actorId,
+    resource: 'service_type',
+    resourceId: String(row.id),
+    metadata: { label: plan.label, value: plan.type, clinicId: Number(clinicId) },
+  });
+  return resolvedFrom(row);
 }
 
 /**
@@ -372,7 +449,7 @@ export async function createService(
   clinicId: number,
   actorId: string,
 ): Promise<CreatedService> {
-  const { type, json, category } = await resolveCategory(input.categoryId);
+  const categoryPlan = await planCategory(input, BigInt(clinicId));
 
   // A duplicate id (`doctorIds: [5, 5]`) would otherwise insert twin mapping rows: the
   // table has no unique constraint, and `findConflictingMapping` only catches conflicts
@@ -407,6 +484,9 @@ export async function createService(
   // Harga dolar ditolak lebih dulu dengan 422 kalau kliniknya tidak memenuhi syarat,
   // sebelum satu baris pun dibuat.
   const { charges: price, extra } = priceWrite(input, null, await resolveClinicPayment(clinicId));
+
+  // Every rejection is behind us: a typed type that is new becomes real only now.
+  const { type, json, category } = await settleCategory(categoryPlan, clinic, actorId);
 
   // The catalogue is global, so an identical name+type from another clinic is reused
   // rather than duplicated — this is KiviCare's own behaviour. The reuse decision stays
@@ -505,20 +585,27 @@ export async function updateService(
   // `(name, type)`, `findCatalogueByNameAndType` could hand back a *different* row than
   // `existing.serviceId` and silently repoint the mapping away from it. When the current
   // category can't be determined (missing or unparseable snapshot), any supplied
-  // `categoryId` counts as a change, since we cannot prove otherwise.
+  // `categoryId` counts as a change, since we cannot prove otherwise. An echo is not even
+  // looked up: the current type may since have been deactivated, and re-saving the form
+  // must still work. A typed `categoryName` that lands on the current type is a no-op too.
   const currentCategory = parseServiceCategory(existing.category);
-  const recategorising =
-    input.categoryId !== undefined &&
-    (currentCategory === null || input.categoryId !== currentCategory.id);
+  const echoesCurrent =
+    input.categoryId !== undefined && currentCategory !== null && input.categoryId === currentCategory.id;
 
   // ---- Decide everything; write nothing yet. A rejection must leave no trace. ----
 
-  const resolved = recategorising ? await resolveCategory(input.categoryId!) : null;
+  const categoryPlan =
+    (input.categoryId !== undefined && !echoesCurrent) || input.categoryName !== undefined
+      ? await planCategory(input, existing.clinicId)
+      : null;
+  const recategorising =
+    categoryPlan !== null &&
+    !(categoryPlan.kind === 'existing' && currentCategory !== null && categoryPlan.category.id === currentCategory.id);
+
   // The catalogue row's identity is name *and* type, so changing either means finding
   // or creating a different row — for the parent and, below, for every option.
   const name = input.name ?? existing.name;
-  const type = resolved?.type ?? existing.type ?? '';
-  const categoryJson = resolved?.json ?? existing.category;
+  const type = (recategorising ? categoryPlan!.type : null) ?? existing.type ?? '';
 
   let parentReuse: bigint | null = null;
   if (renaming || recategorising) {
@@ -618,6 +705,11 @@ export async function updateService(
   }
 
   // ---- Write. Catalogue rows first (harmless if left unused), then one transaction. ----
+
+  // A typed new type becomes real here, and only here: every rejection is behind us.
+  const categoryJson = recategorising
+    ? (await settleCategory(categoryPlan!, existing.clinicId, actorId)).json
+    : existing.category;
 
   if (renaming || recategorising) {
     patch.serviceId =

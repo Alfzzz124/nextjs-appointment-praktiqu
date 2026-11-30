@@ -18,6 +18,22 @@ const priceSchema = z.number().min(0, 'Price cannot be negative');
 const idSchema = z.number().int().positive();
 
 /**
+ * A service type the user typed instead of picking (2026-11-30). Runs of spaces collapse
+ * to one, so "Sesi  Online" and "Sesi Online" are the same type. Resolved in service.ts:
+ * an existing type visible to the clinic with the same label (ignoring case) is reused,
+ * otherwise a new one is made for that clinic only.
+ */
+const categoryNameSchema = z
+  .string()
+  .transform((v) => v.replace(/\s+/g, ' ').trim())
+  .pipe(
+    z
+      .string()
+      .min(2, 'Service type must be 2 to 100 characters')
+      .max(100, 'Service type must be 2 to 100 characters'),
+  );
+
+/**
  * Harga dolar: STRING desimal polos, maksimal 2 desimal, 0–100.000.
  *
  * String dan bukan angka supaya format masukan dan format penyimpanan punya satu aturan
@@ -47,6 +63,29 @@ function onePrice(required: boolean) {
 }
 
 /**
+ * `categoryId` (pick from the list) and `categoryName` (type a new one) are alternatives.
+ * Both at once would mean guessing which the user meant.
+ */
+function oneCategory(required: boolean) {
+  return (v: { categoryId?: number; categoryName?: string }, ctx: z.RefinementCtx) => {
+    if (v.categoryId !== undefined && v.categoryName !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['categoryName'],
+        message: 'Send categoryId or categoryName, not both',
+      });
+    }
+    if (required && v.categoryId === undefined && v.categoryName === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['categoryId'],
+        message: 'Pick a service type or type a new one',
+      });
+    }
+  };
+}
+
+/**
  * One duration option in a PUT. Same bounds as the service's own duration and price.
  * `id` is the option's mapping id; absent means "create".
  */
@@ -66,7 +105,8 @@ export const durationOptionInputSchema = z
  */
 export const createServiceSchema = z.object({
   name: nameSchema,
-  categoryId: idSchema,
+  categoryId: idSchema.optional(),
+  categoryName: categoryNameSchema.optional(),
   price: priceSchema.optional(),
   /** Hanya untuk klinik internasional berkurs; lihat `priceWrite` di service.ts. */
   priceUsd: priceUsdSchema.optional(),
@@ -80,7 +120,9 @@ export const createServiceSchema = z.object({
   telemedService: z.enum(['yes', 'no']).default('no'),
   status: flag.default(1),
   isPublic: flag.default(1),
-}).superRefine(onePrice(true));
+})
+  .superRefine(onePrice(true))
+  .superRefine(oneCategory(true));
 
 /**
  * `doctorIds` and `clinicId` are absent on purpose. Moving a service to another
@@ -91,6 +133,7 @@ export const updateServiceSchema = z
   .object({
     name: nameSchema.optional(),
     categoryId: idSchema.optional(),
+    categoryName: categoryNameSchema.optional(),
     price: priceSchema.optional(),
     /**
      * Mengirim `price` rupiah ke layanan yang sudah ber-harga-dolar MEMBUANG harga
@@ -108,6 +151,7 @@ export const updateServiceSchema = z
     durationOptions: z.array(durationOptionInputSchema).max(50).optional(),
   })
   .superRefine(onePrice(false))
+  .superRefine(oneCategory(false))
   .refine((v) => Object.keys(v).length > 0, { message: 'At least one field is required' });
 
 /**
@@ -196,7 +240,15 @@ export const createdServiceSchema = z.object({
 });
 
 export const serviceCategoryListSchema = z.object({
-  categories: z.array(serviceCategorySchema),
+  categories: z.array(
+    serviceCategorySchema.extend({
+      clinicId: z
+        .number()
+        .int()
+        .nullable()
+        .describe('null = built in, shown to every clinic; otherwise the only clinic that may use it'),
+    }),
+  ),
 });
 
 export const deleteServiceResponseSchema = z.object({ ok: z.literal(true) });

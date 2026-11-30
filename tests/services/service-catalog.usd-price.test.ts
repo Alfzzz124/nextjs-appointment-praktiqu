@@ -21,7 +21,7 @@ vi.mock('@/repositories/wp/services.write', () => ({
   countBlockingAppointments: vi.fn().mockResolvedValue(0),
 }));
 vi.mock('@/repositories/wp/static-data.repo', () => ({
-  findServiceTypeById: vi.fn().mockResolvedValue({ id: 1n, label: 'Konseling', value: 'psychology_services' }),
+  findServiceTypeForClinic: vi.fn().mockResolvedValue({ id: 1n, label: 'Konseling', value: 'psychology_services' }),
 }));
 vi.mock('@/services/payments/clinic-payment.service', () => ({
   resolveClinicPayment: vi.fn(),

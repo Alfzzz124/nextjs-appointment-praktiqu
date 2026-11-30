@@ -15,7 +15,12 @@ const write = vi.hoisted(() => ({
 }));
 vi.mock('@/repositories/wp/services.write', () => write);
 
-const staticData = vi.hoisted(() => ({ findServiceTypeById: vi.fn() }));
+const staticData = vi.hoisted(() => ({
+  findServiceTypeForClinic: vi.fn(),
+  findServiceTypeByLabelForClinic: vi.fn(),
+  serviceTypeValueTaken: vi.fn(),
+  createClinicServiceType: vi.fn(),
+}));
 vi.mock('@/repositories/wp/static-data.repo', () => staticData);
 
 const logging = vi.hoisted(() => ({ audit: vi.fn() }));
@@ -49,7 +54,7 @@ beforeEach(() => {
   repo.findMappingById.mockReset();
   repo.listOptionRowsOf.mockReset();
   repo.listOptionRowsOf.mockResolvedValue([]);
-  staticData.findServiceTypeById.mockReset();
+  staticData.findServiceTypeForClinic.mockReset();
   logging.audit.mockReset();
 
   repo.findMappingById.mockResolvedValue(row);
@@ -79,7 +84,7 @@ describe('updateService', () => {
   });
 
   it('repoints to an existing catalogue row on rename instead of renaming it', async () => {
-    staticData.findServiceTypeById.mockResolvedValue({
+    staticData.findServiceTypeForClinic.mockResolvedValue({
       id: 7n, label: 'Psychology Services', value: 'psychology_services',
     });
     write.findCatalogueByNameAndType.mockResolvedValue({ id: 909n });
@@ -91,7 +96,7 @@ describe('updateService', () => {
   });
 
   it('creates a new catalogue row when the new name and type are unknown', async () => {
-    staticData.findServiceTypeById.mockResolvedValue({
+    staticData.findServiceTypeForClinic.mockResolvedValue({
       id: 7n, label: 'Psychology Services', value: 'psychology_services',
     });
     write.findCatalogueByNameAndType.mockResolvedValue(null);
@@ -109,7 +114,7 @@ describe('updateService', () => {
   });
 
   it('seeds a new catalogue row with the new price when renaming and changing price together', async () => {
-    staticData.findServiceTypeById.mockResolvedValue({
+    staticData.findServiceTypeForClinic.mockResolvedValue({
       id: 7n, label: 'Psychology Services', value: 'psychology_services',
     });
     write.findCatalogueByNameAndType.mockResolvedValue(null);
@@ -124,7 +129,7 @@ describe('updateService', () => {
   });
 
   it('repoints on a category change even when the name is unchanged', async () => {
-    staticData.findServiceTypeById.mockResolvedValue({
+    staticData.findServiceTypeForClinic.mockResolvedValue({
       id: 9n, label: 'Assessment', value: 'assessment',
     });
     write.findCatalogueByNameAndType.mockResolvedValue(null);
@@ -143,14 +148,14 @@ describe('updateService', () => {
     // as a no-op change (not a recategorise) means no catalogue lookup at all, since a
     // duplicate (name, type) row could otherwise get picked and the mapping silently
     // repointed away from the row it is already on.
-    expect(staticData.findServiceTypeById).not.toHaveBeenCalled();
+    expect(staticData.findServiceTypeForClinic).not.toHaveBeenCalled();
     expect(write.findCatalogueByNameAndType).not.toHaveBeenCalled();
     expect(write.createCatalogue).not.toHaveBeenCalled();
     expect(parentPatch()).toEqual({});
   });
 
   it('still repoints when the given categoryId differs from the current category', async () => {
-    staticData.findServiceTypeById.mockResolvedValue({
+    staticData.findServiceTypeForClinic.mockResolvedValue({
       id: 9n, label: 'Assessment', value: 'assessment',
     });
     write.findCatalogueByNameAndType.mockResolvedValue({ id: 303n });
@@ -163,7 +168,7 @@ describe('updateService', () => {
 
   it('repoints when categoryId is supplied and the existing category cannot be parsed', async () => {
     repo.findMappingById.mockResolvedValue({ ...row, category: null });
-    staticData.findServiceTypeById.mockResolvedValue({
+    staticData.findServiceTypeForClinic.mockResolvedValue({
       id: 7n, label: 'Psychology Services', value: 'psychology_services',
     });
     write.findCatalogueByNameAndType.mockResolvedValue({ id: 909n });
@@ -178,7 +183,7 @@ describe('updateService', () => {
   });
 
   it('rejects a rename that collides with another service of the same professional', async () => {
-    staticData.findServiceTypeById.mockResolvedValue({
+    staticData.findServiceTypeForClinic.mockResolvedValue({
       id: 7n, label: 'Psychology Services', value: 'psychology_services',
     });
     write.findConflictingMapping.mockResolvedValue({ mappingId: 600n, doctorId: 8100001n });
@@ -191,7 +196,7 @@ describe('updateService', () => {
   });
 
   it('excludes the row being edited from the collision check', async () => {
-    staticData.findServiceTypeById.mockResolvedValue({
+    staticData.findServiceTypeForClinic.mockResolvedValue({
       id: 7n, label: 'Psychology Services', value: 'psychology_services',
     });
     write.findCatalogueByNameAndType.mockResolvedValue({ id: 909n });
@@ -204,7 +209,7 @@ describe('updateService', () => {
   });
 
   it('rejects an unknown category', async () => {
-    staticData.findServiceTypeById.mockResolvedValue(null);
+    staticData.findServiceTypeForClinic.mockResolvedValue(null);
 
     await expectError(() => updateService(501, { categoryId: 99 }, clinicAdmin, 'actor-1'), 'validation');
   });
