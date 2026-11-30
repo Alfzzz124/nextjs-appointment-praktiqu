@@ -6,9 +6,13 @@
  * duplicates the specializations as `specialties` + `_DoctorToSpecialty`, which should
  * not exist — see docs/architecture/shadow-tables-audit.md.
  *
- * Reads only. Writes go through the praktiqu-endpoint plugin's REST layer (D1).
+ * Reads only, with one exception: a clinic's own service types (`createClinicServiceType`
+ * below), which are plain rows KiviCare itself would write. Every other write goes through
+ * the praktiqu-endpoint plugin's REST layer (D1).
  */
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { lastInsertId } from '@/lib/last-insert-id';
 
 /** The `type` vocabulary KiviCare writes. */
 export const STATIC_DATA_TYPE = {
@@ -117,4 +121,152 @@ export async function findServiceTypeById(id: bigint): Promise<WpStaticData | nu
     select: SELECT,
   });
   return row ? toStaticData(row as StaticDataRow) : null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Jenis layanan per klinik — service_type_clinics                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A `service_type` row plus who may see it. `clinicId` null = built in, shown to every
+ * clinic; otherwise the one clinic that typed it (prisma/manual/2026-11-30-service-type-clinics.sql).
+ */
+export type ServiceTypeRow = {
+  id: bigint;
+  label: string | null;
+  value: string | null;
+  clinicId: bigint | null;
+};
+
+type RawServiceTypeRow = {
+  id: bigint | number;
+  label: string | null;
+  value: string | null;
+  clinicId: bigint | number | null;
+};
+
+function toServiceTypeRow(r: RawServiceTypeRow): ServiceTypeRow {
+  return {
+    id: BigInt(r.id),
+    label: r.label,
+    value: r.value,
+    clinicId: r.clinicId === null ? null : BigInt(r.clinicId),
+  };
+}
+
+/**
+ * MySQL 1146 "Table doesn't exist", as Prisma wraps it for raw queries.
+ *
+ * The table is created by hand per environment. A backend deployed before that SQL must
+ * still list the built-in types — the service form is useless without them — so reads
+ * fall back to "every type is built in", which is exactly the behaviour before this table.
+ */
+function isMissingTable(err: unknown): boolean {
+  const e = err as { code?: string; meta?: { code?: string; message?: string }; message?: string };
+  const text = `${e?.meta?.message ?? ''} ${e?.message ?? ''}`;
+  return /service_type_clinics/.test(text) && (e?.meta?.code === '1146' || /doesn't exist/.test(text));
+}
+
+/**
+ * Active service types visible to the given clinics: the built-in ones plus those the
+ * clinics typed themselves. `'all'` (super admin with no clinic picked) returns every one.
+ */
+export async function listServiceTypesForClinics(clinicIds: bigint[] | 'all'): Promise<ServiceTypeRow[]> {
+  const visible =
+    clinicIds === 'all'
+      ? Prisma.sql`1 = 1`
+      : clinicIds.length === 0
+        ? Prisma.sql`stc.clinicId IS NULL`
+        : Prisma.sql`(stc.clinicId IS NULL OR stc.clinicId IN (${Prisma.join(clinicIds)}))`;
+  try {
+    const rows = await prisma.$queryRaw<RawServiceTypeRow[]>`
+      SELECT sd.id, sd.label, sd.value, stc.clinicId
+      FROM wp_kc_static_data sd
+      LEFT JOIN service_type_clinics stc ON stc.staticDataId = sd.id
+      WHERE sd.type = ${STATIC_DATA_TYPE.SERVICE_TYPE} AND sd.status = 1 AND ${visible}
+      ORDER BY sd.label ASC, sd.id ASC`;
+    return rows.map(toServiceTypeRow);
+  } catch (err) {
+    if (!isMissingTable(err)) throw err;
+    const rows = await listServiceTypes();
+    return rows.map((r) => ({ id: r.id, label: r.label, value: r.value, clinicId: null }));
+  }
+}
+
+/**
+ * One active service type, only if `clinicId` may use it: built in, or typed by that
+ * clinic. A type another clinic typed answers null, as if it did not exist.
+ */
+export async function findServiceTypeForClinic(id: bigint, clinicId: bigint): Promise<ServiceTypeRow | null> {
+  try {
+    const rows = await prisma.$queryRaw<RawServiceTypeRow[]>`
+      SELECT sd.id, sd.label, sd.value, stc.clinicId
+      FROM wp_kc_static_data sd
+      LEFT JOIN service_type_clinics stc ON stc.staticDataId = sd.id
+      WHERE sd.id = ${id} AND sd.type = ${STATIC_DATA_TYPE.SERVICE_TYPE} AND sd.status = 1
+        AND (stc.clinicId IS NULL OR stc.clinicId = ${clinicId})
+      LIMIT 1`;
+    return rows.length ? toServiceTypeRow(rows[0]) : null;
+  } catch (err) {
+    if (!isMissingTable(err)) throw err;
+    const row = await findServiceTypeById(id);
+    return row ? { id: row.id, label: row.label, value: row.value, clinicId: null } : null;
+  }
+}
+
+/**
+ * An active type visible to `clinicId` whose label equals `label`, ignoring case and
+ * surrounding spaces — so typing "konseling online" picks the existing "Konseling Online"
+ * instead of making a twin. A built-in type wins over the clinic's own.
+ */
+export async function findServiceTypeByLabelForClinic(label: string, clinicId: bigint): Promise<ServiceTypeRow | null> {
+  const rows = await prisma.$queryRaw<RawServiceTypeRow[]>`
+    SELECT sd.id, sd.label, sd.value, stc.clinicId
+    FROM wp_kc_static_data sd
+    LEFT JOIN service_type_clinics stc ON stc.staticDataId = sd.id
+    WHERE sd.type = ${STATIC_DATA_TYPE.SERVICE_TYPE} AND sd.status = 1
+      AND LOWER(TRIM(sd.label)) = LOWER(${label})
+      AND (stc.clinicId IS NULL OR stc.clinicId = ${clinicId})
+    ORDER BY (stc.clinicId IS NULL) DESC, sd.id ASC
+    LIMIT 1`;
+  return rows.length ? toServiceTypeRow(rows[0]) : null;
+}
+
+/**
+ * Is `value` already some service type's value, at any status and any clinic?
+ *
+ * `wp_kc_services.type` joins to `value`, and a catalogue row is reused by name + type,
+ * so two clinics' types sharing a value would share catalogue rows — and the second
+ * clinic's service would carry the first clinic's label.
+ */
+export async function serviceTypeValueTaken(value: string): Promise<boolean> {
+  const n = await prisma.kcStaticData.count({ where: { type: STATIC_DATA_TYPE.SERVICE_TYPE, value } });
+  return n > 0;
+}
+
+/**
+ * Insert a clinic's own service type: the KiviCare row and its owner row, in one
+ * transaction so a type never exists without an owner (which would show it everywhere).
+ */
+export async function createClinicServiceType(input: {
+  label: string;
+  value: string;
+  clinicId: bigint;
+  createdBy: string;
+}): Promise<ServiceTypeRow> {
+  const id = await prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(
+      `INSERT INTO wp_kc_static_data (type, label, value, parent_id, status, created_at)
+       VALUES (?, ?, ?, NULL, 1, NOW())`,
+      STATIC_DATA_TYPE.SERVICE_TYPE,
+      input.label,
+      input.value,
+    );
+    const newId = await lastInsertId(tx);
+    await tx.$executeRaw`
+      INSERT INTO service_type_clinics (staticDataId, clinicId, createdBy)
+      VALUES (${newId}, ${input.clinicId}, ${input.createdBy})`;
+    return newId;
+  });
+  return { id, label: input.label, value: input.value, clinicId: input.clinicId };
 }

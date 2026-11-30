@@ -10067,9 +10067,21 @@ paths:
       summary: List service categories
       description: >-
         The `service_type` rows of `wp_kc_static_data`. `categoryId` on POST /api/v1/services points at one of
-        these, and its `value` becomes `wp_kc_services.type`.
+        these, and its `value` becomes `wp_kc_services.type`. Built-in rows (`clinicId: null`) are shown to
+        everyone; a row a clinic typed itself (POST/PUT /api/v1/services with `categoryName`) only to that
+        clinic: super admin sees all (or one clinic with `clinicId`), a clinic admin their own clinic, a
+        psychologist every active clinic they practise at (or one of them with `clinicId`).
       security:
         - bearerAuth: []
+      parameters:
+        - schema:
+            type: integer
+            minimum: 0
+            exclusiveMinimum: true
+            example: 3
+          required: false
+          name: clinicId
+          in: query
       responses:
         '200':
           description: Service categories
@@ -10091,10 +10103,15 @@ paths:
                         value:
                           type: string
                           nullable: true
+                        clinicId:
+                          type: integer
+                          nullable: true
+                          description: null = built in, shown to every clinic; otherwise the only clinic that may use it
                       required:
                         - id
                         - label
                         - value
+                        - clinicId
                 required:
                   - categories
         '401':
@@ -10353,9 +10370,14 @@ paths:
                   type: integer
                   minimum: 0
                   exclusiveMinimum: true
+                categoryName:
+                  type: string
                 price:
                   type: number
                   minimum: 0
+                priceUsd:
+                  type: string
+                  pattern: ^\d{1,6}(\.\d{1,2})?$
                 duration:
                   type: integer
                   minimum: 1
@@ -10397,8 +10419,6 @@ paths:
                   default: 1
               required:
                 - name
-                - categoryId
-                - price
                 - duration
                 - doctorIds
       responses:
@@ -10754,9 +10774,14 @@ paths:
                   type: integer
                   minimum: 0
                   exclusiveMinimum: true
+                categoryName:
+                  type: string
                 price:
                   type: number
                   minimum: 0
+                priceUsd:
+                  type: string
+                  pattern: ^\d{1,6}(\.\d{1,2})?$
                 duration:
                   type: integer
                   minimum: 1
@@ -10798,9 +10823,12 @@ paths:
                       price:
                         type: number
                         minimum: 0
+                      priceUsd:
+                        type: string
+                        pattern: ^\d{1,6}(\.\d{1,2})?$
                     required:
                       - duration
-                      - price
+                  maxItems: 50
       responses:
         '200':
           description: The updated service
@@ -13978,7 +14006,9 @@ components:
         meetingUrl:
           type: string
           nullable: true
-          description: Google Meet link of the session. Only for BOOKED or CHECK_IN appointments that have one; null otherwise (and always null on the create response).
+          description: >-
+            Google Meet link of the session. Only for BOOKED or CHECK_IN appointments that have one; null
+            otherwise (and always null on the create response).
     CreatedAppointment:
       allOf:
         - $ref: '#/components/schemas/PublicAppointmentView'

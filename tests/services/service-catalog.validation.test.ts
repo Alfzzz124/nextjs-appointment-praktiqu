@@ -144,3 +144,36 @@ describe('updateServiceSchema durationOptions bound', () => {
     expect(updateServiceSchema.safeParse({ durationOptions: Array(51).fill(opt) }).success).toBe(false);
   });
 });
+
+describe('categoryName — a typed service type', () => {
+  const { categoryId: _picked, ...noCategory } = valid;
+
+  it('is accepted instead of categoryId, with runs of spaces collapsed', () => {
+    const r = createServiceSchema.safeParse({ ...noCategory, categoryName: '  Sesi   Online  Keluarga ' });
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data.categoryName).toBe('Sesi Online Keluarga');
+  });
+
+  it('is refused together with categoryId', () => {
+    const r = createServiceSchema.safeParse({ ...valid, categoryName: 'Sesi Online' });
+    expect(r.success).toBe(false);
+    if (!r.success) expect(toFieldErrors(r.error).categoryName).toEqual(['Send categoryId or categoryName, not both']);
+  });
+
+  it('a create needs one of the two', () => {
+    const r = createServiceSchema.safeParse(noCategory);
+    expect(r.success).toBe(false);
+    if (!r.success) expect(toFieldErrors(r.error).categoryId).toEqual(['Pick a service type or type a new one']);
+  });
+
+  it('must be 2 to 100 characters after trimming', () => {
+    expect(createServiceSchema.safeParse({ ...noCategory, categoryName: '   a  ' }).success).toBe(false);
+    expect(createServiceSchema.safeParse({ ...noCategory, categoryName: 'x'.repeat(101) }).success).toBe(false);
+    expect(createServiceSchema.safeParse({ ...noCategory, categoryName: 'x'.repeat(100) }).success).toBe(true);
+  });
+
+  it('an update may send it alone, but not with categoryId', () => {
+    expect(updateServiceSchema.safeParse({ categoryName: 'Sesi Online' }).success).toBe(true);
+    expect(updateServiceSchema.safeParse({ categoryId: 7, categoryName: 'Sesi Online' }).success).toBe(false);
+  });
+});

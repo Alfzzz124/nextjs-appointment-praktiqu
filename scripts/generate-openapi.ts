@@ -763,8 +763,17 @@ registry.registerPath({
   summary: 'List service categories',
   description:
     'The `service_type` rows of `wp_kc_static_data`. `categoryId` on POST /api/v1/services ' +
-    'points at one of these, and its `value` becomes `wp_kc_services.type`.',
+    'points at one of these, and its `value` becomes `wp_kc_services.type`. Built-in rows ' +
+    '(`clinicId: null`) are shown to everyone; a row a clinic typed itself (POST/PUT ' +
+    '/api/v1/services with `categoryName`) only to that clinic: super admin sees all (or one ' +
+    'clinic with `clinicId`), a clinic admin their own clinic, a psychologist every active ' +
+    'clinic they practise at (or one of them with `clinicId`).',
   security: auth,
+  request: {
+    query: z.object({
+      clinicId: z.coerce.number().int().positive().optional().openapi({ example: 3 }),
+    }),
+  },
   responses: {
     200: {
       description: 'Service categories',

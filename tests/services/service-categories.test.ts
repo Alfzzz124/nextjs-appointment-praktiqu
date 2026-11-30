@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const db = vi.hoisted(() => ({
   kcStaticData: { findMany: vi.fn(), findFirst: vi.fn() },
+  $queryRaw: vi.fn(),
 }));
 vi.mock('@/lib/db', () => ({ prisma: db }));
 
@@ -15,6 +16,8 @@ import {
   STATIC_DATA_TYPE,
   listServiceTypes,
   findServiceTypeById,
+  listServiceTypesForClinics,
+  findServiceTypeForClinic,
 } from '@/repositories/wp/static-data.repo';
 
 const row = {
@@ -79,5 +82,36 @@ describe('findServiceTypeById', () => {
 describe('STATIC_DATA_TYPE', () => {
   it('carries the service_type key KiviCare writes', () => {
     expect(STATIC_DATA_TYPE.SERVICE_TYPE).toBe('service_type');
+  });
+});
+
+describe('before prisma/manual/2026-11-30-service-type-clinics.sql is applied', () => {
+  // The exact shape Prisma throws for a missing table, captured from the test DB.
+  const missing = Object.assign(new Error('Invalid `prisma.$queryRaw()` invocation'), {
+    code: 'P2010',
+    meta: { code: '1146', message: "Table 'db.service_type_clinics' doesn't exist" },
+  });
+
+  it('lists every type as built in, as before the table existed', async () => {
+    db.$queryRaw.mockRejectedValue(missing);
+    db.kcStaticData.findMany.mockResolvedValue([row]);
+
+    expect(await listServiceTypesForClinics([3n])).toEqual([
+      { id: 7n, label: 'Psychology Services', value: 'psychology_services', clinicId: null },
+    ]);
+  });
+
+  it('still resolves a picked type', async () => {
+    db.$queryRaw.mockRejectedValue(missing);
+    db.kcStaticData.findFirst.mockResolvedValue(row);
+
+    expect((await findServiceTypeForClinic(7n, 3n))?.clinicId).toBeNull();
+  });
+
+  it('does not swallow any other database error', async () => {
+    db.$queryRaw.mockRejectedValue(
+      Object.assign(new Error('x'), { code: 'P2010', meta: { code: '1146', message: "Table 'db.wp_kc_static_data' doesn't exist" } }),
+    );
+    await expect(listServiceTypesForClinics([3n])).rejects.toThrow('x');
   });
 });
