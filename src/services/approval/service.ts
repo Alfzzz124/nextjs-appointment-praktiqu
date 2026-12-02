@@ -33,6 +33,7 @@ import {
 } from '@/repositories/wp/sessions.repo';
 import { resolveKcActor } from '@/services/billing/kc-actor';
 import type { BuiltEmail } from '@/services/session/reminder-email';
+import { findPatientLanguage } from '@/repositories/wp/patient-language.repo';
 import { sessionStartsAtUtc, syncSessionReminders } from '@/services/session/reminder-schedule';
 import {
   buildClientAwaitingEmail,
@@ -331,7 +332,11 @@ export async function holdForApproval(input: HoldInput): Promise<boolean> {
 
   const facts = await mailFacts(row);
   if (facts) {
-    await mail(row.clientEmail, buildClientAwaitingEmail(facts), 'approval_client_awaiting');
+    await mail(
+      row.clientEmail,
+      buildClientAwaitingEmail(facts, await findPatientLanguage(row.clientId)),
+      'approval_client_awaiting',
+    );
     await mail(
       row.professionalEmail,
       buildProfessionalRequestEmail({
@@ -597,14 +602,18 @@ async function mailRejection(row: SessionRow): Promise<void> {
   const facts = await mailFacts(row);
   if (!facts) return;
   const clinic = await findClinicById(BigInt(row.clinicId));
+  const language = await findPatientLanguage(row.clientId);
   await mail(
     row.clientEmail,
-    buildClientRejectedEmail({
-      ...facts,
-      clinicName: clinic?.name ?? 'klinik',
-      clinicEmail: clinic?.email ?? null,
-      clinicPhone: clinic?.telephone ?? null,
-    }),
+    buildClientRejectedEmail(
+      {
+        ...facts,
+        clinicName: clinic?.name ?? (language === 'en' ? 'the clinic' : 'klinik'),
+        clinicEmail: clinic?.email ?? null,
+        clinicPhone: clinic?.telephone ?? null,
+      },
+      language,
+    ),
     'approval_client_rejected',
   );
 }

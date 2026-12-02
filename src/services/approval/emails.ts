@@ -1,11 +1,14 @@
 /**
  * Email bodies for the psychologist-approval flow. Pure: everything arrives as
  * arguments — no database, network or clock — so every copy is testable without a mock.
- * Indonesian, like the session reminders.
+ * Indonesian, like the session reminders. The two CLIENT emails also have an English
+ * version, picked by the patient's language (lib/patient-language.ts); staff mails
+ * (psychologist, admin) stay Indonesian.
  *
  * Source of truth: docs/superpowers/specs/2026-10-19-approval-psikolog-design.md §7.6
  */
 import { escapeHtml, formatWaktu, type BuiltEmail } from '@/services/session/reminder-email';
+import type { PatientLanguage } from '@/lib/patient-language';
 
 export interface SessionMailFacts {
   clientName: string;
@@ -17,15 +20,24 @@ export interface SessionMailFacts {
   timezone: string;
 }
 
-function rincian(f: SessionMailFacts): { html: string; text: string } {
-  const { tanggal, jam } = formatWaktu(f.startsAtUtc, f.timezone);
-  const rows: Array<[string, string]> = [
-    ['Layanan', f.serviceName],
-    ['Tanggal', tanggal],
-    ['Waktu', jam],
-    ['Psikolog', f.professionalName],
-    ['Klien', f.clientName],
-  ];
+function rincian(f: SessionMailFacts, language: PatientLanguage = 'id'): { html: string; text: string } {
+  const { tanggal, jam } = formatWaktu(f.startsAtUtc, f.timezone, language);
+  const rows: Array<[string, string]> =
+    language === 'en'
+      ? [
+          ['Service', f.serviceName],
+          ['Date', tanggal],
+          ['Time', `${jam} (${f.timezone})`],
+          ['Psychologist', f.professionalName],
+          ['Client', f.clientName],
+        ]
+      : [
+          ['Layanan', f.serviceName],
+          ['Tanggal', tanggal],
+          ['Waktu', jam],
+          ['Psikolog', f.professionalName],
+          ['Klien', f.clientName],
+        ];
   return {
     html: `<ul>\n${rows.map(([k, v]) => `  <li>${k}: ${escapeHtml(v)}</li>`).join('\n')}\n</ul>`,
     text: rows.map(([k, v]) => `${k}: ${v}`).join('\n'),
@@ -36,7 +48,27 @@ function tautan(link: string, label: string): { html: string; text: string } {
   return { html: `<p><a href="${escapeHtml(link)}">${label}</a></p>`, text: `${label}: ${link}` };
 }
 
-export function buildClientAwaitingEmail(f: SessionMailFacts): BuiltEmail {
+export function buildClientAwaitingEmail(f: SessionMailFacts, language: PatientLanguage = 'id'): BuiltEmail {
+  if (language === 'en') {
+    const r = rincian(f, 'en');
+    const subject = 'Payment received — waiting for the psychologist to confirm';
+    const html = `<p>Hello ${escapeHtml(f.clientName)},</p>
+<p>We have received your payment for the session below.</p>
+${r.html}
+<p>Your psychologist, ${escapeHtml(f.professionalName)}, will confirm this time. We will email you again once it is confirmed.</p>
+<p>If the psychologist cannot take this time, the clinic will refund your payment.</p>`;
+    const text = `Hello ${f.clientName},
+
+We have received your payment for the session below.
+
+${r.text}
+
+Your psychologist, ${f.professionalName}, will confirm this time. We will email you again once it is confirmed.
+
+If the psychologist cannot take this time, the clinic will refund your payment.`;
+    return { subject, html, text };
+  }
+
   const r = rincian(f);
   const subject = 'Pembayaran diterima — menunggu konfirmasi psikolog';
   const html = `<p>Halo ${escapeHtml(f.clientName)},</p>
@@ -155,9 +187,31 @@ export interface ClientRejectedInput extends SessionMailFacts {
 }
 
 /** The psychologist's reason is internal (spec §2) and deliberately not an input here. */
-export function buildClientRejectedEmail(f: ClientRejectedInput): BuiltEmail {
-  const r = rincian(f);
+export function buildClientRejectedEmail(f: ClientRejectedInput, language: PatientLanguage = 'id'): BuiltEmail {
   const kontak = [f.clinicEmail, f.clinicPhone].filter((v): v is string => !!v && v.trim() !== '').join(' · ');
+  if (language === 'en') {
+    const r = rincian(f, 'en');
+    const contactText = `For questions about the refund, or to choose another time, contact ${f.clinicName}${kontak ? `: ${kontak}` : ''}.`;
+    const contactHtml = `For questions about the refund, or to choose another time, contact ${escapeHtml(f.clinicName)}${kontak ? `: ${escapeHtml(kontak)}` : ''}.`;
+    const subject = 'Your session time could not be accepted';
+    const html = `<p>Hello ${escapeHtml(f.clientName)},</p>
+<p>We are sorry — your psychologist, ${escapeHtml(f.professionalName)}, cannot take the session below.</p>
+${r.html}
+<p>Your payment will be refunded by ${escapeHtml(f.clinicName)}.</p>
+<p>${contactHtml}</p>`;
+    const text = `Hello ${f.clientName},
+
+We are sorry — your psychologist, ${f.professionalName}, cannot take the session below.
+
+${r.text}
+
+Your payment will be refunded by ${f.clinicName}.
+
+${contactText}`;
+    return { subject, html, text };
+  }
+
+  const r = rincian(f);
   const hubungiText = kontak
     ? `Untuk pertanyaan tentang pengembalian dana atau untuk memilih jadwal lain, hubungi ${f.clinicName}: ${kontak}.`
     : `Untuk pertanyaan tentang pengembalian dana atau untuk memilih jadwal lain, hubungi ${f.clinicName}.`;

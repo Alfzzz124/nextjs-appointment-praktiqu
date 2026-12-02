@@ -110,3 +110,29 @@ describe('buildClientRejectedEmail', () => {
     expect(m.text).not.toContain(' · ');
   });
 });
+
+describe('client approval emails in English', () => {
+  it('awaiting: English subject, labels and date', () => {
+    const m = buildClientAwaitingEmail(FACTS, 'en');
+    expect(m.subject).toBe('Payment received — waiting for the psychologist to confirm');
+    expect(m.text).toContain('Service: Konseling Individu');
+    expect(m.text).toContain('Date: Thursday, 22 October 2026');
+    expect(m.text).toContain('Psychologist: Dianda Psikolog');
+    expect(m.html).toContain('Ada &lt;b&gt;Lovelace&lt;/b&gt;');
+    expect(m.text).not.toMatch(/Layanan|Tanggal|Halo/);
+  });
+
+  it('rejected: English apology, refund line and clinic contact', () => {
+    const m = buildClientRejectedEmail(
+      { ...FACTS, clinicName: 'Klinik Azani', clinicEmail: 'cs@azani.test', clinicPhone: null }, 'en',
+    );
+    expect(m.subject).toBe('Your session time could not be accepted');
+    expect(m.text).toContain('Your payment will be refunded by Klinik Azani.');
+    expect(m.text).toContain('contact Klinik Azani: cs@azani.test.');
+  });
+
+  it('defaults to Indonesian when no language is given', () => {
+    expect(buildClientAwaitingEmail(FACTS).subject).toBe('Pembayaran diterima — menunggu konfirmasi psikolog');
+  });
+});
+

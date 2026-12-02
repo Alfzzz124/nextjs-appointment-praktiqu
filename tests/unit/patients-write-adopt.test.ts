@@ -39,3 +39,20 @@ describe('createPatient — adoptExisting', () => {
     expect((init as { body: Record<string, unknown> }).body).not.toHaveProperty('adopt_existing');
   });
 });
+
+describe('createPatient / updatePatient — language', () => {
+  it('sends the patient language as `language` for the plugin to store in praktiqu_lang', async () => {
+    await createPatient({ email: 'dao@contoh.id', firstName: 'Dao', language: 'en' });
+
+    const [, init] = vi.mocked(wpRequestJson).mock.calls[0];
+    expect((init as { body: Record<string, unknown> }).body).toMatchObject({ language: 'en' });
+  });
+
+  it('omits it when unknown, so the plugin keeps whatever is stored', async () => {
+    await createPatient({ email: 'dao@contoh.id', firstName: 'Dao' });
+
+    const [, init] = vi.mocked(wpRequestJson).mock.calls[0];
+    expect((init as { body: Record<string, unknown> }).body).not.toHaveProperty('language');
+  });
+});
+
