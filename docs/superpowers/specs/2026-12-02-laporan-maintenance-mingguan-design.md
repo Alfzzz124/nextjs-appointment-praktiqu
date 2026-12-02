@@ -142,7 +142,7 @@ Bila acara G3 belum dibuat, status G3 adalah ⏸ (prasyarat manual tidak terpenu
 | J1 | Reminder sesi terkirim 7 hari terakhir | ya | O | dari aksi `praktiqu_session_send_reminder` terjadwal 7 hari terakhir (selain `canceled`, dan selain yang jadwalnya < 1 jam lalu), ≥ 90% `complete`; ❌ bila ada yang terjadwal tapi 0 `complete` | tabel |
 | J2 | Job auto-cancel, auto-complete, unpaid-cancel, dan pengingat approval tidak macet | ya | O | untuk hook `praktiqu_session_auto_complete`, `praktiqu_payment_auto_cancel`, `praktiqu_booking_unpaid_cancel`, `praktiqu_approval_reminder`: 0 `pending` yang jadwalnya > 1 jam lalu, dan 0 `failed` dalam 7 hari. Jumlah `complete` per hook ditampilkan sebagai informasi | tabel |
 | J3 | Action Scheduler sehat secara umum | tidak | O | untuk semua hook `praktiqu_%`: 0 `pending` past-due > 1 jam, 0 `failed` dalam 7 hari; 0 baris `wp_actionscheduler_claims` berumur > 1 jam | tabel |
-| J4 | Cron deteksi bentrok jadwal hidup | tidak | O | aksi `praktiqu_schedule_outbox_sweep` terakhir `complete` < 2 jam lalu | tabel |
+| J4 | Cron pemindaian bentrok hidup | tidak | O | baris terakhir `~/schedule-conflict-scan.log` (per jam) berumur < 2 jam dan berakhir `HTTP 200`; baris terakhir `~/google-conflict-scan.log` (harian) berumur < 26 jam dan `HTTP 200` | tabel |
 
 ### D. Kesehatan data
 
