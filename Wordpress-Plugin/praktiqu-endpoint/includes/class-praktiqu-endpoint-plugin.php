@@ -21,6 +21,7 @@ final class Plugin
     public Patients $patients;
     public Appointments $appointments;
     public EmailKeys $email_keys;
+    public EmailLanguage $email_language;
     public Receptionists $receptionists;
     public ClinicAdmins $clinic_admins;
     public Doctors $doctors;
@@ -39,6 +40,7 @@ final class Plugin
         $this->patients = new Patients();
         $this->appointments = new Appointments();
         $this->email_keys = new EmailKeys();
+        $this->email_language = new EmailLanguage();
         $this->receptionists = new Receptionists();
         $this->clinic_admins = new ClinicAdmins();
         $this->doctors = new Doctors();
@@ -59,6 +61,7 @@ final class Plugin
         $this->payments->register();
         $this->settings->register();
         $this->email_keys->register();
+        $this->email_language->register();
     }
 
     public static function instance(): Plugin

@@ -237,6 +237,9 @@ final class Patients
         if (trim((string) ($basic['mobile_number'] ?? '')) === '' && !empty($params['contact_number'])) {
             $this->write_profile_meta($user_id, ['contact_number' => $params['contact_number']], true);
         }
+        // Outside the contact-number branch: an adopted account books like any patient,
+        // and its emails should follow the language of the page it booked from.
+        $this->write_language($user_id, $params);
 
         if (!empty($params['clinic_id'])) {
             $this->map_to_clinic($user_id, (int) $params['clinic_id']);
@@ -309,6 +312,8 @@ final class Patients
             }
         }
 
+        $this->write_language($user_id, $params);
+
         foreach (['patient_unique_id', 'timezone'] as $key) {
             if (!empty($params[$key])) {
                 update_user_meta($user_id, $key, sanitize_text_field((string) $params[$key]));
@@ -317,6 +322,24 @@ final class Patients
 
         if (!empty($params['profile_image'])) {
             update_user_meta($user_id, 'patient_profile_image', (int) $params['profile_image']);
+        }
+    }
+
+    /**
+     * The patient's email language, as usermeta `praktiqu_lang` ('id' | 'en').
+     *
+     * Sent by the booking page (the visitor's country, or their own pick). Read when
+     * KiviCare sends a patient email (see EmailLanguage) and by the Next.js backend for
+     * its own patient emails. Anything else is ignored, and an absent key leaves the
+     * stored value alone: staff edits and staff bookings carry no language.
+     *
+     * @param array<string,mixed> $params
+     */
+    private function write_language(int $user_id, array $params): void
+    {
+        $language = $params['language'] ?? null;
+        if ($language === 'id' || $language === 'en') {
+            update_user_meta($user_id, 'praktiqu_lang', $language);
         }
     }
 

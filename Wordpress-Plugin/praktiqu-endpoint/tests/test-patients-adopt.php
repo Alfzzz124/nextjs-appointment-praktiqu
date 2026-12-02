@@ -174,6 +174,12 @@ namespace {
     function do_action(string $hook, ...$args): void
     {
         $GLOBALS['actions'][] = $hook;
+        // The welcome mail is queued from kc_patient_save: the language must already be
+        // stored when it fires, or a new English patient gets an Indonesian first mail.
+        if ($hook === 'kc_patient_save') {
+            $id = (int) ($args[0]['id'] ?? 0);
+            $GLOBALS['lang_at_save'] = $GLOBALS['meta'][$id]['praktiqu_lang'] ?? null;
+        }
     }
 
     final class FakeWpdb
@@ -221,6 +227,7 @@ namespace {
         $GLOBALS['updated'] = [];
         $GLOBALS['actions'] = [];
         $GLOBALS['mappings'] = [];
+        $GLOBALS['lang_at_save'] = null;
     }
 
     require_once __DIR__ . '/../includes/class-praktiqu-endpoint-patients.php';
@@ -297,6 +304,25 @@ namespace {
     check('created new user', [$status, $body['id'] ?? null, count($GLOBALS['inserted'])], ['ok', 901, 1]);
     check('registration hooks fired', $GLOBALS['actions'], ['kc_patient_save', 'kivicare_patient_registered']);
     check('not flagged as adopted', $body['adopted'] ?? null, null);
+
+    echo "\nlanguage → praktiqu_lang (the patient's email language)\n";
+    reset_world();
+    [$status, $body] = create(['email' => 'inggris@contoh.id', 'language' => 'en'] + $booking);
+    check('new patient: stored', $GLOBALS['meta'][$body['id']]['praktiqu_lang'] ?? null, 'en');
+    check('new patient: stored BEFORE kc_patient_save (welcome mail)', $GLOBALS['lang_at_save'], 'en');
+
+    reset_world();
+    create(['email' => 'dao@contoh.id', 'adopt_existing' => true, 'language' => 'en'] + $booking);
+    check('adopted account: stored too', $GLOBALS['meta'][1032]['praktiqu_lang'] ?? null, 'en');
+
+    reset_world();
+    [, $body] = create(['email' => 'aneh@contoh.id', 'language' => 'fr'] + $booking);
+    check('unknown language: not stored', $GLOBALS['meta'][$body['id']]['praktiqu_lang'] ?? null, null);
+
+    reset_world();
+    $GLOBALS['meta'][500]['praktiqu_lang'] = 'en';
+    [, $body] = create(['email' => 'pasien@contoh.id', 'adopt_existing' => true] + $booking);
+    check('no language sent: the stored one is kept', $GLOBALS['meta'][500]['praktiqu_lang'] ?? null, 'en');
 
     echo "\n";
     if ($failures > 0) {
