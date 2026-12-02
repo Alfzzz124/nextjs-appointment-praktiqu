@@ -84,7 +84,7 @@ Verdict laporan:
 Setiap exception, timeout, atau prasyarat yang gagal menghasilkan ⏸ beserta pesan error-nya di
 detail teknis.
 
-## 5. Daftar item (25)
+## 5. Daftar item (28)
 
 Kolom "Cara": O = otomatis, M = manual, S = semi (manusia menyiapkan, script memeriksa).
 
@@ -100,21 +100,28 @@ Kolom "Cara": O = otomatis, M = manual, S = semi (manusia menyiapkan, script mem
 
 | ID | Uji | Kritis | Cara | Lolos bila | Bukti |
 |---|---|---|---|---|---|
-| B1 | Booking publik sebagai klien uji (WP 920) ke psikolog uji, slot Senin depan 06.00 | ya | O | slot 06.00 muncul; harga = harga layanan uji; janji tercatat dengan status menunggu approval | 3 screenshot |
-| B2 | Email booking sampai di inbox klien uji dan psikolog uji | ya | M | kedua email ada; tanggal, jam, dan nama benar | screenshot inbox |
+| B1 | Booking publik sebagai klien uji (WP 920) ke psikolog uji, slot Senin depan 06.00 | ya | O | slot 06.00 muncul; harga = harga layanan uji; janji tercatat berstatus PENDING (2) | 3 screenshot |
+| B2 | Email booking sampai di inbox klien uji dan psikolog uji | ya | M | email "menunggu konfirmasi psikolog" (klien) dan "Booking baru…" (psikolog) ada; tanggal, jam, dan nama benar | screenshot inbox |
 | B3 | Janji uji muncul di dasbor admin dan dasbor psikolog | ya | O | baris janji terlihat di keduanya | 2 screenshot |
 | B4 | Pindah jadwal janji uji, lalu batalkan; slot terbuka kembali | tidak | O | status akhir = batal (0); slot asal muncul lagi | screenshot |
-| B5 | Psikolog uji menyetujui booking uji (approval ON) | ya | O | status berubah dari menunggu menjadi disetujui | screenshot |
+| B5 | Psikolog uji menyetujui booking uji yang sudah dibayar | ya | O | `session_approvals.state` AWAITING → APPROVED; janji BOOKED (1) | screenshot |
 
-Urutan alurnya: B1 → B5 → P1 → B3 → B4 (pembatalan selalu jalan di akhir, lihat §7).
+Approval psikolog hanya berlaku untuk booking yang **sudah dibayar** (`session_approvals` hanya
+memuat booking lunas). Karena itu booking uji **dibayar sungguhan** (Rp 10.000) tiap minggu, lalu
+di-refund manual.
+
+Urutan alurnya: B1 → P1 → P4 (manusia membayar; script menunggu) → B5 → B3 → B4. Pembatalan selalu
+dijalankan di akhir, lihat §7.
 
 ### P. Pembayaran
 
 | ID | Uji | Kritis | Cara | Lolos bila | Bukti |
 |---|---|---|---|---|---|
-| P1 | Halaman pembayaran Xendit terbuka untuk janji uji, dengan nominal benar; tidak dibayar | ya | O | halaman Xendit termuat; nominal = harga layanan uji | screenshot |
+| P1 | Halaman pembayaran Xendit terbuka untuk janji uji, dengan nominal benar | ya | O | halaman Xendit termuat; nominal = harga layanan uji | screenshot |
 | P2 | Klinik internasional: harga USD tampil benar | tidak | O | nominal USD = `priceUsd` layanan | screenshot |
-| P3 | Tidak ada pembayaran nyangkut 7 hari terakhir | ya | O | 0 order lunas yang janjinya belum terkonfirmasi > 1 jam; 0 webhook gagal | tabel |
+| P3 | Tidak ada pembayaran nyangkut 7 hari terakhir | ya | O | 0 `payment_orders` lunas > 1 jam yang janjinya masih PENDING (2) **tanpa** baris `session_approvals` (lunas tapi tidak terjadwal dan tidak menunggu approval) | tabel |
+| P4 | Pembayaran sungguhan booking uji diterima | ya | S | manusia membayar Rp 10.000; dalam 10 menit `payment_orders.status = paid` dan `session_approvals.state = AWAITING` | screenshot bukti bayar + tabel |
+| P5 | Refund booking uji minggu ini sudah diajukan | tidak | M | refund diajukan di dasbor Xendit/WooCommerce; nomor refund dicatat | screenshot |
 
 P2 berstatus ⏸ dengan keterangan "fitur belum live" sampai fitur harga dolar di-merge dan live.
 
@@ -132,10 +139,10 @@ Bila acara G3 belum dibuat, status G3 adalah ⏸ (prasyarat manual tidak terpenu
 
 | ID | Uji | Kritis | Cara | Lolos bila | Bukti |
 |---|---|---|---|---|---|
-| J1 | Reminder terkirim 7 hari terakhir | ya | O | reminder terkirim ≥ 90% janji yang berhak; ❌ bila 0 padahal ada janji berhak | tabel |
-| J2 | Auto-cancel dan auto-complete berjalan | ya | O | run sukses terakhir masing-masing < 24 jam | tabel |
-| J3 | Action Scheduler sehat | tidak | O | 0 past-due > 1 jam, 0 failed dalam 7 hari, 0 claim > 1 jam | tabel |
-| J4 | Cron deteksi bentrok jadwal | tidak | O | run terakhir < 2 jam dan HTTP 200 | tabel |
+| J1 | Reminder sesi terkirim 7 hari terakhir | ya | O | dari aksi `praktiqu_session_send_reminder` terjadwal 7 hari terakhir (selain `canceled`, dan selain yang jadwalnya < 1 jam lalu), ≥ 90% `complete`; ❌ bila ada yang terjadwal tapi 0 `complete` | tabel |
+| J2 | Job auto-cancel, auto-complete, unpaid-cancel, dan pengingat approval tidak macet | ya | O | untuk hook `praktiqu_session_auto_complete`, `praktiqu_payment_auto_cancel`, `praktiqu_booking_unpaid_cancel`, `praktiqu_approval_reminder`: 0 `pending` yang jadwalnya > 1 jam lalu, dan 0 `failed` dalam 7 hari. Jumlah `complete` per hook ditampilkan sebagai informasi | tabel |
+| J3 | Action Scheduler sehat secara umum | tidak | O | untuk semua hook `praktiqu_%`: 0 `pending` past-due > 1 jam, 0 `failed` dalam 7 hari; 0 baris `wp_actionscheduler_claims` berumur > 1 jam | tabel |
+| J4 | Cron deteksi bentrok jadwal hidup | tidak | O | aksi `praktiqu_schedule_outbox_sweep` terakhir `complete` < 2 jam lalu | tabel |
 
 ### D. Kesehatan data
 
@@ -143,15 +150,16 @@ Bila acara G3 belum dibuat, status G3 adalah ⏸ (prasyarat manual tidak terpenu
 |---|---|---|---|---|---|
 | D1 | Janji PENDING yang waktunya sudah lewat | tidak | O | 0 baris (di luar klinik uji) | tabel |
 | D2 | Janji bentrok: psikolog sama, jam tumpang tindih, keduanya tidak batal | ya | O | 0 pasangan | tabel |
-| D3 | Janji mendatang yang layanannya nonaktif atau tidak ada lagi (jadi tanpa harga) | tidak | O | 0 baris | tabel |
+| D3 | Janji mendatang yang layanannya nonaktif atau tidak ada lagi (jadi tanpa harga) | tidak | O | 0 janji aktif (1, 2, 4) mulai hari ini yang `wp_kc_appointment_service_mapping`-nya tidak punya baris `wp_kc_service_doctor_mapping` aktif (status 1) untuk service, psikolog, dan klinik yang sama | tabel |
+| D4 | Booking asli menunggu persetujuan psikolog terlalu lama | tidak | O | 0 `session_approvals` AWAITING dengan `requestedAt` > 24 jam lalu (di luar klinik uji) | tabel (ID janji, ID psikolog, umur) |
 
 ### S. Server dan rilis
 
 | ID | Uji | Kritis | Cara | Lolos bila | Bukti |
 |---|---|---|---|---|---|
-| S1 | Build live API = commit terakhir `origin/main` | tidak | O | hash sama | tabel |
-| S2 | Error 5xx 7 hari terakhir (log API dan WP) dibanding minggu lalu | tidak | O | naik ≤ 50% dan ≤ 20 kejadian baru; ⚠️ di atas itu | tabel |
-| S3 | Disk, ukuran DB, koneksi MySQL | tidak | O | disk < 80% (⚠️), < 90% (❌) | tabel |
+| S1 | Build live API = commit terakhir `origin/main` | tidak | O | baris `Checking out commit <hash>` di `hbuilds/logs/<build aktif>/*_deploy.log` = `git ls-remote origin main` (7 karakter pertama) | tabel |
+| S2 | Error di log aplikasi 7 hari terakhir | tidak | O | baris `"level":"ERROR"` di `hbuilds/current/nodejs/console.log` (kecuali `lsnode: no request in`) ditambah baris `error_log` WP bertanggal 7 hari terakhir ≤ ambang (bawaan 20) dan ≤ 1,5× minggu lalu (dibaca dari `hasil.json` minggu lalu bila ada). Catatan: console.log mulai kosong lagi setiap deploy | tabel |
+| S3 | Disk, ukuran DB, koneksi MySQL | tidak | O | `du -s ~` < 80% `DISK_LIMIT_GB` (⚠️ ≥ 80%, ❌ ≥ 90%); ukuran DB dan `Threads_connected` / `max_user_connections` ditampilkan | tabel |
 | S4 | Backup DB terbaru ada | ya | M | umur backup terbaru < 7 hari | screenshot hPanel |
 
 Ambang (90%, 24 jam, 50%, 80%, dst.) disimpan di file konfigurasi supaya bisa disetel tanpa
@@ -165,7 +173,7 @@ mengubah kode.
 |---|---|---|---|
 | Admin | 115 | `administrator` (super admin) | **hanya membaca**: A1, B3 |
 | Psikolog uji | 120 ("Dinni Khaerani - Trial") | `kiviCare_doctor` | A2, B5, G2, G3 |
-| Klien uji | 920 | `customer` (WooCommerce) | B1, B2 |
+| Klien uji | 920 | `customer` (WooCommerce) | B1, B2, P1, P4 |
 
 Klien 920 sengaja dibiarkan ber-role `customer`. Dengan begitu kasus "email sudah terdaftar"
 (plugin 1.8.2 `adopt_existing`) ikut teruji tiap minggu.
@@ -213,7 +221,9 @@ Semua langkah di atas dijalankan sebagai satu script SQL dengan backup dan rollb
 - **Pembersihan dijamin:** janji yang dibuat B1 selalu dibatalkan di blok `finally`, apa pun
   hasil langkah sebelumnya. Bila pembatalan gagal, B4 bernilai ❌ dan ID janjinya tercetak di
   tindak lanjut.
-- **Invoice Xendit** dari P1 dibiarkan kedaluwarsa, tidak pernah dibayar.
+- **Pembayaran** dilakukan manusia (P4); script tidak pernah memegang alat bayar. Setiap
+  pembayaran uji di-refund lewat P5, dan nomor janjinya tercatat di laporan supaya refund bisa
+  dicocokkan.
 - **Data klien asli:** akun 115 bisa melihat janji semua klinik, padahal PDF dikirim ke
   atasan/klien. Karena itu:
   - screenshot dasbor diambil dengan filter klinik uji;
@@ -229,8 +239,11 @@ Semua langkah di atas dijalankan sebagai satu script SQL dengan backup dan rollb
 1. Matikan Cloudflare WARP, karena WARP memblokir SSH ke Hostinger.
 2. Di Google Calendar psikolog uji, buat acara **Senin depan 07.00–08.00** untuk G3.
 3. Jalankan `npm run maintenance:jalankan` (5–10 menit). Hasilnya tersimpan di
-   `laporan-maintenance/YYYY-MM-DD/hasil.json` dan `bukti/*.png`.
-4. Kerjakan item manual, yaitu B2, G2, dan S4:
+   `laporan-maintenance/YYYY-MM-DD/hasil.json` dan `bukti/*.png`. Di tengah run (P4), script
+   menampilkan link pembayaran dan **menunggu sampai 10 menit**. Bayar Rp 10.000 lewat QRIS atau
+   e-wallet, simpan screenshot bukti bayarnya, dan script akan lanjut sendiri setelah status
+   lunas terdeteksi.
+4. Kerjakan item manual, yaitu B2, G2, P5 (ajukan refund Rp 10.000), dan S4:
    - simpan screenshot ke `laporan-maintenance/YYYY-MM-DD/manual/<ID>.png`;
    - isi status dan deskripsinya di `manual.yaml` (file ini dibuat otomatis oleh langkah 3 dan
      sudah berisi kerangkanya);
@@ -341,7 +354,7 @@ selain `tidak_diperiksa` tapi screenshot-nya tidak ada.
 - Setiap parser hasil SQL diuji dengan keluaran mysql `--batch` fixture.
 - Alur Playwright tidak diuji di CI. Validasinya adalah run nyata pertama di prod setelah setup
   §6, yang diawasi manusia baris demi baris.
-- `jalankan --kering` menjalankan semua item baca, tetapi melewati semua aksi tulis (B1, B4, B5, P1)
+- `jalankan --kering` menjalankan semua item baca, tetapi melewati semua aksi tulis (B1, B4, B5, P1, P4)
   dan memberi status ⏸ dengan keterangan "mode kering". Mode ini dipakai untuk mencoba script
   tanpa membuat janji.
 
@@ -350,17 +363,20 @@ selain `tidak_diperiksa` tapi screenshot-nya tidak ada.
 | Fase | Isi | Hasil |
 |---|---|---|
 | 0 | Setup data uji §6 (dengan izin); ganti password 115; buat user MySQL read-only; template laporan HTML yang diisi manual | laporan Senin pertama sudah bisa dibuat manual |
-| 1 | `.gitignore` untuk `.env.maintenance` dan `laporan-maintenance/`; `kontrak`, `verdict`, `runner`, `ssh-sql`, `ssh-file`; item J1–J4, D1–D3, S1–S3, P3, G1, A3 | sebagian besar item otomatis |
-| 2 | `browser.ts` + item A1, A2, B1, B3–B5, P1, P2, G3 | seluruh item otomatis terpenuhi |
-| 3 | `render.ts` + PDF | satu perintah menghasilkan PDF |
+| 1 | `.gitignore` untuk `.env.maintenance` dan `laporan-maintenance/`; `kontrak`, `verdict`, `runner`, `ssh-sql`, `ssh-file`; item J1–J4, D1–D4, S1–S3, P3, G1, A3; semua item browser sementara diperlakukan manual; `render.ts` + PDF | sebagian besar item otomatis |
+| 2 | `browser.ts` + item A1, A2, B1, B3–B5, P1, P2, P4, G3 | seluruh item otomatis terpenuhi |
+| 3 | (digabung ke Fase 1) | — |
 
 ## 13. Masih terbuka
 
 - Log error FE Laravel (untuk S2) belum jelas bisa dibaca dari mana. Sampai jelas, S2 hanya
   mencakup API dan WP, dan keterbatasan ini dicatat di detail teknis S2.
-- Nama tabel dan kolom pasti untuk J1, J2, dan P3 ditentukan saat menyusun rencana implementasi,
-  dari skema Prisma dan runbook terkait (`session-reminders-runbook.md`, runbook pembayaran).
 - Versi plugin yang diharapkan untuk A3 disimpan di config, dan perlu diperbarui setiap rilis plugin.
-- Urutan B5 (approval) dan P1 (pembayaran) mengikuti alur nyata fitur approval psikolog: apakah
-  link bayar muncul sebelum atau sesudah persetujuan. Urutan di §5 perlu dicek terhadap
-  `approval-psikolog-runbook.md` saat menyusun rencana, lalu disesuaikan.
+- Biaya mingguan: Rp 10.000 per run, ditambah potongan Xendit yang mungkin tidak ikut kembali saat
+  refund.
+
+## 14. Revisi
+
+- 2026-12-02 (saat menyusun rencana): approval ternyata hanya untuk booking lunas, jadi pemilik
+  proyek memilih **bayar sungguhan**; ditambah P4 dan P5. D4 ditambah. Kriteria J1–J4, P3, D3,
+  S1–S3 dipertajam ke tabel dan berkas nyata. Total item menjadi **28**.
