@@ -34,6 +34,16 @@ export function ambilBerkas(k: Konteks, id: string): string {
   return r;
 }
 
+/** Pesan dari lemparan apa pun; tidak boleh ikut melempar, karena itu akan menghentikan seluruh run. */
+function pesanLemparan(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  try {
+    return String(e);
+  } catch {
+    return '(error tidak bisa dibaca)';
+  }
+}
+
 export function jalankanSemua(items: ItemUji[], pemeriksa: Record<string, Pemeriksa>, k: Konteks): HasilItem[] {
   const hasil: HasilItem[] = [];
   for (const item of items) {
@@ -50,7 +60,7 @@ export function jalankanSemua(items: ItemUji[], pemeriksa: Record<string, Pemeri
         status: 'tidak_diperiksa',
         deskripsi: 'Uji ini tidak berjalan sampai selesai, jadi hasilnya tidak bisa dinyatakan aman.',
         bukti: [],
-        teknis: e instanceof Error ? e.message : String(e),
+        teknis: pesanLemparan(e),
         tindakLanjut: 'Perbaiki penyebab di detail teknis, lalu jalankan ulang npm run maintenance:jalankan.',
         oleh: 'script',
       });

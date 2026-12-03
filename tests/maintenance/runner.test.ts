@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ItemUji } from '../../scripts/maintenance/kontrak';
-import { ambilSql, jalankanSemua } from '../../scripts/maintenance/runner';
+import { ambilBerkas, ambilSql, jalankanSemua } from '../../scripts/maintenance/runner';
 import { hasil } from '../../scripts/maintenance/pemeriksa/bantu';
 import { buatKonteks } from './bantu-konteks';
 
@@ -38,5 +38,34 @@ describe('jalankanSemua', () => {
   it('pemeriksa yang mengembalikan id lain dianggap rusak', () => {
     const r = jalankanSemua([item('J1')], { J1: () => hasil('J9', 'lolos', 'ok') }, buatKonteks());
     expect(r[0]).toMatchObject({ id: 'J1', status: 'tidak_diperiksa' });
+  });
+});
+
+describe('jalankanSemua: catch yang aman', () => {
+  it('lemparan berupa objek tanpa prototipe → tidak_diperiksa, run tidak ikut berhenti', () => {
+    const r = jalankanSemua(
+      [item('J1'), item('J2')],
+      { J1: () => { throw Object.create(null); }, J2: () => hasil('J2', 'lolos', 'ok') },
+      buatKonteks(),
+    );
+    expect(r[0]).toMatchObject({ id: 'J1', status: 'tidak_diperiksa', teknis: '(error tidak bisa dibaca)' });
+    expect(r[1].status).toBe('lolos');
+  });
+
+  it('lemparan string → teknis berisi string itu', () => {
+    const r = jalankanSemua([item('J1')], { J1: () => { throw 'boom'; } }, buatKonteks());
+    expect(r[0]).toMatchObject({ id: 'J1', status: 'tidak_diperiksa', teknis: 'boom' });
+  });
+});
+
+describe('ambilBerkas', () => {
+  it('kunci tidak ada → lempar, pesan menyertakan masalahSumber.berkas', () => {
+    const k = buatKonteks({ masalahSumber: { sql: null, berkas: 'SSH ke server gagal.', git: null } });
+    expect(() => ambilBerkas(k, 'log_error')).toThrow(/log_error[\s\S]*SSH ke server gagal\./);
+  });
+
+  it('nilai string kosong tidak dianggap hilang → kembali ""', () => {
+    const k = buatKonteks({ berkas: { log_error: '' } });
+    expect(ambilBerkas(k, 'log_error')).toBe('');
   });
 });
