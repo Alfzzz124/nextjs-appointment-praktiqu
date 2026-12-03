@@ -46,10 +46,20 @@ export function bacaManual(isiYaml: string): IsianManual {
   return { pemeriksa: teks(d.pemeriksa), kesimpulan: teks(d.kesimpulan), item };
 }
 
-export function periksaManual(isi: IsianManual, adaBerkas: (nama: string) => boolean): string[] {
+const NAMA_BERKAS = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(png|jpe?g|webp)$/i;
+
+export function periksaManual(isi: IsianManual, adaBerkas: (nama: string) => boolean, idDiharapkan?: string[]): string[] {
   const salah: string[] = [];
   if (!isi.pemeriksa) salah.push('pemeriksa belum diisi');
   if (!isi.kesimpulan) salah.push('kesimpulan belum diisi');
+  if (idDiharapkan) {
+    for (const id of idDiharapkan) {
+      if (!Object.prototype.hasOwnProperty.call(isi.item, id)) salah.push(`${id}: belum ada di manual.yaml`);
+    }
+    for (const id of Object.keys(isi.item)) {
+      if (!idDiharapkan.includes(id)) salah.push(`${id}: id tidak dikenal (bukan item manual minggu ini)`);
+    }
+  }
   for (const [id, v] of Object.entries(isi.item)) {
     if (!STATUS_VALID.includes(v.status as Status)) {
       salah.push(`${id}: status "${v.status}" tidak dikenal`);
@@ -60,15 +70,34 @@ export function periksaManual(isi: IsianManual, adaBerkas: (nama: string) => boo
     if (v.status !== 'lolos' && !v.tindakLanjut) salah.push(`${id}: tindakLanjut wajib bila status bukan lolos`);
     if (v.screenshot.length === 0) salah.push(`${id}: minimal satu screenshot`);
     for (const f of v.screenshot) {
-      if (!/^[A-Za-z0-9_.-]+$/.test(f) || f.includes('..')) salah.push(`${id}: nama berkas "${f}" tidak boleh berisi / atau ..`);
+      if (!NAMA_BERKAS.test(f) || f.includes('..')) salah.push(`${id}: nama berkas "${f}" tidak valid — pakai huruf, angka, _ - . saja dan akhiran .png/.jpg/.jpeg/.webp`);
       else if (!adaBerkas(f)) salah.push(`${id}: berkas manual/${f} tidak ada`);
     }
   }
   return salah;
 }
 
+/** Alasan item tidak boleh dinyatakan lolos/catatan/gagal, atau null bila isiannya lengkap. */
+function alasanTidakValid(v: IsianManualItem): string | null {
+  if (!STATUS_VALID.includes(v.status as Status)) return `status "${v.status}" tidak dikenal`;
+  if (v.status === 'tidak_diperiksa') return null;
+  if (!v.deskripsi) return 'deskripsi kosong';
+  if (v.screenshot.length === 0) return 'tidak ada screenshot';
+  if (v.status !== 'lolos' && !v.tindakLanjut) return 'tindakLanjut kosong untuk status bukan lolos';
+  return null;
+}
+
 export function hasilDariManual(isi: IsianManual): HasilItem[] {
   return Object.entries(isi.item).map(([id, v]): HasilItem => {
+    const tidakValid = alasanTidakValid(v);
+    if (tidakValid) {
+      return {
+        id, status: 'tidak_diperiksa', oleh: 'manusia', bukti: [],
+        deskripsi: 'Isian manual item ini tidak valid, jadi tidak bisa dinyatakan aman.',
+        teknis: `Isian manual.yaml tidak lengkap: ${tidakValid}.`,
+        tindakLanjut: 'Perbaiki isian item ini di manual.yaml lalu render ulang.',
+      };
+    }
     if (v.status === 'tidak_diperiksa') {
       return {
         id, status: 'tidak_diperiksa', oleh: 'manusia', bukti: [],

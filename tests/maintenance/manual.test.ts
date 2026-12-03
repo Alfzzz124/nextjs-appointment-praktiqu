@@ -32,8 +32,65 @@ item:
       'B2: tindakLanjut wajib bila status bukan lolos',
       'B2: minimal satu screenshot',
       'S4: berkas manual/hilang.png tidak ada',
-      'S4: nama berkas "../rahasia" tidak boleh berisi / atau ..',
+      'S4: nama berkas "../rahasia" tidak valid — pakai huruf, angka, _ - . saja dan akhiran .png/.jpg/.jpeg/.webp',
     ]);
+  });
+
+  it('periksaManual dengan idDiharapkan melaporkan id yang hilang dan id yang tidak dikenal', () => {
+    const isi = bacaManual(`
+pemeriksa: Ahmad
+kesimpulan: Aman.
+item:
+  b2: { status: tidak_diperiksa }
+`);
+    expect(periksaManual(isi, () => true, ['B2'])).toEqual([
+      'B2: belum ada di manual.yaml',
+      'b2: id tidak dikenal (bukan item manual minggu ini)',
+    ]);
+  });
+
+  it('periksaManual tanpa idDiharapkan tidak memeriksa kecocokan id', () => {
+    const isi = bacaManual('pemeriksa: A\nkesimpulan: B\nitem:\n  b2: { status: tidak_diperiksa }\n');
+    expect(periksaManual(isi, () => true)).toEqual([]);
+  });
+
+  it('nama berkas hanya boleh huruf, angka, _ - . dengan akhiran gambar', () => {
+    const cek = (f: string) => {
+      const isi = bacaManual(`pemeriksa: A\nkesimpulan: B\nitem:\n  B2: { status: lolos, deskripsi: "ok", screenshot: ["${f}"] }\n`);
+      return periksaManual(isi, () => true);
+    };
+    expect(cek('Screenshot 1.png')).toEqual([
+      'B2: nama berkas "Screenshot 1.png" tidak valid — pakai huruf, angka, _ - . saja dan akhiran .png/.jpg/.jpeg/.webp',
+    ]);
+    expect(cek('x.gif')).toEqual([
+      'B2: nama berkas "x.gif" tidak valid — pakai huruf, angka, _ - . saja dan akhiran .png/.jpg/.jpeg/.webp',
+    ]);
+    expect(cek('.png')).toEqual([
+      'B2: nama berkas ".png" tidak valid — pakai huruf, angka, _ - . saja dan akhiran .png/.jpg/.jpeg/.webp',
+    ]);
+    expect(cek('B2-klien.PNG')).toEqual([]);
+  });
+
+  it('hasilDariManual: lolos tanpa deskripsi jadi tidak_diperiksa', () => {
+    const isi = bacaManual('pemeriksa: A\nkesimpulan: B\nitem:\n  B2: { status: lolos, deskripsi: "", screenshot: [B2.png] }\n');
+    expect(hasilDariManual(isi)[0]).toMatchObject({
+      id: 'B2', status: 'tidak_diperiksa', oleh: 'manusia', bukti: [],
+      deskripsi: 'Isian manual item ini tidak valid, jadi tidak bisa dinyatakan aman.',
+      tindakLanjut: 'Perbaiki isian item ini di manual.yaml lalu render ulang.',
+    });
+    expect(hasilDariManual(isi)[0].teknis).toContain('deskripsi');
+  });
+
+  it('hasilDariManual: status tidak dikenal (aman) jadi tidak_diperiksa', () => {
+    const isi = bacaManual('pemeriksa: A\nkesimpulan: B\nitem:\n  B2: { status: aman, deskripsi: "ok", screenshot: [B2.png] }\n');
+    expect(hasilDariManual(isi)[0]).toMatchObject({ id: 'B2', status: 'tidak_diperiksa', oleh: 'manusia', bukti: [] });
+    expect(hasilDariManual(isi)[0].teknis).toContain('aman');
+  });
+
+  it('hasilDariManual: lolos tanpa screenshot jadi tidak_diperiksa', () => {
+    const isi = bacaManual('pemeriksa: A\nkesimpulan: B\nitem:\n  B2: { status: lolos, deskripsi: "ok", screenshot: [] }\n');
+    expect(hasilDariManual(isi)[0]).toMatchObject({ id: 'B2', status: 'tidak_diperiksa', oleh: 'manusia', bukti: [] });
+    expect(hasilDariManual(isi)[0].teknis).toContain('screenshot');
   });
 
   it('status tidak dikenal ditolak', () => {
