@@ -25,6 +25,8 @@ export function jalankanSsh(host: string, perintah: string, stdin: string, timeo
       stderr += `\n[timeout setelah ${timeoutMs} ms]`;
       anak.kill('SIGKILL');
     }, timeoutMs);
+    anak.stdout.setEncoding('utf8');
+    anak.stderr.setEncoding('utf8');
     anak.stdout.on('data', (d) => (stdout += d));
     anak.stderr.on('data', (d) => (stderr += d));
     anak.on('error', (e) => {
@@ -32,6 +34,10 @@ export function jalankanSsh(host: string, perintah: string, stdin: string, timeo
       akhiri(-1);
     });
     anak.on('close', (kode) => akhiri(kode));
+    // ssh yang keluar lebih awal membuat stdin EPIPE; tanpa handler Node crash. `close` tetap yang me-resolve.
+    anak.stdin.on('error', (e) => {
+      stderr += `\n[stdin: ${String(e)}]`;
+    });
     anak.stdin.end(stdin);
   });
 }

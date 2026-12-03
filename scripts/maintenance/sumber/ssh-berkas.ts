@@ -11,8 +11,10 @@ export function susunSkripBerkas(c: Config): string {
     'set -u',
     `p() { printf '\\n${PENANDA}%s\\n' "$1"; }`,
     `p s1_build; B=$(basename "$(readlink ${api}/hbuilds/current)"); grep -h -m1 'Checking out commit' ${api}/hbuilds/logs/"$B"/*_deploy.log 2>/dev/null`,
-    `p s2_api; grep '"level":"ERROR"' ${api}/hbuilds/current/nodejs/console.log 2>/dev/null | grep -v 'lsnode: no request in' | grep -o '"timestamp":"[^"]*"'`,
-    `p s2_wp; grep -o '^\\[[^]]*\\]' ${wp}/error_log 2>/dev/null`,
+    // s2_api dan s2_wp hanya dicetak bila lognya terbaca. Bagian yang tidak ada = kunci hilang = tidak_diperiksa,
+    // bukan "0 error". Pengecualian: error_log WordPress baru dibuat saat ada error, jadi berkas yang tidak ada = 0 error.
+    `F=${api}/hbuilds/current/nodejs/console.log; if [ -r "$F" ]; then p s2_api; grep '"level":"ERROR"' "$F" 2>/dev/null | grep -v 'lsnode: no request in' | grep -o '"timestamp":"[^"]*"'; fi`,
+    `F=${wp}/error_log; if [ ! -e "$F" ]; then p s2_wp; elif [ -r "$F" ]; then p s2_wp; grep -o '^\\[[^]]*\\]' "$F"; fi`,
     `p s3_du; du -sk "$HOME" 2>/dev/null | cut -f1`,
     `p j4_jadwal; tail -n 1 "$HOME/schedule-conflict-scan.log" 2>/dev/null`,
     `p j4_google; tail -n 1 "$HOME/google-conflict-scan.log" 2>/dev/null`,
