@@ -10,6 +10,12 @@ umask 077
 W="$HOME/domains/api-appointment.praktiqu.com/public_html/wp-config.php"
 CNF="$HOME/.praktiqu-maintenance.cnf"
 
+if [ -e "$CNF" ]; then
+  echo "$CNF sudah ada; tidak ditimpa (mungkin cnf SELECT-only buatan tangan)." >&2
+  echo "Bila memang ingin dibuat ulang: rm \"$CNF\" dulu, lalu jalankan skrip ini lagi." >&2
+  exit 1
+fi
+
 gagal() {
   rm -f "$CNF"
   echo "$1" >&2

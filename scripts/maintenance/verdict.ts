@@ -37,6 +37,6 @@ export function hitungVerdict(items: ItemUji[], hasil: HasilItem[]): Ringkasan {
   }
   const total = items.length;
   const verdict: Verdict =
-    kritisGagal > 0 ? 'tidak_aman' : lolos === total ? 'aman' : 'aman_dengan_catatan';
+    kritisGagal > 0 ? 'tidak_aman' : total > 0 && lolos === total ? 'aman' : 'aman_dengan_catatan';
   return { verdict, total, lolos, kritisGagal, catatan: total - lolos - kritisGagal };
 }

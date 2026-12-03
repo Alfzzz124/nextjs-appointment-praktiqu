@@ -64,6 +64,10 @@ async function utama(): Promise<void> {
     masalahSumber: { sql: pesanSsh(hSql), berkas: pesanSsh(hBerkas), git: git.masalah },
   };
   for (const [nama, pesan] of Object.entries(k.masalahSumber)) if (pesan) console.warn(`PERINGATAN (${nama}): ${pesan}`);
+  // stderr mentah hanya ke konsol (bisa memuat nama user DB); tidak pernah ke hasil.json/PDF.
+  for (const [nama, h] of [['sql', hSql], ['berkas', hBerkas]] as const) {
+    if (h.kode !== 0 && h.stderr.trim()) console.warn(`stderr ${nama}: ${h.stderr.trim().slice(0, 500)}`);
+  }
 
   const hasil = jalankanSemua(DAFTAR, PEMERIKSA, k);
   const isi: BerkasHasil = { tanggal, dibuat: sekarang.toISOString(), commitLive: ambilCommitLive(k.berkas.s1_build), hasil };

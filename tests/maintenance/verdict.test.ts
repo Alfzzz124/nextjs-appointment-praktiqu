@@ -10,6 +10,10 @@ const hasil = (id: string, status: Status): HasilItem => ({ id, status, deskrips
 const ITEMS = [item('A1', true), item('A2', false), item('J1', true)];
 
 describe('hitungVerdict', () => {
+  it('tanpa item sama sekali bukan aman', () => {
+    expect(hitungVerdict([], []).verdict).toBe('aman_dengan_catatan');
+  });
+
   it('aman hanya bila semua lolos', () => {
     const r = hitungVerdict(ITEMS, [hasil('A1', 'lolos'), hasil('A2', 'lolos'), hasil('J1', 'lolos')]);
     expect(r).toEqual({ verdict: 'aman', total: 3, lolos: 3, kritisGagal: 0, catatan: 0 });

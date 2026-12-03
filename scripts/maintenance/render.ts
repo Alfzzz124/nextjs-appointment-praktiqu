@@ -3,7 +3,7 @@
  * npm run maintenance:render [YYYY-MM-DD]
  * Menggabungkan hasil.json (script) + manual.yaml (manusia) menjadi laporan.html dan laporan.pdf.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from '@playwright/test';
@@ -18,6 +18,9 @@ async function utama(): Promise<void> {
   const c = bacaConfig();
   const tanggal = process.argv[2] ?? tanggalWib(new Date());
   const folder = resolve(c.outputDir, tanggal);
+  // Hapus keluaran lama dulu: render yang gagal tidak boleh meninggalkan PDF minggu lalu untuk terkirim.
+  rmSync(join(folder, 'laporan.pdf'), { force: true });
+  rmSync(join(folder, 'laporan.html'), { force: true });
   const pathHasil = join(folder, 'hasil.json');
   const pathManual = join(folder, 'manual.yaml');
   if (!existsSync(pathHasil)) throw new Error(`${pathHasil} tidak ada. Jalankan npm run maintenance:jalankan dulu.`);

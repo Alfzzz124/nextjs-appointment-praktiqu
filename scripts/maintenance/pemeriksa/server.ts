@@ -61,12 +61,18 @@ export function waktuErrorLogWp(baris: string): number | null {
 
 export function periksaS2(k: Konteks): HasilItem {
   const batas = k.sekarang.getTime() - 7 * 86_400_000;
-  const api = ambilBerkas(k, 's2_api').split('\n')
-    .map((b) => Date.parse(b.match(/"timestamp":"([^"]+)"/)?.[1] ?? ''))
-    .filter((t) => !Number.isNaN(t) && t >= batas).length;
-  const wp = ambilBerkas(k, 's2_wp').split('\n')
-    .map(waktuErrorLogWp)
-    .filter((t): t is number => t !== null && t >= batas).length;
+  const garbled = (sumber: string, baris: string[], waktu: (b: string) => number | null): number[] => {
+    const rusak = baris.filter((b) => b.trim() !== '' && waktu(b) === null);
+    if (rusak.length) {
+      throw new DataTidakAda(`Log ${sumber}: ${rusak.length} baris tak terbaca waktunya (contoh: "${rusak[0].slice(0, 80)}").`);
+    }
+    return baris.map(waktu).filter((t): t is number => t !== null);
+  };
+  const api = garbled('s2_api', ambilBerkas(k, 's2_api').split('\n').filter((b) => b.trim() !== ''), (b) => {
+    const t = Date.parse(b.match(/"timestamp":"([^"]+)"/)?.[1] ?? '');
+    return Number.isNaN(t) ? null : t;
+  }).filter((t) => t >= batas).length;
+  const wp = garbled('s2_wp', ambilBerkas(k, 's2_wp').split('\n'), waktuErrorLogWp).filter((t) => t >= batas).length;
   const total = api + wp;
   const laluTotal = k.mingguLalu?.find((h) => h.id === 'S2')?.metrik?.total;
   const bukti = [{

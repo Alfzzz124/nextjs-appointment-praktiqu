@@ -11,4 +11,9 @@ describe('pesanSsh', () => {
   it('kode lain -> menyebut kodenya', () => {
     expect(pesanSsh({ stdout: '', stderr: 'x', kode: 1 })).toContain('kode 1');
   });
+  it('stderr tidak pernah masuk pesan', () => {
+    const rahasia = "ERROR 1045 Access denied for user 'u580667380_abc'";
+    expect(pesanSsh({ stdout: '', stderr: rahasia, kode: 1 })).not.toContain('u580667380');
+    expect(pesanSsh({ stdout: '', stderr: rahasia, kode: 255 })).not.toContain('u580667380');
+  });
 });

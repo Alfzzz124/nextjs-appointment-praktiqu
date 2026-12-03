@@ -16,6 +16,23 @@ lewat skrip di bawah. Setiap batch laporan diawali `SET SESSION TRANSACTION READ
 berisi SELECT. Perlu jujur: pengaman itu menjaga query laporan itu sendiri, **bukan batas izin**;
 user WordPress tetap punya hak tulis dan sesi bisa saja kembali ke READ WRITE.
 
+**Pilihan utama:** user MySQL khusus SELECT-only, ditulis dengan tangan ke `~/.praktiqu-maintenance.cnf`
+(`chmod 600`), 5 baris:
+
+```ini
+[client]
+user=NAMA_USER_SELECT_ONLY
+password="PASSWORD"
+[mysql]
+database=u580667380_nnmkapn
+```
+
+`buat-cnf.sh` (kredensial WordPress) hanyalah cadangan bila hPanel tidak bisa membuat user terbatas.
+Skrip menolak jalan bila `~/.praktiqu-maintenance.cnf` sudah ada (supaya cnf buatan tangan tidak
+tertimpa); hapus dulu dengan sengaja bila memang ingin dibuat ulang. Langkah §4 butuh hak tulis: bila
+cnf berisi user SELECT-only, jalankan §4 dengan cnf lain yang punya hak tulis, mis.
+`CNF=$HOME/.praktiqu-wp.cnf` yang dibuat dengan tangan (format sama), lalu ganti baris `CNF=` di skrip §4 (dan rollback) menjadi `CNF=$HOME/.praktiqu-wp.cnf`.
+
 Skrip membuat cnf dengan `user`/`password` (dan `host` bila bukan localhost) di `[client]`, dan
 `database` di `[mysql]` (hanya dibaca klien `mysql`; `mysqldump` mengabaikannya). Skrip menolak
 password yang memuat `"` atau `\`, lalu menguji koneksi (`SELECT 1`); bila gagal, file dihapus dan
@@ -61,7 +78,7 @@ setiap minggu. **Butuh izin.**
 ssh praktiqu-hostinger 'bash -s' <<'SKRIP'
 set -euo pipefail
 umask 077
-CNF="$HOME/.praktiqu-maintenance.cnf"
+CNF="${CNF:-$HOME/.praktiqu-maintenance.cnf}"
 DB=$(sed -n 's/^database=//p' "$CNF")
 TGL=$(date +%Y%m%d-%H%M%S)
 SQL="$HOME/backup-pending-120-$TGL.sql"
@@ -76,6 +93,7 @@ N_SQL=$(grep -c '^INSERT' "$SQL" || true)
 echo "id: $N_IDS; baris INSERT di backup: $N_SQL; backup: $SQL"
 if [ "$N_IDS" -ne 42 ] || [ "$N_SQL" -ne "$N_IDS" ]; then
   echo "Angka tidak cocok (harus 42 dan sama dengan jumlah INSERT); TIDAK ada yang diubah." >&2
+  mv "$IDF" "$IDF.dibatalkan"; mv "$SQL" "$SQL.dibatalkan"
   exit 1
 fi
 mysql --defaults-extra-file="$CNF" -e "UPDATE wp_kc_appointments SET status = 0 WHERE status = 2 AND id IN ($IDS); SELECT ROW_COUNT() AS dibatalkan;"
@@ -85,16 +103,21 @@ SKRIP
 Skrip berhenti sendiri **sebelum** UPDATE bila jumlah id bukan 42 atau backup tidak memuat 42 baris
 `INSERT` (angkanya dicetak), dan menolak jalan bila berkas backup bertanda waktu yang sama sudah ada.
 Keluaran yang diharapkan: `id: 42; baris INSERT di backup: 42` lalu `dibatalkan = 42`. Bila skrip
-berhenti, laporkan angkanya sebelum lanjut. Backup berisi data janji, jadi dibuat dengan `umask 077`.
+berhenti, laporkan angkanya sebelum lanjut. Backup berisi data janji, jadi dibuat dengan `umask 077`. Bila skrip berhenti, kedua berkas diganti
+nama menjadi `*.dibatalkan` supaya tidak pernah terpilih oleh rollback. Hapus berkas `.sql`/`.ids`
+backup setelah 30 hari (berisi data janji).
 
-Rollback (mengembalikan status 2 hanya ke id pada berkas `.ids` terbaru):
+Rollback (mengembalikan status 2 hanya ke id pada berkas `.ids` yang Anda tunjuk). Isi `IDS_FILE`
+dengan berkas bertanda waktu dari keluaran §4 (`backup-pending-120-<tanggal-jam>.ids`):
 
 ```bash
 ssh praktiqu-hostinger 'bash -s' <<'SKRIP'
 set -euo pipefail
-CNF="$HOME/.praktiqu-maintenance.cnf"
-F=$(ls -t "$HOME"/backup-pending-120-*.ids | head -1)
-IDS=$(paste -sd, "$F")
+CNF="${CNF:-$HOME/.praktiqu-maintenance.cnf}"
+IDS_FILE=$HOME/backup-pending-120-GANTI-DENGAN-TIMESTAMP.ids
+[ -f "$IDS_FILE" ] || { echo "$IDS_FILE tidak ada; berhenti" >&2; exit 1; }
+echo "Rollback memakai: $IDS_FILE"
+IDS=$(paste -sd, "$IDS_FILE")
 mysql --defaults-extra-file="$CNF" -e "UPDATE wp_kc_appointments SET status = 2 WHERE status = 0 AND id IN ($IDS); SELECT ROW_COUNT() AS dikembalikan;"
 SKRIP
 ```

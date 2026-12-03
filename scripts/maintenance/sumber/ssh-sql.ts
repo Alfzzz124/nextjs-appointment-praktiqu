@@ -64,6 +64,11 @@ export function uraiBatch(keluaran: string): Record<string, Baris[]> {
   return hasil;
 }
 
+/**
+ * Perintah jarak jauh.
+ * JANGAN PERNAH menambahkan --force: dengan --force kueri yang error tetap lanjut dan kedua penanda
+ * tercetak, sehingga uraiBatch membacanya sebagai "0 baris" = lolos palsu.
+ */
 /** Perintah jarak jauh. Kredensial dibaca dari file .cnf di $HOME Hostinger (chmod 600). */
 export function perintahMysql(cnf: string): string {
   return `mysql --defaults-extra-file="$HOME/${cnf}" --batch --raw`;

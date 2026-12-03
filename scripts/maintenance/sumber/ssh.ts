@@ -45,9 +45,9 @@ export function jalankanSsh(host: string, perintah: string, stdin: string, timeo
 /** Pesan untuk laporan bila SSH/perintah tidak bersih, atau null bila kode 0. */
 export function pesanSsh(h: HasilSsh): string | null {
   if (h.kode === 0) return null;
-  const sisa = h.stderr.trim().slice(0, 300);
+  // stderr sengaja tidak dimasukkan: pesan ini mengalir ke laporan klien dan stderr bisa memuat nama user DB.
   if (h.kode === 255 || h.kode === -1 || h.kode === null) {
-    return `SSH ke Hostinger gagal (kode ${h.kode}). Matikan Cloudflare WARP lalu jalankan ulang. ${sisa}`;
+    return `SSH ke Hostinger gagal (kode ${h.kode}). Matikan Cloudflare WARP lalu jalankan ulang.`;
   }
-  return `Perintah di Hostinger berakhir dengan kode ${h.kode}: ${sisa}`;
+  return `Perintah di Hostinger berakhir dengan kode ${h.kode}; lihat keluaran konsol.`;
 }

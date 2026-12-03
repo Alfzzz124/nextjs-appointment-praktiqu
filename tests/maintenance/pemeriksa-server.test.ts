@@ -56,6 +56,21 @@ describe('S2 error log', () => {
     expect(h.metrik).toEqual({ api: 1, wp: 1, total: 2 });
   });
 
+  it('baris log WP dengan zona waktu lain -> tidak diperiksa (throw)', () => {
+    const k = buatKonteks({ sekarang, berkas: { s2_api: '', s2_wp: '[16-Oct-2026 18:43:00 Asia/Jakarta] PHP Fatal' } });
+    expect(() => periksaS2(k)).toThrow(/s2_wp/);
+  });
+
+  it('baris log API dengan timestamp rusak -> throw', () => {
+    const k = buatKonteks({ sekarang, berkas: { s2_api: '"timestamp":"garbage"', s2_wp: '' } });
+    expect(() => periksaS2(k)).toThrow(/s2_api/);
+  });
+
+  it('berkas kosong -> 0 error', () => {
+    const h = periksaS2(buatKonteks({ sekarang, berkas: { s2_api: '', s2_wp: '' } }));
+    expect(h.metrik).toEqual({ api: 0, wp: 0, total: 0 });
+  });
+
   it('catatan bila melewati ambang', () => {
     const api = Array.from({ length: 21 }, () => '"timestamp":"2026-12-06T08:00:00.000Z"').join('\n');
     expect(periksaS2(buatKonteks({ sekarang, berkas: { s2_api: api, s2_wp: '' } })).status).toBe('catatan');
