@@ -55,6 +55,13 @@ export function periksaJ2(k: Konteks): HasilItem {
       tindakLanjut: 'Buka WP Admin → Tools → Scheduled Actions, cari hook tersebut, baca lognya. Bila semua macet, periksa cron Action Scheduler.',
     });
   }
+  const totalSelesai = lengkap.reduce((a, r) => a + angka(r.selesai), 0);
+  if (totalSelesai === 0) {
+    return hasil('J2', 'catatan', 'Tidak ada satu pun job otomatis (auto-complete, auto-cancel, unpaid-cancel, pengingat approval) yang selesai 7 hari terakhir. Bisa wajar bila memang sepi, tapi gejala ini persis bug Juli–September.', {
+      bukti,
+      tindakLanjut: 'Cocokkan dengan jumlah janji minggu lalu. Bila ada janji yang seharusnya selesai atau batal otomatis, periksa penjadwalan Action Scheduler.',
+    });
+  }
   return hasil('J2', 'lolos', 'Tidak ada job otomatis yang macet atau gagal 7 hari terakhir.', { bukti });
 }
 

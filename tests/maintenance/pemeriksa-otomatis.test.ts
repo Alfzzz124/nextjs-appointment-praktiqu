@@ -48,6 +48,19 @@ describe('J2 job macet', () => {
     expect(h.status).toBe('gagal');
     expect(h.deskripsi).toContain('praktiqu_session_auto_complete');
   });
+
+  it('catatan bila keempat hook tidak punya satu pun job selesai 7 hari terakhir', () => {
+    const h = periksaJ2(buatKonteks({ sql: { j2_job: [] } }));
+    expect(h.status).toBe('catatan');
+    expect(h.deskripsi).toBe('Tidak ada satu pun job otomatis (auto-complete, auto-cancel, unpaid-cancel, pengingat approval) yang selesai 7 hari terakhir. Bisa wajar bila memang sepi, tapi gejala ini persis bug Juli–September.');
+    expect(h.tindakLanjut).toBe('Cocokkan dengan jumlah janji minggu lalu. Bila ada janji yang seharusnya selesai atau batal otomatis, periksa penjadwalan Action Scheduler.');
+    expect(h.bukti).toHaveLength(1);
+  });
+
+  it('lolos bila hanya satu hook yang selesai (selesai > 0), hook lain tidak ada', () => {
+    const h = periksaJ2(buatKonteks({ sql: { j2_job: [{ hook: 'praktiqu_session_auto_complete', macet: '0', gagal: '0', selesai: '3' }] } }));
+    expect(h.status).toBe('lolos');
+  });
 });
 
 describe('J3 antrean', () => {

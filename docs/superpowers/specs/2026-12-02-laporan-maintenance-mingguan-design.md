@@ -140,7 +140,7 @@ Bila acara G3 belum dibuat, status G3 adalah ⏸ (prasyarat manual tidak terpenu
 | ID | Uji | Kritis | Cara | Lolos bila | Bukti |
 |---|---|---|---|---|---|
 | J1 | Reminder sesi terkirim 7 hari terakhir | ya | O | dari aksi `praktiqu_session_send_reminder` terjadwal 7 hari terakhir (selain `canceled`, dan selain yang jadwalnya < 1 jam lalu), ≥ 90% `complete`; ❌ bila ada yang terjadwal tapi 0 `complete` | tabel |
-| J2 | Job auto-cancel, auto-complete, unpaid-cancel, dan pengingat approval tidak macet | ya | O | untuk hook `praktiqu_session_auto_complete`, `praktiqu_payment_auto_cancel`, `praktiqu_booking_unpaid_cancel`, `praktiqu_approval_reminder`: 0 `pending` yang jadwalnya > 1 jam lalu, dan 0 `failed` dalam 7 hari. Jumlah `complete` per hook ditampilkan sebagai informasi | tabel |
+| J2 | Job auto-cancel, auto-complete, unpaid-cancel, dan pengingat approval tidak macet | ya | O | untuk hook `praktiqu_session_auto_complete`, `praktiqu_payment_auto_cancel`, `praktiqu_booking_unpaid_cancel`, `praktiqu_approval_reminder`: 0 `pending` yang jadwalnya > 1 jam lalu, dan 0 `failed` dalam 7 hari. Jumlah `complete` per hook ditampilkan sebagai informasi; ⚠️ catatan bila keempat hook tidak punya satu pun 'complete' dalam 7 hari | tabel |
 | J3 | Action Scheduler sehat secara umum | tidak | O | untuk semua hook `praktiqu_%`: 0 `pending` past-due > 1 jam, 0 `failed` dalam 7 hari; 0 baris `wp_actionscheduler_claims` berumur > 1 jam | tabel |
 | J4 | Cron pemindaian bentrok hidup | tidak | O | baris terakhir `~/schedule-conflict-scan.log` (per jam) berumur < 2 jam dan berakhir `HTTP 200`; baris terakhir `~/google-conflict-scan.log` (harian) berumur < 26 jam dan `HTTP 200` | tabel |
 
@@ -232,7 +232,7 @@ Semua langkah di atas dijalankan sebagai satu script SQL dengan backup dan rollb
   - tabel G1 hanya berisi nama psikolog, status, dan waktu error, tanpa email Google;
   - tabel D1, D2, dan D3 menampilkan ID janji dan ID psikolog, **tanpa nama klien**.
 - **User MySQL read-only:** cek SQL memakai user MySQL khusus dengan hak `SELECT` saja, dibuat
-  di hPanel, bukan user WordPress. Langkah setup §6 tetap memakai user WP, satu kali, dengan izin.
+  di hPanel, bukan user WordPress. Langkah setup §6 tetap memakai user WP, satu kali, dengan izin. (Keputusan 2026-12-03: dipakai kredensial WordPress, lihat §14.)
 
 ## 8. Alur tiap Senin (±20 menit)
 
@@ -380,3 +380,11 @@ selain `tidak_diperiksa` tapi screenshot-nya tidak ada.
 - 2026-12-02 (saat menyusun rencana): approval ternyata hanya untuk booking lunas, jadi pemilik
   proyek memilih **bayar sungguhan**; ditambah P4 dan P5. D4 ditambah. Kriteria J1–J4, P3, D3,
   S1–S3 dipertajam ke tabel dan berkas nyata. Total item menjadi **28**.
+- 2026-12-03 (keputusan pemilik proyek), tiga hal:
+  1. J2 menjadi **catatan** bila keempat hook tidak punya satu pun `complete` dalam 7 hari
+     (gejala persis bug Juli–September; bisa wajar bila memang sepi).
+  2. Cek SQL memakai kredensial WordPress lewat `buat-cnf.sh`, bukan user MySQL SELECT-only
+     seperti di §7. Pengamannya: `SET SESSION TRANSACTION READ ONLY` dan kueri yang hanya SELECT.
+     Ini menyimpang dari §7 atas keputusan pemilik proyek.
+  3. G1 tetap menghitung semua koneksi, termasuk psikolog uji 120, walau bisa berstatus catatan
+     tiap minggu bila aplikasi Google masih mode Testing.
