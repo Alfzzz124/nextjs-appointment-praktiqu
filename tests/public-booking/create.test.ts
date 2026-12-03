@@ -379,6 +379,34 @@ describe('createPublicAppointment', () => {
     );
   });
 
+  describe('patient language (locale from the booking page)', () => {
+    it('a new patient is created with it', async () => {
+      await createPublicAppointment({ ...INPUT, locale: 'en', holdKey: makeHold() });
+
+      expect(vi.mocked(createPatient).mock.calls[0][0]).toMatchObject({ language: 'en' });
+    });
+
+    it('a returning guest gets it updated — the latest choice wins', async () => {
+      vi.mocked(findPatientByEmail).mockResolvedValue({ id: BigInt(PATIENT), email: INPUT.clientEmail } as never);
+
+      await createPublicAppointment({ ...INPUT, locale: 'en', holdKey: makeHold() });
+
+      expect(updatePatient).toHaveBeenCalledWith(PATIENT, { clinicId: CLINIC, language: 'en' });
+    });
+
+    it('no locale (staff manual booking, old FE): nothing about language is sent', async () => {
+      await createPublicAppointment({ ...INPUT, holdKey: makeHold() });
+
+      expect(vi.mocked(createPatient).mock.calls[0][0]).not.toHaveProperty('language');
+    });
+
+    it('an unknown locale is dropped instead of failing the booking', () => {
+      const parsed = createPublicAppointmentSchema.parse({ ...INPUT, holdKey: 'h', locale: 'fr' });
+      expect(parsed.locale).toBeUndefined();
+      expect(createPublicAppointmentSchema.parse({ ...INPUT, holdKey: 'h', locale: 'en' }).locale).toBe('en');
+    });
+  });
+
   it('reuses a returning guest instead of creating a second patient', async () => {
     vi.mocked(findPatientByEmail).mockResolvedValue({
       id: BigInt(PATIENT),

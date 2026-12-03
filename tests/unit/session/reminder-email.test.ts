@@ -111,3 +111,33 @@ describe('buildSessionReminderEmail', () => {
     });
   });
 });
+
+describe('buildSessionReminderEmail — English for clients who chose English', () => {
+  it('writes the client copy in English, date included', () => {
+    const mail = buildSessionReminderEmail({ ...base, offset: 'email_24h', recipient: 'client', language: 'en' });
+
+    expect(mail.subject).toBe('Reminder: your session is tomorrow, Thursday, 10 September 2026 at 09:30');
+    expect(mail.text).toContain('Hello Ada Lovelace,');
+    expect(mail.text).toContain('Date: Thursday, 10 September 2026');
+    expect(mail.text).toContain('Time: 09:30 (Asia/Jakarta)');
+    expect(mail.text).toContain('With your psychologist: Pamela Dewi');
+    expect(mail.text).not.toMatch(/Halo|Tanggal|Kamis/);
+  });
+
+  it('1-hour reminder and meeting link in English', () => {
+    const mail = buildSessionReminderEmail({
+      ...base, offset: 'email_1h', recipient: 'client', language: 'en', meetingUrl: 'https://meet.google.com/abc',
+    });
+
+    expect(mail.subject).toBe('Reminder: your session starts in 1 hour, at 09:30');
+    expect(mail.text).toContain('Online session link: https://meet.google.com/abc');
+  });
+
+  it('keeps the professional copy in Indonesian whatever the client chose', () => {
+    const mail = buildSessionReminderEmail({ ...base, offset: 'email_24h', recipient: 'professional', language: 'en' });
+
+    expect(mail.text).toContain('Kamis, 10 September 2026');
+    expect(mail.text).toContain('Halo Pamela Dewi');
+  });
+});
+

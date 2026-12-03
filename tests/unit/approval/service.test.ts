@@ -77,6 +77,9 @@ vi.mock('@/services/session/reminder-schedule', async (orig) => ({
   syncSessionReminders: (...a: unknown[]) => schedule.syncSessionReminders(...a),
 }));
 
+const bahasa = vi.hoisted(() => ({ findPatientLanguage: vi.fn() }));
+vi.mock('@/repositories/wp/patient-language.repo', () => bahasa);
+
 const kc = vi.hoisted(() => ({ resolveKcActor: vi.fn() }));
 vi.mock('@/services/billing/kc-actor', () => kc);
 
@@ -165,6 +168,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   process.env.APP_PUBLIC_URL = 'https://appointment.praktiqu.test';
   store.findApproval.mockResolvedValue(record());
+  bahasa.findPatientLanguage.mockResolvedValue('id');
   store.findApprovals.mockResolvedValue(new Map());
   store.insertAwaiting.mockResolvedValue(true);
   store.claimDecision.mockResolvedValue(true);
@@ -254,6 +258,33 @@ describe('holdForApproval', () => {
 
     expect(jobsClient.jobs.enqueue).not.toHaveBeenCalled();
     expect(email.sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe('client mails follow the patient language', () => {
+  it('hold: the client gets English, the psychologist Indonesian', async () => {
+    bahasa.findPatientLanguage.mockResolvedValue('en');
+
+    await holdForApproval({ row: row(), paymentOrderId: 'po_1', now: NOW });
+
+    expect(bahasa.findPatientLanguage).toHaveBeenCalledWith(522);
+    const [klien, psikolog] = email.sendEmail.mock.calls.map(([m]) => m as { to: string; subject: string });
+    expect(klien.subject).toBe('Payment received — waiting for the psychologist to confirm');
+    expect(psikolog.subject).toMatch(/^Booking baru menunggu persetujuan Anda/);
+  });
+
+  it('rejection: English, and a clinic without a name reads "the clinic"', async () => {
+    bahasa.findPatientLanguage.mockResolvedValue('en');
+    clinics.findClinicById.mockResolvedValue(null);
+
+    await notifyFinishedRejection(
+      record({ state: 'REJECTED', decidedBy: 'u_psi', rejectReason: 'x', refundStatus: 'NEEDED' }),
+      row(),
+    );
+
+    const sent = email.sendEmail.mock.calls[0][0] as { subject: string; text: string };
+    expect(sent.subject).toBe('Your session time could not be accepted');
+    expect(sent.text).toContain('refunded by the clinic.');
   });
 });
 

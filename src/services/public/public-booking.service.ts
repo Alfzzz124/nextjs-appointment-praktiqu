@@ -49,6 +49,8 @@ import {
 import { findApproval } from '@/services/approval/store';
 import { meetingUrlsFor } from '@/services/session/meeting-url';
 
+import { PATIENT_LANGUAGES } from '@/lib/patient-language';
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** The booking widget posts `HH:MM`; `HH:MM:SS` is accepted for API callers. */
 const TIME_RE = /^\d{2}:\d{2}(:\d{2})?$/;
@@ -70,6 +72,9 @@ export const createPublicAppointmentSchema = z.object({
   // decide. Declared so it survives parsing — z.object strips unknown keys, and an
   // undeclared clinicId used to vanish here without a word.
   clinicId: z.coerce.number().int().positive().optional(),
+  // Bahasa halaman booking ('id' | 'en'), disimpan sebagai bahasa email pasien. Nilai
+  // lain dibuang alih-alih menggagalkan booking: bahasa email bukan alasan menolak sesi.
+  locale: z.enum(PATIENT_LANGUAGES).optional().catch(undefined),
 });
 export type CreatePublicAppointmentInput = z.infer<typeof createPublicAppointmentSchema>;
 
@@ -246,7 +251,9 @@ async function resolvePatient(
   if (existing) {
     try {
       // Idempotent on the plugin side: it inserts the clinic mapping only when absent.
-      await updatePatient(Number(existing.id), { clinicId });
+      // Bahasa ikut diperbarui: pilihan booking TERAKHIR yang menentukan bahasa email
+      // berikutnya. Tanpa locale (booking manual staf, FE lama) tidak ada yang diubah.
+      await updatePatient(Number(existing.id), { clinicId, ...(input.locale ? { language: input.locale } : {}) });
     } catch (err) {
       // Bookkeeping, not the booking. The patient id is already in hand by the time
       // this runs, and a returning guest whose row this install cannot update must
@@ -304,6 +311,7 @@ async function resolvePatient(
       contactNumber: input.clientMobile,
       clinicId,
       adoptExisting: true,
+      ...(input.locale ? { language: input.locale } : {}),
     });
     return created.id;
   } catch (err) {

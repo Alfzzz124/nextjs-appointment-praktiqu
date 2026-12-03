@@ -13,6 +13,7 @@
  */
 import { WpEndpointError, wpRequestJson } from '@/lib/wp-endpoint';
 import type { ClientStatus } from './patients.repo';
+import type { PatientLanguage } from '@/lib/patient-language';
 
 export type CreatePatientInput = {
   email: string;
@@ -45,6 +46,12 @@ export type CreatePatientInput = {
    * ignore the key and keep answering 409, so this is safe to send before they update.
    */
   adoptExisting?: boolean;
+  /**
+   * Bahasa email pasien ('id' | 'en'), disimpan plugin di wp_usermeta `praktiqu_lang`
+   * (lihat lib/patient-language.ts). Ikut dikirim saat MEMBUAT pasien supaya email akun
+   * baru dari KiviCare sudah berbahasa yang benar. Plugin lama mengabaikan kunci ini.
+   */
+  language?: PatientLanguage;
 };
 
 /** Every field optional — the plugin merges into `basic_data` rather than replacing. */
@@ -95,6 +102,7 @@ function toRequestBody(input: CreatePatientInput | UpdatePatientInput): Record<s
     ['emergencyContact', 'emergency_contact'],
     ['notes', 'notes'],
     ['adoptExisting', 'adopt_existing'],
+    ['language', 'language'],
   ];
 
   const body: Record<string, unknown> = {};

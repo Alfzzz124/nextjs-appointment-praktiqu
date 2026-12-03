@@ -33,6 +33,9 @@ vi.mock('@/services/session/meeting-url', () => meet);
 
 vi.mock('@/lib/jobs/webhook-handler', () => ({ registerJobHandler: vi.fn() }));
 
+const bahasa = vi.hoisted(() => ({ findPatientLanguage: vi.fn() }));
+vi.mock('@/repositories/wp/patient-language.repo', () => bahasa);
+
 import { handleSessionReminder } from '@/services/session/reminder-handler';
 
 const STARTS_AT = new Date('2026-09-10T02:30:00Z');
@@ -66,6 +69,22 @@ beforeEach(() => {
   log.logging.audit.mockReset();
   log.logging.warn.mockReset();
   meet.meetingUrlsFor.mockReset().mockResolvedValue(new Map());
+  bahasa.findPatientLanguage.mockReset().mockResolvedValue('id');
+});
+
+describe('handleSessionReminder — bahasa klien', () => {
+  it('klien yang memilih bahasa Inggris mendapat email Inggris; profesionalnya tetap Indonesia', async () => {
+    repo.findSessionById.mockResolvedValue(row());
+    bahasa.findPatientLanguage.mockResolvedValue('en');
+
+    await handleSessionReminder({ sessionId: 7, channel: 'email_24h' }, SEBELUM);
+
+    expect(bahasa.findPatientLanguage).toHaveBeenCalledWith(522);
+    const [klien, profesional] = email.sendEmail.mock.calls.map((c) => c[0]);
+    expect(klien.to).toBe('ada@contoh.test');
+    expect(klien.subject).toMatch(/^Reminder: your session is tomorrow/);
+    expect(profesional.subject).toMatch(/^Pengingat:/);
+  });
 });
 
 describe('handleSessionReminder — jalur normal', () => {

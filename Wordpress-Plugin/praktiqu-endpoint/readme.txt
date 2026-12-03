@@ -4,7 +4,7 @@ Tags: authentication, rest-api, jwt, sso
 Requires at least: 6.0
 Tested up to: 6.5
 Requires PHP: 7.4
-Stable tag: 1.8.6
+Stable tag: 1.9.0
 License: Proprietary
 License URI: https://praktiqu.local/license
 
@@ -54,6 +54,22 @@ All endpoints live under the `/wp-json/praktiqu/v1/` namespace and require the `
 * Webhooks are signed with HMAC-SHA256 over the JSON body; receivers must verify the signature in `X-PraktiQU-Webhook-Signature`.
 
 == Changelog ==
+
+= 1.9.0 =
+* Patients carry an email language: POST/PUT /patients and adopt_existing accept
+  `language` ('id' | 'en'), stored as usermeta `praktiqu_lang`. It is written before
+  kc_patient_save, so the welcome mail is already in that language. Other values are
+  ignored; a request without it leaves the stored value alone.
+* KiviCare patient emails follow that language (EmailLanguage). For a patient whose
+  praktiqu_lang is 'en', the template lookup is pointed at the English copy
+  `kivicare_<slug>_en`: patient_register, book_appointment, payment_confirmation,
+  meet_link, zoom_link, cancel_appointment (patient copy only) and
+  book_appointment_reminder. No copy = the Indonesian template, as before. Doctor and
+  staff emails are never switched.
+* The seven English copies are created once on `init` (option
+  praktiqu_email_en_seeded) and can be edited in KiviCare's email template screen.
+  Existing copies are never overwritten. Not covered: KiviCare Pro's reminder and the
+  WooCommerce/Xendit order emails.
 
 = 1.8.6 =
 * New POST /appointments/{id}/reschedule: moves a booked or pending appointment

@@ -22,6 +22,7 @@ import { sendEmail } from '@/lib/email';
 import { logging } from '@/lib/logging';
 import { registerJobHandler } from '@/lib/jobs/webhook-handler';
 import { meetingUrlsFor } from './meeting-url';
+import { findPatientLanguage } from '@/repositories/wp/patient-language.repo';
 import {
   buildSessionReminderEmail,
   type ReminderOffset,
@@ -102,6 +103,8 @@ export async function handleSessionReminder(
 
   // Satu kali baca untuk kedua penerima; null bila janji tak punya tautan.
   const meetingUrl = (await meetingUrlsFor([sessionId])).get(sessionId) ?? null;
+  // Bahasa klien (pilihan saat booking). Hanya email klien yang memakainya.
+  const clientLanguage = await findPatientLanguage(row.clientId);
 
   const sent: ReminderRecipient[] = [];
   const skipped: ReminderRecipient[] = [];
@@ -119,6 +122,7 @@ export async function handleSessionReminder(
       startsAtUtc: startsAt,
       timezone: row.timezone,
       meetingUrl,
+      language: clientLanguage,
     });
     // sendEmail tidak pernah melempar — ia membalas { ok: false } dan sudah mencatat
     // kegagalannya lewat audit.emailDeliveryFailed.
