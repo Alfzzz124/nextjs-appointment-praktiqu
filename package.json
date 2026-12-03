@@ -18,6 +18,8 @@
     "db:reset": "npm run db:guard && prisma migrate reset",
     "openapi": "tsx scripts/generate-openapi.ts",
     "openapi:check": "tsx scripts/generate-openapi.ts --check",
+    "maintenance:jalankan": "tsx scripts/maintenance/jalankan.ts",
+    "maintenance:render": "tsx scripts/maintenance/render.ts",
     "postman": "openapi2postmanv2 -s docs/api/openapi.yaml -o docs/api/postman-collection.json -p -O folderStrategy=Tags,requestParametersResolution=Example,exampleParametersResolution=Example"
   },
   "dependencies": {
@@ -53,6 +55,7 @@
     "tailwindcss": "^3.4.14",
     "tsx": "^4.23.1",
     "typescript": "^5.6.3",
-    "vitest": "^2.1.5"
+    "vitest": "^2.1.5",
+    "yaml": "^2.9.0"
   }
 }

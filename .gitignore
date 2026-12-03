@@ -80,3 +80,7 @@ docs/api/postman-collection.json
 !/landing-page/src/
 /landing-page.zip
 /landing-page.rar
+
+# Laporan maintenance mingguan (kredensial lokal + hasil per minggu)
+.env.maintenance
+/laporan-maintenance/
