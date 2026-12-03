@@ -12,14 +12,20 @@ manager. Password lama tidak boleh dipakai lagi (sempat tertulis di percakapan).
 
 Coba dulu: hPanel → Databases → buat user MySQL baru untuk DB `u580667380_nnmkapn` dengan hak
 **SELECT saja**. Bila hPanel tidak menyediakan pilihan hak terbatas, pakai kredensial WordPress
-lewat skrip di bawah. Script laporan tetap aman karena setiap batch diawali
-`SET SESSION TRANSACTION READ ONLY` dan hanya berisi SELECT.
+lewat skrip di bawah. Setiap batch laporan diawali `SET SESSION TRANSACTION READ ONLY` dan hanya
+berisi SELECT. Perlu jujur: pengaman itu menjaga query laporan itu sendiri, **bukan batas izin**;
+user WordPress tetap punya hak tulis dan sesi bisa saja kembali ke READ WRITE.
+
+Skrip membuat cnf dengan `user`/`password` (dan `host` bila bukan localhost) di `[client]`, dan
+`database` di `[mysql]` (hanya dibaca klien `mysql`; `mysqldump` mengabaikannya). Skrip menolak
+password yang memuat `"` atau `\`, lalu menguji koneksi (`SELECT 1`); bila gagal, file dihapus dan
+Anda diminta membuat cnf dengan tangan.
 
 ```bash
 ssh praktiqu-hostinger 'bash -s' < scripts/maintenance/server/buat-cnf.sh
 ```
 
-Harus mencetak `-rw------- … .praktiqu-maintenance.cnf`. Lalu buktikan penguncian read-only bekerja:
+Harus mencetak `-rw------- … .praktiqu-maintenance.cnf` (tanpa pesan galat). Lalu buktikan penguncian read-only bekerja:
 
 ```bash
 ssh praktiqu-hostinger 'mysql --defaults-extra-file="$HOME/.praktiqu-maintenance.cnf" -e "SET SESSION TRANSACTION READ ONLY; UPDATE wp_options SET option_value = option_value WHERE 1 = 0;"'
@@ -54,21 +60,34 @@ setiap minggu. **Butuh izin.**
 ```bash
 ssh praktiqu-hostinger 'bash -s' <<'SKRIP'
 set -euo pipefail
+umask 077
 CNF="$HOME/.praktiqu-maintenance.cnf"
 DB=$(sed -n 's/^database=//p' "$CNF")
-TGL=$(date +%Y%m%d)
+TGL=$(date +%Y%m%d-%H%M%S)
+SQL="$HOME/backup-pending-120-$TGL.sql"
+IDF="$HOME/backup-pending-120-$TGL.ids"
+if [ -e "$SQL" ] || [ -e "$IDF" ]; then echo "backup $TGL sudah ada; berhenti" >&2; exit 1; fi
 WHERE="doctor_id = 120 AND status = 2 AND appointment_start_date < CURDATE()"
-mysqldump --defaults-extra-file="$CNF" --no-create-info --skip-triggers --skip-extended-insert "$DB" wp_kc_appointments --where="$WHERE" > "$HOME/backup-pending-120-$TGL.sql"
-mysql --defaults-extra-file="$CNF" -N -e "SELECT id FROM wp_kc_appointments WHERE $WHERE" > "$HOME/backup-pending-120-$TGL.ids"
-echo "akan dibatalkan: $(wc -l < "$HOME/backup-pending-120-$TGL.ids") janji; backup baris lengkap: backup-pending-120-$TGL.sql"
-mysql --defaults-extra-file="$CNF" -e "UPDATE wp_kc_appointments SET status = 0 WHERE $WHERE; SELECT ROW_COUNT() AS dibatalkan;"
+mysql --defaults-extra-file="$CNF" -N -e "SELECT id FROM wp_kc_appointments WHERE $WHERE ORDER BY id" > "$IDF"
+IDS=$(paste -sd, "$IDF")
+N_IDS=$(wc -l < "$IDF")
+mysqldump --defaults-extra-file="$CNF" --single-transaction --no-tablespaces --no-create-info --skip-triggers --skip-extended-insert "$DB" wp_kc_appointments --where="id IN ($IDS)" > "$SQL"
+N_SQL=$(grep -c '^INSERT' "$SQL" || true)
+echo "id: $N_IDS; baris INSERT di backup: $N_SQL; backup: $SQL"
+if [ "$N_IDS" -ne 42 ] || [ "$N_SQL" -ne "$N_IDS" ]; then
+  echo "Angka tidak cocok (harus 42 dan sama dengan jumlah INSERT); TIDAK ada yang diubah." >&2
+  exit 1
+fi
+mysql --defaults-extra-file="$CNF" -e "UPDATE wp_kc_appointments SET status = 0 WHERE status = 2 AND id IN ($IDS); SELECT ROW_COUNT() AS dibatalkan;"
 SKRIP
 ```
 
-Harus `akan dibatalkan: 42 janji` dan `dibatalkan = 42`. Bila angkanya bukan 42, **berhenti** dan
-laporkan sebelum lanjut.
+Skrip berhenti sendiri **sebelum** UPDATE bila jumlah id bukan 42 atau backup tidak memuat 42 baris
+`INSERT` (angkanya dicetak), dan menolak jalan bila berkas backup bertanda waktu yang sama sudah ada.
+Keluaran yang diharapkan: `id: 42; baris INSERT di backup: 42` lalu `dibatalkan = 42`. Bila skrip
+berhenti, laporkan angkanya sebelum lanjut. Backup berisi data janji, jadi dibuat dengan `umask 077`.
 
-Rollback (mengembalikan status 2 hanya ke id yang tadi dibatalkan):
+Rollback (mengembalikan status 2 hanya ke id pada berkas `.ids` terbaru):
 
 ```bash
 ssh praktiqu-hostinger 'bash -s' <<'SKRIP'
@@ -98,6 +117,6 @@ npx playwright install chromium
 Bila render gagal dengan `libnspr4.so: cannot open shared object file` (WSL tanpa root):
 
 ```bash
-L=$HOME/.cache/praktiqu-chromium-libs && mkdir -p $L && cd $L && apt-get download libnspr4 libnss3 libasound2 && for f in *.deb; do dpkg -x $f .; done && cd -
+L=$HOME/.cache/praktiqu-chromium-libs && mkdir -p "$L" && ( cd "$L" && apt-get download libnspr4 libnss3 libasound2 && for f in *.deb; do dpkg -x "$f" .; done )
 echo "export LD_LIBRARY_PATH=$L/usr/lib/x86_64-linux-gnu" >> ~/.bashrc
 ```
