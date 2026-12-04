@@ -14,6 +14,8 @@
  *   professional.availability_changed
  *   professional.off_day_added
  *   professional.off_day_removed
+ *   professional.clinic_added
+ *   professional.clinic_removed
  */
 
 import { audit as logAudit, activity } from './logging';
@@ -27,7 +29,9 @@ export type AuditAction =
   | 'professional.service_unassigned'
   | 'professional.availability_changed'
   | 'professional.off_day_added'
-  | 'professional.off_day_removed';
+  | 'professional.off_day_removed'
+  | 'professional.clinic_added'
+  | 'professional.clinic_removed';
 
 export interface AuditMeta {
   professionalId: string;

@@ -8328,6 +8328,135 @@ paths:
           $ref: '#/components/responses/ValidationError'
       security:
         - bearerAuth: []
+  /api/v1/professionals/{id}/clinics:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: wp_users.ID of the professional
+        schema:
+          type: integer
+    get:
+      tags:
+        - professionals
+      summary: Clinics a professional works at (SUPER_ADMIN)
+      operationId: get_api_v1_professionals_id_clinics
+      description: >-
+        Each clinic from `wp_kc_doctor_clinic_mappings` once, lowest id first, with what
+        still ties the professional there. Removing a clinic leaves all three in place;
+        the counts let a UI warn first. `upcomingAppointments` = BOOKED/PENDING/CHECK_IN
+        from today on; `scheduleDays` = weekdays with a schedule row; `services` =
+        distinct active services.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProfessionalClinic'
+        '400':
+          description: id is not a positive integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Not a SUPER_ADMIN
+        '404':
+          description: professional_not_found
+      security:
+        - bearerAuth: []
+    post:
+      tags:
+        - professionals
+      summary: Connect a professional to a clinic (SUPER_ADMIN)
+      operationId: post_api_v1_professionals_id_clinics
+      description: >-
+        Idempotent. 201 when the mapping was added, 200 when it already existed (no twin
+        row is inserted). Both answer the full clinic list.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clinicId]
+              properties:
+                clinicId:
+                  type: integer
+                  minimum: 1
+      responses:
+        '200':
+          description: Already connected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfessionalClinicsChange'
+        '201':
+          description: Connected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfessionalClinicsChange'
+        '400':
+          description: Invalid id or JSON
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Not a SUPER_ADMIN
+        '404':
+          description: professional_not_found or clinic_not_found
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      security:
+        - bearerAuth: []
+  /api/v1/professionals/{id}/clinics/{clinicId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      - name: clinicId
+        in: path
+        required: true
+        schema:
+          type: integer
+    delete:
+      tags:
+        - professionals
+      summary: Disconnect a professional from a clinic (SUPER_ADMIN)
+      operationId: delete_api_v1_professionals_id_clinics_clinicId
+      description: >-
+        Removes every mapping row of the pair and a manual owner mark (`clinic_owners`)
+        there. The professional's schedule, services and appointments at the clinic are
+        NOT removed — an active service there can still be booked through the
+        professional's own booking link. Removing the last clinic is allowed.
+      responses:
+        '200':
+          description: Disconnected; the remaining clinics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProfessionalClinic'
+        '400':
+          description: Invalid id
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Not a SUPER_ADMIN
+        '404':
+          description: professional_not_found or clinic_not_mapped
+      security:
+        - bearerAuth: []
   /api/v1/professionals/{id}/off-days:
     parameters:
       - name: id
@@ -13269,6 +13398,28 @@ components:
       name: X-PraktiQU-Webhook-Signature
       description: HMAC signature of the raw request body, verified by verifyPaymentWebhookSignature. Not a bearer JWT.
   schemas:
+    ProfessionalClinic:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        upcomingAppointments:
+          type: integer
+        scheduleDays:
+          type: integer
+        services:
+          type: integer
+    ProfessionalClinicsChange:
+      type: object
+      properties:
+        added:
+          type: boolean
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfessionalClinic'
     DoctorSessionGroup:
       type: object
       description: One doctor's schedule at one clinic, as the list screen shows it.

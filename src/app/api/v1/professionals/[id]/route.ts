@@ -67,6 +67,21 @@ export const PATCH = withAuth(async (req: NextRequest, ctx: RouteParams) => {
     return NextResponse.json(validationError('invalid_json', 'Request body must be valid JSON'), { status: 400 });
   }
 
+  // `clinicId` maps the professional to that clinic. The plugin checks no scope, so a
+  // clinic admin sharing this professional could otherwise put them on ANY clinic.
+  // Connecting clinics is a SUPER_ADMIN action (see ./clinics); refused, not stripped.
+  if (
+    actor.role !== 'SUPER_ADMIN' &&
+    body !== null &&
+    typeof body === 'object' &&
+    'clinicId' in body
+  ) {
+    return NextResponse.json(
+      forbidden('Only a Super Admin can change which clinics a professional works at'),
+      { status: 403 },
+    );
+  }
+
   try {
     const updated = await updateProfessional(id, body as Record<string, unknown>, actor.id, isSelfEdit);
     return NextResponse.json(updated);

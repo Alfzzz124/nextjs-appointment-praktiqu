@@ -145,3 +145,35 @@ export function outsideScopeResponse(count: number): NextResponse {
     { status: 403 },
   );
 }
+
+/**
+ * Gate for the routes only a SUPER_ADMIN may use on a professional: parse the id, refuse
+ * anyone else (before the lookup, since the answer does not depend on the target), then
+ * 404 an id that is not a professional.
+ *
+ * Answers either the professional id or the response to return as is.
+ */
+export async function superAdminProfessional(
+  actor: Actor,
+  rawId: string,
+): Promise<{ id: number } | { response: NextResponse }> {
+  const id = parseProfessionalId(rawId);
+  if (id === null) return { response: invalidIdResponse() };
+  if (actor.role !== 'SUPER_ADMIN') {
+    return {
+      response: NextResponse.json(
+        { type: '/errors/forbidden', title: 'Forbidden', status: 403, detail: 'Only a Super Admin can change which clinics a professional works at' },
+        { status: 403 },
+      ),
+    };
+  }
+  if (!(await findDoctorById(BigInt(id)))) {
+    return {
+      response: NextResponse.json(
+        { type: '/errors/not-found', title: 'Professional not found', status: 404, code: 'professional_not_found' },
+        { status: 404 },
+      ),
+    };
+  }
+  return { id };
+}
