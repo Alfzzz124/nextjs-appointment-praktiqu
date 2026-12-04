@@ -148,7 +148,7 @@ Bila acara G3 belum dibuat, status G3 adalah ⏸ (prasyarat manual tidak terpenu
 
 | ID | Uji | Kritis | Cara | Lolos bila | Bukti |
 |---|---|---|---|---|---|
-| D1 | Janji PENDING yang waktunya sudah lewat | tidak | O | 0 baris (di luar klinik uji) | tabel |
+| D1 | Janji PENDING yang waktunya sudah lewat, dalam 90 hari terakhir | tidak | O | 0 baris (di luar klinik uji; janji yang lebih tua dari 90 hari tidak dinilai) | tabel |
 | D2 | Janji bentrok: psikolog sama, jam tumpang tindih, keduanya tidak batal | ya | O | 0 pasangan | tabel |
 | D3 | Janji mendatang yang layanannya nonaktif atau tidak ada lagi (jadi tanpa harga) | tidak | O | 0 janji aktif (1, 2, 4) mulai hari ini yang `wp_kc_appointment_service_mapping`-nya tidak punya baris `wp_kc_service_doctor_mapping` aktif (status 1) untuk service, psikolog, dan klinik yang sama | tabel |
 | D4 | Booking asli menunggu persetujuan psikolog terlalu lama | tidak | O | 0 `session_approvals` AWAITING dengan `requestedAt` > 24 jam lalu (di luar klinik uji) | tabel (ID janji, ID psikolog, umur) |
@@ -388,3 +388,4 @@ selain `tidak_diperiksa` tapi screenshot-nya tidak ada.
      Ini menyimpang dari §7 atas keputusan pemilik proyek.
   3. G1 tetap menghitung semua koneksi, termasuk psikolog uji 120, walau bisa berstatus catatan
      tiap minggu bila aplikasi Google masih mode Testing.
+- 2026-12-04 (setelah run produksi pertama): D1 dibatasi ke janji 90 hari terakhir atas keputusan pemilik proyek. Run pertama menemukan 274 janji pending yang sudah lewat, 264 di antaranya lebih tua dari 90 hari (2023–2025); tanpa batas ini D1 berstatus catatan setiap minggu dan masalah baru tenggelam.

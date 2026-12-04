@@ -42,6 +42,7 @@ export function susunKueri(c: Config): Record<string, string> {
              a.appointment_start_date AS tanggal
       FROM wp_kc_appointments a
       WHERE a.status = 2 AND a.appointment_start_date < ${HARI_INI}
+        AND a.appointment_start_date >= ${HARI_INI} - INTERVAL 90 DAY
         AND a.clinic_id <> ${klinikUji}
       ORDER BY a.appointment_start_date DESC
       LIMIT 200`,

@@ -20,6 +20,10 @@ describe('susunKueri', () => {
     }
   });
 
+  it('D1 hanya menilai janji pending dalam 90 hari terakhir', () => {
+    expect(k.d1_pending_lewat).toContain('a.appointment_start_date >= DATE(UTC_TIMESTAMP() + INTERVAL 7 HOUR) - INTERVAL 90 DAY');
+  });
+
   it('kueri yang mengecualikan klinik uji memakai TEST_CLINIC_ID', () => {
     expect(k.d1_pending_lewat).toContain('<> 45');
     expect(k.d4_approval_lama).toContain('<> 45');

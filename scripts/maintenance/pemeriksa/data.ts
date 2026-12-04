@@ -26,9 +26,9 @@ function daftarBaris(
 export function periksaD1(k: Konteks): HasilItem {
   return daftarBaris('D1', ambilSql(k, 'd1_pending_lewat'), ['janji', 'psikolog', 'klinik', 'tanggal'], 200, {
     status: 'catatan',
-    teks: (n) => `${n} janji masih berstatus pending padahal tanggalnya sudah lewat.`,
+    teks: (n) => `${n} janji dalam 90 hari terakhir masih berstatus pending padahal tanggalnya sudah lewat.`,
     tindakLanjut: 'Minta staf klinik terkait menandai janji tersebut selesai atau batal.',
-  }, 'Tidak ada janji pending yang tanggalnya sudah lewat.');
+  }, 'Tidak ada janji pending yang tanggalnya sudah lewat dalam 90 hari terakhir.');
 }
 
 export function periksaD2(k: Konteks): HasilItem {
