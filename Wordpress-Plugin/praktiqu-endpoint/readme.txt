@@ -4,7 +4,7 @@ Tags: authentication, rest-api, jwt, sso
 Requires at least: 6.0
 Tested up to: 6.5
 Requires PHP: 7.4
-Stable tag: 1.9.0
+Stable tag: 1.9.1
 License: Proprietary
 License URI: https://praktiqu.local/license
 
@@ -54,6 +54,19 @@ All endpoints live under the `/wp-json/praktiqu/v1/` namespace and require the `
 * Webhooks are signed with HMAC-SHA256 over the JSON body; receivers must verify the signature in `X-PraktiQU-Webhook-Signature`.
 
 == Changelog ==
+
+= 1.9.1 =
+* Online (telemed) bookings now confirm to client and professional
+  (TelemedBookingMail). KiviCare sends book_appointment / doctor_book_appointment
+  only when no booked service is telemed, and leaves telemed bookings to the
+  Zoom/Meet add-on's link mail; PraktiQU's Meet links come from the Next.js Google
+  sync, so a paid online booking (or its approval) reached only the clinic. On
+  kc_after_create_appointment and kc_appointment_payment_completed (priority 20)
+  the two mails are queued through KiviCare's own sender, so templates, the
+  praktiqu_* phone keys and the English copies all apply. Nothing is sent while
+  PENDING or CANCELLED, for a non-telemed booking (KiviCare sent both) or when a
+  Zoom/Meet link is stored (KiviCare mailed the link). "Telemed" is KiviCare's own
+  lookup: the first service-doctor mapping of each booked service.
 
 = 1.9.0 =
 * Patients carry an email language: POST/PUT /patients and adopt_existing accept
