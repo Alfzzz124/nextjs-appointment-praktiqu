@@ -526,3 +526,14 @@ Kode galat:
 
 - 422: `duration_option_limit`, `duration_option_duplicate`, `duration_option_not_found`, `edit_via_parent`.
 - 409: `duration_option_has_appointments` (dengan `count`) dan `service_name_taken`.
+
+## Keterangan program (2026-12-07)
+
+- `POST /api/v1/services` dan `PUT /api/v1/services/{id}` menerima `description?: string | null`.
+  - Teks polos. Baris baru dipertahankan, tapi paling banyak satu baris kosong berturut-turut. Spasi di awal dan akhir dipangkas.
+  - Batasnya 200 kata DAN 2.000 karakter, dihitung setelah dirapikan. Lewat batas → 422 dengan `fields.description` berbahasa Indonesia. Teks tidak pernah dipotong diam-diam.
+  - `""` atau `null` menghapus keterangan. Tidak dikirim = tidak disentuh, jadi PUT yang hanya mengubah harga tidak menghapusnya.
+  - PUT ke baris opsi durasi tetap ditolak `edit_via_parent`: keterangan diisi di layanan induk.
+- `GET /api/v1/services` dan `GET /api/v1/services/{id}` membawa `description: string | null`. Baris opsi durasi selalu `null`.
+- `GET /api/v1/public/professionals/{id}/services` membawa `description: string | null`. Opsi durasi membawa teks induknya.
+- Penyimpanan: `wp_kc_service_doctor_mapping.extra`, kunci `praktiqu_description`, digabung dengan kunci lain. Isi lama yang bukan objek JSON disimpan di `praktiqu_legacy_extra`, tidak dibuang.

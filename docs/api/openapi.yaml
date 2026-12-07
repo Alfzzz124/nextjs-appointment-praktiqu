@@ -8342,11 +8342,10 @@ paths:
       summary: Clinics a professional works at (SUPER_ADMIN)
       operationId: get_api_v1_professionals_id_clinics
       description: >-
-        Each clinic from `wp_kc_doctor_clinic_mappings` once, lowest id first, with what
-        still ties the professional there. Removing a clinic leaves all three in place;
-        the counts let a UI warn first. `upcomingAppointments` = BOOKED/PENDING/CHECK_IN
-        from today on; `scheduleDays` = weekdays with a schedule row; `services` =
-        distinct active services.
+        Each clinic from `wp_kc_doctor_clinic_mappings` once, lowest id first, with what still ties the
+        professional there. Removing a clinic leaves all three in place; the counts let a UI warn first.
+        `upcomingAppointments` = BOOKED/PENDING/CHECK_IN from today on; `scheduleDays` = weekdays with a
+        schedule row; `services` = distinct active services.
       responses:
         '200':
           description: Success
@@ -8375,15 +8374,16 @@ paths:
       summary: Connect a professional to a clinic (SUPER_ADMIN)
       operationId: post_api_v1_professionals_id_clinics
       description: >-
-        Idempotent. 201 when the mapping was added, 200 when it already existed (no twin
-        row is inserted). Both answer the full clinic list.
+        Idempotent. 201 when the mapping was added, 200 when it already existed (no twin row is inserted).
+        Both answer the full clinic list.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [clinicId]
+              required:
+                - clinicId
               properties:
                 clinicId:
                   type: integer
@@ -8431,10 +8431,10 @@ paths:
       summary: Disconnect a professional from a clinic (SUPER_ADMIN)
       operationId: delete_api_v1_professionals_id_clinics_clinicId
       description: >-
-        Removes every mapping row of the pair and a manual owner mark (`clinic_owners`)
-        there. The professional's schedule, services and appointments at the clinic are
-        NOT removed — an active service there can still be booked through the
-        professional's own booking link. Removing the last clinic is allowed.
+        Removes every mapping row of the pair and a manual owner mark (`clinic_owners`) there. The
+        professional's schedule, services and appointments at the clinic are NOT removed — an active service
+        there can still be booked through the professional's own booking link. Removing the last clinic is
+        allowed.
       responses:
         '200':
           description: Disconnected; the remaining clinics
@@ -10374,6 +10374,12 @@ paths:
                           type: boolean
                         isActive:
                           type: boolean
+                        description:
+                          type: string
+                          nullable: true
+                          description: >-
+                            Keterangan program, teks polos. null kalau belum diisi; selalu null untuk baris
+                            opsi durasi
                         durationOf:
                           type: integer
                           nullable: true
@@ -10421,6 +10427,7 @@ paths:
                         - telemedService
                         - isPublic
                         - isActive
+                        - description
                         - durationOf
                         - durationOptions
                   total:
@@ -10546,6 +10553,9 @@ paths:
                       enum:
                         - 1
                   default: 1
+                description:
+                  type: string
+                  nullable: true
               required:
                 - name
                 - duration
@@ -10758,6 +10768,12 @@ paths:
                     type: boolean
                   isActive:
                     type: boolean
+                  description:
+                    type: string
+                    nullable: true
+                    description: >-
+                      Keterangan program, teks polos. null kalau belum diisi; selalu null untuk baris opsi
+                      durasi
                   durationOf:
                     type: integer
                     nullable: true
@@ -10805,6 +10821,7 @@ paths:
                   - telemedService
                   - isPublic
                   - isActive
+                  - description
                   - durationOf
                   - durationOptions
         '400':
@@ -10936,6 +10953,9 @@ paths:
                     - type: number
                       enum:
                         - 1
+                description:
+                  type: string
+                  nullable: true
                 durationOptions:
                   type: array
                   items:
@@ -11010,6 +11030,12 @@ paths:
                     type: boolean
                   isActive:
                     type: boolean
+                  description:
+                    type: string
+                    nullable: true
+                    description: >-
+                      Keterangan program, teks polos. null kalau belum diisi; selalu null untuk baris opsi
+                      durasi
                   durationOf:
                     type: integer
                     nullable: true
@@ -11057,6 +11083,7 @@ paths:
                   - telemedService
                   - isPublic
                   - isActive
+                  - description
                   - durationOf
                   - durationOptions
         '400':
@@ -14047,6 +14074,12 @@ components:
           description: >-
             When this row is a duration option of another service: that parent's public `id` (its catalogue
             id), in this same list and at the same clinic. null for every other row.
+        description:
+          type: string
+          nullable: true
+          description: >-
+            Keterangan program, teks polos dengan baris baru (maks 200 kata / 2000 karakter). Opsi durasi
+            membawa teks induknya. Tampilkan sebagai teks, jangan sebagai HTML.
         paymentMethods:
           type: array
           items:
