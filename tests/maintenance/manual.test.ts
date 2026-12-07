@@ -112,4 +112,45 @@ item:
     expect(h[1]).toMatchObject({ id: 'S4', status: 'lolos', oleh: 'manusia', bukti: [{ jenis: 'screenshot', berkas: 'manual/S4.png', keterangan: 'S4.png' }] });
     expect(isi.kesimpulan).toBe('Aman.');
   });
+
+  it('perbaikan: kosong bila tidak ada, dibaca dari yaml bila ada', () => {
+    expect(bacaManual('pemeriksa: A\nkesimpulan: B\nitem: {}\n').perbaikan).toEqual([]);
+    const isi = bacaManual(`
+pemeriksa: A
+kesimpulan: B
+item: {}
+perbaikan:
+  - { judul: "Cache Google dimatikan", item: G3, status: live, keterangan: "PR #93" }
+  - { judul: "Izin tulis kalender", status: menunggu }
+`);
+    expect(isi.perbaikan).toEqual([
+      { judul: 'Cache Google dimatikan', item: 'G3', status: 'live', keterangan: 'PR #93' },
+      { judul: 'Izin tulis kalender', item: '', status: 'menunggu', keterangan: '' },
+    ]);
+    expect(periksaManual(isi, () => true)).toEqual([]);
+  });
+
+  it('perbaikan: judul wajib dan status harus dikenal', () => {
+    const isi = bacaManual(`
+pemeriksa: A
+kesimpulan: B
+item: {}
+perbaikan:
+  - { judul: "", status: live }
+  - { judul: "X", status: beres }
+`);
+    expect(periksaManual(isi, () => true)).toEqual([
+      'perbaikan #1: judul belum diisi',
+      'perbaikan #2: status "beres" tidak dikenal (live | menunggu | belum_live)',
+    ]);
+  });
+
+  it('perbaikan bukan daftar ditolak, bukan diam-diam diabaikan', () => {
+    const isi = bacaManual('pemeriksa: A\nkesimpulan: B\nitem: {}\nperbaikan: "ada"\n');
+    expect(periksaManual(isi, () => true)).toEqual(['perbaikan harus berupa daftar']);
+  });
+
+  it('kerangka memuat perbaikan kosong', () => {
+    expect(bacaManual(susunKerangkaManual(ITEMS)).perbaikan).toEqual([]);
+  });
 });

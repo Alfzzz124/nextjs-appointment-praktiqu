@@ -9,20 +9,35 @@ export interface IsianManualItem {
   screenshot: string[];
 }
 
+export const STATUS_PERBAIKAN = ['live', 'menunggu', 'belum_live'] as const;
+export type StatusPerbaikan = (typeof STATUS_PERBAIKAN)[number];
+
+/** Satu perbaikan yang dikerjakan selama pengecekan minggu ini. */
+export interface Perbaikan {
+  judul: string;
+  /** Id item yang terkait (mis. G3), boleh kosong. */
+  item: string;
+  status: string;
+  keterangan: string;
+}
+
 export interface IsianManual {
   pemeriksa: string;
   kesimpulan: string;
   item: Record<string, IsianManualItem>;
+  /** null bila `perbaikan` di yaml ada tetapi bukan daftar — ditolak periksaManual. */
+  perbaikan: Perbaikan[] | null;
 }
 
 export function susunKerangkaManual(items: ItemUji[]): string {
-  const isi: IsianManual = { pemeriksa: '', kesimpulan: '', item: {} };
+  const isi: IsianManual = { pemeriksa: '', kesimpulan: '', item: {}, perbaikan: [] };
   for (const i of items) isi.item[i.id] = { status: 'tidak_diperiksa', deskripsi: '', tindakLanjut: '', screenshot: [] };
   const kepala = [
     '# Isian manual laporan maintenance mingguan.',
     '# status: lolos | catatan | gagal | tidak_diperiksa',
     '# screenshot: daftar nama berkas di folder manual/ (mis. [B2-klien.png, B2-psikolog.png])',
     '# kesimpulan: tulis dengan "kesimpulan: |" lalu paragraf di baris berikutnya, menjorok 2 spasi.',
+    '# perbaikan: daftar { judul, item, status: live | menunggu | belum_live, keterangan } yang dikerjakan minggu ini.',
     '# Item yang dikerjakan manusia minggu ini:',
     ...items.map((i) => `#   ${i.id} — ${i.judul}`),
     '',
@@ -43,7 +58,18 @@ export function bacaManual(isiYaml: string): IsianManual {
       screenshot: Array.isArray(v?.screenshot) ? v.screenshot.map((s: unknown) => teks(s)).filter(Boolean) : [],
     };
   }
-  return { pemeriksa: teks(d.pemeriksa), kesimpulan: teks(d.kesimpulan), item };
+  return { pemeriksa: teks(d.pemeriksa), kesimpulan: teks(d.kesimpulan), item, perbaikan: bacaPerbaikan(d.perbaikan) };
+}
+
+function bacaPerbaikan(v: unknown): Perbaikan[] | null {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) return null;
+  return v.map((p: any) => ({
+    judul: teks(p?.judul),
+    item: teks(p?.item),
+    status: teks(p?.status),
+    keterangan: teks(p?.keterangan),
+  }));
 }
 
 const NAMA_BERKAS = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(png|jpe?g|webp)$/i;
@@ -52,6 +78,13 @@ export function periksaManual(isi: IsianManual, adaBerkas: (nama: string) => boo
   const salah: string[] = [];
   if (!isi.pemeriksa) salah.push('pemeriksa belum diisi');
   if (!isi.kesimpulan) salah.push('kesimpulan belum diisi');
+  if (isi.perbaikan === null) salah.push('perbaikan harus berupa daftar');
+  (isi.perbaikan ?? []).forEach((p, n) => {
+    if (!p.judul) salah.push(`perbaikan #${n + 1}: judul belum diisi`);
+    if (!STATUS_PERBAIKAN.includes(p.status as StatusPerbaikan)) {
+      salah.push(`perbaikan #${n + 1}: status "${p.status}" tidak dikenal (${STATUS_PERBAIKAN.join(' | ')})`);
+    }
+  });
   if (idDiharapkan) {
     for (const id of idDiharapkan) {
       if (!Object.prototype.hasOwnProperty.call(isi.item, id)) salah.push(`${id}: belum ada di manual.yaml`);

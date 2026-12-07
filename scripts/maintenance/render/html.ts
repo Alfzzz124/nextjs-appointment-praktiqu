@@ -1,6 +1,7 @@
 // scripts/maintenance/render/html.ts
 import { NAMA_AREA, URUTAN_AREA, type Bukti, type HasilItem, type ItemUji, type Status } from '../kontrak';
 import { mingguIso, periodeMinggu, tanggalPanjang } from '../tanggal';
+import type { Perbaikan } from '../manual';
 import { hitungVerdict, statusArea, statusItem, type Verdict } from '../verdict';
 
 export interface DataLaporan {
@@ -8,6 +9,8 @@ export interface DataLaporan {
   pemeriksa: string;
   commitLive: string | null;
   kesimpulan: string;
+  /** Perbaikan yang dikerjakan minggu ini; bagian ini tidak muncul bila kosong. */
+  perbaikan?: Perbaikan[];
   items: ItemUji[];
   hasil: HasilItem[];
 }
@@ -28,6 +31,20 @@ const IKON: Record<string, string> = {
   merah: '<svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M5 5l6 6M11 5l-6 6" stroke="#fff" stroke-width="1.8"/></svg>',
   abu: '<svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="7" fill="currentColor"/><rect x="5.5" y="4.5" width="1.8" height="7" fill="#fff"/><rect x="8.7" y="4.5" width="1.8" height="7" fill="#fff"/></svg>',
 };
+
+const LABEL_PERBAIKAN: Record<string, string> = { live: 'Sudah live', menunggu: 'Live, menunggu tindakan', belum_live: 'Belum live' };
+const KELAS_PERBAIKAN: Record<string, string> = { live: 'hijau', menunggu: 'kuning', belum_live: 'abu' };
+
+function bagianPerbaikan(daftar: Perbaikan[] | undefined): string {
+  if (!daftar || daftar.length === 0) return '';
+  const baris = daftar.map((p) => {
+    const kelas = KELAS_PERBAIKAN[p.status] ?? 'abu';
+    const label = LABEL_PERBAIKAN[p.status] ?? p.status;
+    return `<tr><td>${esc(p.judul)}</td><td class="id">${esc(p.item)}</td><td><span class="pil ${kelas}">${IKON[kelas]} ${esc(label)}</span></td><td>${esc(p.keterangan)}</td></tr>`;
+  }).join('');
+  return `<h2>Perbaikan minggu ini</h2>
+<table class="perbaikan"><thead><tr><th>Perbaikan</th><th>Item</th><th>Status</th><th>Keterangan</th></tr></thead><tbody>${baris}</tbody></table>`;
+}
 
 const pil = (status: Status) => `<span class="pil ${KELAS_STATUS[status]}">${IKON[KELAS_STATUS[status]]} ${LABEL_STATUS[status]}</span>`;
 
@@ -96,6 +113,7 @@ figure { margin: 0; } figure img { width: 100%; border: 0.5px solid #d3d1c7; bor
 figcaption { font-size: 8pt; color: #888780; }
 table.bukti { margin-top: 6px; }
 .kosong { color: #888780; font-style: italic; }
+table.perbaikan td:first-child { width: 30%; } table.perbaikan td:nth-child(3) { white-space: nowrap; }
 `;
 
 export function susunHtml(d: DataLaporan): string {
@@ -124,6 +142,7 @@ export function susunHtml(d: DataLaporan): string {
 </div>
 <h2>Kesimpulan</h2>
 <p>${esc(d.kesimpulan).replace(/\n/g, '<br>')}</p>
+${bagianPerbaikan(d.perbaikan)}
 <h2>Ringkasan per area</h2>
 <table><thead><tr><th>Area</th><th>Status</th><th>Catatan</th></tr></thead><tbody>${barisArea}</tbody></table>
 <div class="lampiran"><h2>Lampiran — bukti per item</h2>${kartuSemua}</div>
