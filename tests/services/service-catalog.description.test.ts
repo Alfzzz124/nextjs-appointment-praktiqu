@@ -191,6 +191,14 @@ describe('menulis keterangan', () => {
     expect(JSON.parse(savedPatch().extra)).toEqual({ praktiqu_price_usd: '55.00', praktiqu_description: 'Halo' });
   });
 
+  it('update dengan keterangan yang sama tidak menulis ulang extra', async () => {
+    (repo.findMappingById as ReturnType<typeof vi.fn>).mockResolvedValue(
+      row({ extra: '{"praktiqu_description":"Halo","product_id":12}' }),
+    );
+    await updateService(501, { description: 'Halo' } as never, scope, 'a');
+    expect(savedPatch().extra).toBeUndefined();
+  });
+
   it('string kosong menghapus keterangan dan menyisakan kunci lain', async () => {
     (repo.findMappingById as ReturnType<typeof vi.fn>).mockResolvedValue(
       row({ extra: '{"praktiqu_description":"Lama","product_id":12}' }),

@@ -588,9 +588,12 @@ export async function updateService(
     // keduanya hidup di kolom yang sama, dan memakai yang lama akan membuang harga dolarnya.
     const base = patch.extra !== undefined ? patch.extra : existing.extra;
     const text = input.description === '' ? null : input.description;
-    // Menghapus keterangan yang memang tidak ada tidak menulis apa pun: kolom yang berisi
-    // teks bebas warisan dibiarkan persis seperti adanya.
-    if (text !== null || readDescription(base) !== null) patch.extra = withDescription(base, text);
+    // Tidak ada perubahan = tidak menulis apa pun. Form dashboard SELALU mengirim
+    // `description`, jadi tanpa ini setiap simpan menulis ulang `extra` dan memenuhi audit log.
+    // Ini juga mencakup menghapus keterangan yang memang tidak ada (keduanya null): kolom
+    // berisi teks bebas warisan dibiarkan persis seperti adanya.
+    const current = readDescription(base);
+    if (text !== current) patch.extra = withDescription(base, text);
   }
   if (input.duration !== undefined) patch.duration = input.duration;
   if (input.telemedService !== undefined) patch.telemedService = input.telemedService;

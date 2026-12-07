@@ -118,9 +118,12 @@ termasuk spasi).
 
 - `x.desc` yang sudah ada menjadi cuplikan: `-webkit-line-clamp: 2`, dengan
   `white-space: pre-line` supaya baris baru terlihat.
-- Di bawahnya ada tautan "Selengkapnya", muncul hanya kalau `x.desc` tidak kosong.
-  `@click.stop` dan `@keydown.enter.stop` memastikan membuka pop-up **tidak** ikut memilih
-  layanan.
+- Tombol "Selengkapnya" muncul hanya kalau `x.desc` tidak kosong, dan letaknya **di luar**
+  kartu `role="radio"`: tepat setelah kartu, di dalam pembungkus `.svc-pilihan`, pola yang
+  sama dengan grup opsi durasi. Alasannya, anak dari sebuah radio dibaca sebagai
+  presentasional oleh pembaca layar, jadi tombol di dalam kartu tidak akan terdengar.
+  Karena bukan anak kartu, klik tombol tidak ikut memilih layanan dan `@click` biasa sudah
+  cukup (tanpa `.stop`). Diputuskan pengguna pada 2026-12-07 setelah review tugas.
 - Pop-up (`role="dialog"`, `aria-modal="true"`, judul = nama layanan) berisi:
   - teks penuh lewat `x-text` dengan `white-space: pre-line`. **Tidak pernah `x-html`**, karena
     teks ini ditulis pengguna dan dibaca publik;
