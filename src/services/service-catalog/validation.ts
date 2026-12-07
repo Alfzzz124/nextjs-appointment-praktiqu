@@ -5,6 +5,13 @@
  * `::validateStatus` — 1..1440 minutes, status 0 or 1 — not invented here.
  */
 import { z } from 'zod';
+import {
+  DESCRIPTION_MAX_CHARS,
+  DESCRIPTION_MAX_WORDS,
+  charCount,
+  countWords,
+  normalizeDescription,
+} from '@/repositories/wp/description-marker';
 
 const flag = z.union([z.literal(0), z.literal(1)]);
 
@@ -46,6 +53,33 @@ const priceUsdSchema = z
   .trim()
   .regex(/^\d{1,6}(\.\d{1,2})?$/, 'priceUsd must be a plain amount with at most 2 decimals')
   .refine((v) => Number(v) <= 100_000, 'priceUsd must be from 0 to 100000');
+
+/**
+ * Keterangan program (spec 2026-12-07 §2): teks polos, maks 200 kata DAN 2.000 karakter.
+ *
+ * Dinormalisasi dulu, baru dihitung, supaya baris kosong beruntun atau spasi di ujung tidak
+ * menghabiskan jatah. Batas karakter menutup celah 200 "kata" tanpa spasi. `null` dan `''`
+ * sama-sama keluar sebagai `''`, yang berarti hapus; tidak dikirim = tidak disentuh.
+ * Pesannya berbahasa Indonesia karena FE meneruskannya apa adanya ke psikolog.
+ */
+export const descriptionSchema = z
+  .string()
+  .nullable()
+  .transform((v) => (v === null ? '' : normalizeDescription(v)))
+  .superRefine((v, ctx) => {
+    if (countWords(v) > DESCRIPTION_MAX_WORDS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Keterangan program maksimal ${DESCRIPTION_MAX_WORDS} kata`,
+      });
+    }
+    if (charCount(v) > DESCRIPTION_MAX_CHARS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Keterangan program maksimal ${DESCRIPTION_MAX_CHARS} karakter`,
+      });
+    }
+  });
 
 /**
  * `price` rupiah dan `priceUsd` saling eksklusif. Menerima keduanya berarti menebak mana
@@ -120,6 +154,8 @@ export const createServiceSchema = z.object({
   telemedService: z.enum(['yes', 'no']).default('no'),
   status: flag.default(1),
   isPublic: flag.default(1),
+  /** Keterangan program; kosong atau tidak dikirim = tanpa keterangan. */
+  description: descriptionSchema.optional(),
 })
   .superRefine(onePrice(true))
   .superRefine(oneCategory(true));
@@ -144,6 +180,8 @@ export const updateServiceSchema = z
     telemedService: z.enum(['yes', 'no']).optional(),
     status: flag.optional(),
     isPublic: flag.optional(),
+    /** `''`/`null` menghapus; tidak dikirim = tidak disentuh. */
+    description: descriptionSchema.optional(),
     /**
      * The complete list of extra durations. Absent: options untouched. Present: rows
      * without `id` are created, rows with `id` updated, and options not listed removed.
@@ -215,6 +253,10 @@ export const serviceSummarySchema = z.object({
   telemedService: z.enum(['yes', 'no']),
   isPublic: z.boolean(),
   isActive: z.boolean(),
+  description: z
+    .string()
+    .nullable()
+    .describe('Keterangan program, teks polos. null kalau belum diisi; selalu null untuk baris opsi durasi'),
   durationOf: z
     .number()
     .int()
