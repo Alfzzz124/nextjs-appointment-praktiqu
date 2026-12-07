@@ -59,6 +59,9 @@ export async function enqueue(options: EnqueueJobOptions): Promise<boolean> {
   try {
     const res = await fetch(WP_ENDPOINT_JOBS, {
       method: 'POST',
+      // Next's data cache would otherwise store the reply to a byte-identical
+      // enqueue and answer the next one without ever reaching WordPress.
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
         'X-PraktiQU-Service-Token': WP_SERVICE_TOKEN,
@@ -92,6 +95,7 @@ export async function cancel(options: CancelJobOptions): Promise<void> {
   if (!WP_SERVICE_TOKEN) return;
   await fetch(WP_ENDPOINT_JOBS, {
     method: 'DELETE',
+    cache: 'no-store',
     headers: {
       'Content-Type': 'application/json',
       'X-PraktiQU-Service-Token': WP_SERVICE_TOKEN,
