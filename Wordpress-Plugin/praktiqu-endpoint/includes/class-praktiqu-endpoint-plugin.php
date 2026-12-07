@@ -22,6 +22,7 @@ final class Plugin
     public Appointments $appointments;
     public EmailKeys $email_keys;
     public EmailLanguage $email_language;
+    public TelemedBookingMail $telemed_booking_mail;
     public Receptionists $receptionists;
     public ClinicAdmins $clinic_admins;
     public Doctors $doctors;
@@ -41,6 +42,7 @@ final class Plugin
         $this->appointments = new Appointments();
         $this->email_keys = new EmailKeys();
         $this->email_language = new EmailLanguage();
+        $this->telemed_booking_mail = new TelemedBookingMail();
         $this->receptionists = new Receptionists();
         $this->clinic_admins = new ClinicAdmins();
         $this->doctors = new Doctors();
@@ -62,6 +64,7 @@ final class Plugin
         $this->settings->register();
         $this->email_keys->register();
         $this->email_language->register();
+        $this->telemed_booking_mail->register();
     }
 
     public static function instance(): Plugin

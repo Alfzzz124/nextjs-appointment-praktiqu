@@ -364,8 +364,9 @@ async function paymentFor(approval: store.ApprovalRecord): Promise<ConfirmedPaym
 /**
  * PENDING → BOOKED with the payment. Through the plugin, whose conditional claim fires
  * `kc_appointment_payment_completed` exactly once — KiviCare's booking mail to client,
- * psychologist and clinic. A booking marked paid by hand has no order and books without
- * it, which mails nobody (the gap spec §12 keeps).
+ * psychologist and clinic. For an online (telemed) service KiviCare itself mails only the
+ * clinic; plugin 1.9.1 (TelemedBookingMail) sends the other two. A booking marked paid by
+ * hand has no order and books without it, which mails nobody (the gap spec §12 keeps).
  *
  * Only over PENDING (`expectStatus`, plugin 1.8.4). A cancellation that lands between the
  * claim and this call would otherwise be rewritten as BOOKED, after the client was already
