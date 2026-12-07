@@ -330,6 +330,11 @@ export interface PublicService {
    * card per parent and the options as durations to choose from. null for every other row.
    */
   durationOf: number | null;
+  /**
+   * Keterangan program, teks polos (spec 2026-12-07). Opsi durasi membawa teks induknya:
+   * programnya sama, hanya panjangnya yang berbeda. null kalau belum diisi.
+   */
+  description: string | null;
 }
 
 /**
@@ -361,6 +366,9 @@ export async function getPublicProfessionalServices(
   // An option names its parent by MAPPING id; the public id is the catalogue id.
   // listServicesForDoctor never returns an option without its parent.
   const publicIdByMapping = new Map(rows.map((r) => [r.mappingId.toString(), Number(r.serviceId)]));
+  // Opsi tidak menyimpan keterangan sendiri; induknya selalu ada di daftar yang sama
+  // (listServicesForDoctor tidak pernah mengembalikan opsi tanpa induknya).
+  const descriptionByMapping = new Map(rows.map((r) => [r.mappingId.toString(), r.description ?? null]));
 
   // Sequential on purpose: a row of an international clinic runs a tax query, and the
   // MySQL user is capped at a handful of connections.
@@ -397,6 +405,7 @@ export async function getPublicProfessionalServices(
       paymentMethods,
       usd,
       durationOf: s.durationOf ? publicIdByMapping.get(s.durationOf.toString()) ?? null : null,
+      description: (s.durationOf ? descriptionByMapping.get(s.durationOf.toString()) : s.description) ?? null,
     });
   }
   return services;
