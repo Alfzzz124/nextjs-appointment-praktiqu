@@ -182,10 +182,17 @@ function causeNeverSent(cause: unknown): boolean {
  *
  * The label is a path, never the full URL: these messages reach clients through
  * `client.service.ts` and friends, and the WordPress host is not a caller's business.
+ *
+ * `cache: 'no-store'` is forced here, after the caller's init, so no caller can
+ * forget it. Next 14 patches the global `fetch` inside route handlers and, unless
+ * told otherwise, keeps responses under `.next/cache/fetch-cache` for a year —
+ * POST included. That froze Google's token and free/busy replies in production on
+ * 2026-12-07; an order-status GET or a byte-identical order POST would freeze the
+ * same way, and every answer from WordPress is live state.
  */
 async function wpFetch(url: string, init: RequestInit, label: string): Promise<Response> {
   try {
-    return await fetch(url, init);
+    return await fetch(url, { ...init, cache: 'no-store' });
   } catch (err) {
     // undici hangs the real reason (ECONNREFUSED, ECONNRESET, ...) off `cause`. Read
     // through a cast rather than the typed property: this project's `lib` predates

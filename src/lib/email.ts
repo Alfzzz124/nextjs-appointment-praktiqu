@@ -54,6 +54,9 @@ export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult>
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
+      // A resent identical email (same OTP retry, same reminder) must reach Resend,
+      // not Next's data cache.
+      cache: 'no-store',
       headers: {
         Authorization: `Bearer ${RESEND_API_KEY}`,
         'Content-Type': 'application/json',
