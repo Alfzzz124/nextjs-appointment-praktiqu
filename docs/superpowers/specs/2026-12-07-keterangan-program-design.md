@@ -50,7 +50,10 @@ berisi string.
     sebagai `null`.
   - `withDescription(extra, text | null): string` memakai pola **baca-gabung-tulis**. Kunci
     lain (`product_id` warisan, penanda opsi durasi, `praktiqu_price_usd`) dipertahankan utuh.
-    `null` menghapus kuncinya.
+    `null` menghapus kuncinya. `extra` yang berisi sesuatu tapi bukan objek JSON (komentar di
+    `service.ts` menyebut ada baris produksi berisi catatan admin) **tidak dibuang**: isinya
+    disimpan utuh sebagai string di kunci `praktiqu_legacy_extra`, lalu keterangannya
+    ditambahkan.
   - `normalizeDescription(raw): string` memotong spasi di awal dan akhir, menyeragamkan
     `\r\n` jadi `\n`, dan meringkas 3 baris baru atau lebih menjadi 2 (maksimal satu baris
     kosong di antara paragraf).
@@ -79,19 +82,20 @@ termasuk spasi).
 
 **Baca, dasbor: `GET /api/v1/services` dan `GET /api/v1/services/{id}`**
 
-- Tambah `description: string | null` pada setiap baris, supaya form ubah terisi. Baris opsi
-  durasi mengembalikan teks induknya.
+- Tambah `description: string | null` pada setiap baris, supaya form ubah terisi. Nilainya
+  dibaca dari baris itu sendiri, jadi baris opsi durasi selalu `null`. Opsi durasi tidak punya
+  form ubah sendiri (PUT ke baris opsi sudah ditolak `edit_via_parent`), dan induknya bisa
+  berada di halaman lain dari daftar yang berhalaman.
 
 **Baca, publik: `GET /api/v1/public/professionals/{id}/services`**
 
 - Tambah `description: string | null` di `PublicService`
   (`src/services/public/public-catalog.service.ts`), diambil dari mapping baris itu atau dari
   mapping induk untuk opsi durasi. Inilah field yang sudah dibaca FE.
-- `src/repositories/wp/services.repo.ts` sudah memilih `extra` di `MAPPING_SELECT` dan pada
-  daftar layanan per psikolog, jadi tidak ada query tambahan untuk baris induk. Untuk opsi
-  durasi, induknya dicari dari kumpulan baris yang sama lewat penanda `parentId`. Kalau
-  induknya tidak ada di kumpulan itu (misalnya induknya nonaktif), satu query ringan untuk
-  `extra` induk-induk yang hilang, dikumpulkan sekaligus, bukan per baris.
+- `listServicesForDoctor` (`src/repositories/wp/services.repo.ts`) sudah memilih `extra`,
+  jadi keterangan dibaca tanpa query tambahan. Fungsi itu juga tidak pernah mengembalikan opsi
+  durasi tanpa induknya, sehingga teks induk selalu ada di daftar yang sama dan cukup dicari
+  lewat id mapping induk.
 
 `docs/api/openapi.yaml` diperbarui untuk ketiga endpoint.
 
@@ -106,7 +110,9 @@ termasuk spasi).
 - `ServiceController::validasi` menolak lebih dari 200 kata atau 2.000 karakter dengan pesan
   yang sama dengan BE. `payload()` meneruskan `description`. Kalau field tidak ada di request,
   ia tidak ikut dikirim.
-- Untuk baris opsi durasi, textarea tidak ditampilkan; keterangan diisi di layanan induk.
+- Baris opsi durasi tidak pernah sampai ke form karena `DashboardController` sudah
+  menyaringnya dari daftar, jadi tidak perlu perlakuan khusus. Keterangan selalu diisi di
+  layanan induk.
 
 **Kartu layanan di halaman booking** (`booking.blade.php`)
 
@@ -123,10 +129,10 @@ termasuk spasi).
   - tombol "Tutup".
 - Tutup juga lewat Esc atau klik di luar. Fokus dipindah ke pop-up saat dibuka dan
   dikembalikan ke kartu asal saat ditutup.
-- Label "Selengkapnya", "Pilih layanan ini", dan "Tutup" memakai sistem terjemahan halaman
-  booking yang berlaku saat dirilis. Kalau cabang `feat/bahasa-*` sudah di-merge, labelnya
-  masuk ke `lang/{id,en}`; kalau belum, teks Indonesia langsung, lalu dirapikan oleh siapa pun
-  yang merge belakangan.
+- Label "Selengkapnya", "Pilih layanan ini", dan "Tutup" ditulis langsung dalam Bahasa
+  Indonesia, karena halaman booking di FE `main` belum memakai sistem terjemahan (cabang
+  `feat/bahasa-*` belum di-merge). Siapa pun yang merge belakangan memindahkan ketiga label
+  itu ke `lang/{id,en}`.
 
 Kartu tanpa keterangan tetap persis seperti sekarang.
 
@@ -134,10 +140,10 @@ Kartu tanpa keterangan tetap persis seperti sekarang.
 
 - **Psikolog membuka layanan yang sama di dua klinik:** dua mapping, dua teks. Form hanya
   mengubah mapping yang sedang diedit; tidak ada salin otomatis (YAGNI).
-- **`extra` berisi JSON warisan yang bukan objek** (misalnya array atau angka):
-  `readDescription` mengembalikan `null`. `withDescription` mengganti isinya dengan objek
-  baru, perilaku yang sama dengan `withUsdPrice`. Sebelum rilis, cek produksi apakah ada baris
-  seperti itu (lihat Rilis).
+- **`extra` berisi teks bebas atau JSON yang bukan objek** (misalnya catatan admin, array,
+  atau angka): `readDescription` mengembalikan `null`. `withDescription` menyimpan isi lama
+  utuh di `praktiqu_legacy_extra`, jadi tidak ada yang hilang. Menghapus keterangan dari baris
+  yang memang tidak punya keterangan tidak menulis apa pun, sehingga kolomnya tetap utuh.
 - **Keterangan berisi teks mirip HTML** (`<script>`): disimpan apa adanya dan ditampilkan
   sebagai teks oleh `x-text` dan oleh escaping Blade di dasbor. Tidak ada sanitasi di BE
   karena tidak ada jalur yang merender HTML.
@@ -174,8 +180,8 @@ layanan, Esc menutup pop-up, dan "Pilih layanan ini" memilih layanan lalu menutu
 ## Rilis
 
 1. Sebelum merge BE, jalankan kueri baca-saja di produksi: hitung baris
-   `wp_kc_service_doctor_mapping` yang `extra`-nya tidak kosong tapi bukan objek JSON.
-   Kalau ada, catat dulu; jangan ditimpa diam-diam.
+   `wp_kc_service_doctor_mapping` yang `extra`-nya tidak kosong tapi bukan objek JSON. Ini
+   untuk dicatat saja, bukan penghalang: isinya tidak hilang (lihat Kasus tepi).
 2. Merge BE dulu. Field baru di respons diabaikan oleh FE lama, dan `description` di request
    bersifat opsional.
 3. Merge FE. Periksa build Hostinger benar-benar jalan setelah merge (lihat memori
