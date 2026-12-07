@@ -131,6 +131,7 @@ export async function createEvent(
 
   const res = await doFetch(eventsUrl(opts.calendarId, '', query), {
     method: 'POST',
+    cache: 'no-store',
     headers: {
       authorization: `Bearer ${opts.accessToken}`,
       'content-type': 'application/json',
@@ -185,6 +186,7 @@ export async function markerOf(
 ): Promise<string | null> {
   const doFetch = opts.fetchImpl ?? fetch;
   const res = await doFetch(eventsUrl(opts.calendarId, `/${encodeURIComponent(opts.eventId)}`), {
+    cache: 'no-store',
     headers: { authorization: `Bearer ${opts.accessToken}` },
   });
 
@@ -237,6 +239,7 @@ export async function updateEvent(
     eventsUrl(opts.calendarId, `/${encodeURIComponent(opts.eventId)}`, query),
     {
       method: 'PUT',
+      cache: 'no-store',
       headers: {
         authorization: `Bearer ${opts.accessToken}`,
         'content-type': 'application/json',
@@ -261,7 +264,7 @@ export async function eventLinks(
   const doFetch = opts.fetchImpl ?? fetch;
   const res = await doFetch(
     eventsUrl(opts.calendarId, `/${encodeURIComponent(opts.eventId)}`),
-    { headers: { authorization: `Bearer ${opts.accessToken}` } },
+    { cache: 'no-store', headers: { authorization: `Bearer ${opts.accessToken}` } },
   );
   if (!res.ok) await raiseFor(res, 'read event');
 
@@ -297,7 +300,7 @@ export async function deleteEvent(
     eventsUrl(opts.calendarId, `/${encodeURIComponent(opts.eventId)}`, {
       sendUpdates: SEND_UPDATES,
     }),
-    { method: 'DELETE', headers: { authorization: `Bearer ${opts.accessToken}` } },
+    { method: 'DELETE', cache: 'no-store', headers: { authorization: `Bearer ${opts.accessToken}` } },
   );
 
   // 410 Gone is success for a delete: it is already not there.
@@ -324,6 +327,7 @@ export async function createAppCalendar(
   const doFetch = opts.fetchImpl ?? fetch;
   const res = await doFetch(CALENDARS_ENDPOINT, {
     method: 'POST',
+    cache: 'no-store',
     headers: {
       authorization: `Bearer ${opts.accessToken}`,
       'content-type': 'application/json',

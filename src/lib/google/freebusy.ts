@@ -13,6 +13,15 @@ import type { BusyInterval } from '@/services/booking/busy-intervals';
 // Re-exported: callers and tests have always imported it from here.
 export { GoogleAuthRevokedError };
 
+// Every request to Google in src/lib/google carries `cache: 'no-store'`.
+//
+// Next 14 patches fetch inside route handlers and otherwise keeps responses in
+// `.next/cache/fetch-cache` for a year — POSTs included. The token refresh is the
+// same bytes every time, so its first answer (and access token) was replayed
+// forever; with the token frozen, freebusy for the same window was too. On
+// 2026-12-07 that kept an event's OLD time blocking slots after it had moved, and
+// once the frozen token expires a new window gets a 401 and the connection is
+// marked revoked. tests/unit/google/fetch-no-store.test.ts holds every call to it.
 const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const FREEBUSY_ENDPOINT = 'https://www.googleapis.com/calendar/v3/freeBusy';
 
@@ -36,6 +45,7 @@ export async function refreshAccessToken(
 ): Promise<string> {
   const res = await fetchImpl(TOKEN_ENDPOINT, {
     method: 'POST',
+    cache: 'no-store',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       client_id: creds.clientId,
@@ -89,6 +99,7 @@ export async function queryFreeBusy(
 ): Promise<BusyInterval[]> {
   const res = await fetchImpl(FREEBUSY_ENDPOINT, {
     method: 'POST',
+    cache: 'no-store',
     headers: {
       authorization: `Bearer ${opts.accessToken}`,
       'content-type': 'application/json',
