@@ -34,6 +34,9 @@ vi.mock('@/repositories/wp/appointments.write', () => writes);
 const closeOrders = vi.hoisted(() => ({ closeOpenOrdersOnCancel: vi.fn() }));
 vi.mock('@/services/payments/close-orders-on-cancel', () => closeOrders);
 
+const refund = vi.hoisted(() => ({ flagRefundOnCancel: vi.fn() }));
+vi.mock('@/services/payments/refund-on-cancel', () => refund);
+
 const kcActor = vi.hoisted(() => ({ resolveKcActor: vi.fn() }));
 vi.mock('@/services/billing/kc-actor', () => kcActor);
 
@@ -150,6 +153,7 @@ beforeEach(() => {
   approval.approveAwaiting.mockResolvedValue(undefined);
   approval.rejectAwaiting.mockResolvedValue(undefined);
   approval.closeOnCancel.mockResolvedValue(true);
+  refund.flagRefundOnCancel.mockResolvedValue(true);
   approval.holdForApproval.mockResolvedValue(true);
   approval.completeApproval.mockResolvedValue(undefined);
   schedule.syncSessionReminders.mockResolvedValue(undefined);
@@ -213,7 +217,11 @@ describe('an AWAITING booking', () => {
     await transitionSession({ actor: RESEPSIONIS as never, sessionId: 7, target: SESSION_STATUS.CANCELLED });
 
     expect(writes.setAppointmentStatus).toHaveBeenCalledWith(7, 0);
-    expect(approval.closeOnCancel).toHaveBeenCalledWith(7, 'u_resepsionis');
+    expect(refund.flagRefundOnCancel).toHaveBeenCalledWith(7, {
+      userId: 'u_resepsionis',
+      wpUserId: 21,
+      role: 'RECEPTIONIST',
+    });
   });
 });
 
@@ -233,15 +241,33 @@ describe('a BOOKED booking', () => {
 
     expect(writes.setAppointmentStatus).not.toHaveBeenCalled();
     expect(approval.rejectAwaiting).not.toHaveBeenCalled();
-    expect(approval.closeOnCancel).not.toHaveBeenCalled();
+    expect(refund.flagRefundOnCancel).not.toHaveBeenCalled();
   });
 
-  it('a plain cancel (no intent) still cancels it as before', async () => {
+  it('a plain cancel (no intent) cancels it and puts a paid booking on the refund list', async () => {
+    // Test booking 3431 (maintenance report 2026-12-07): approved, BOOKED, cancelled by its
+    // psychologist — and the money was left with no refund flag.
     repo.findSessionById.mockResolvedValue(row({ status: SESSION_STATUS.BOOKED }));
 
     await transitionSession({ actor: PSIKOLOG as never, sessionId: 7, target: SESSION_STATUS.CANCELLED });
 
     expect(writes.setAppointmentStatus).toHaveBeenCalledWith(7, 0);
+    expect(refund.flagRefundOnCancel).toHaveBeenCalledWith(7, { userId: 'u_psi', wpUserId: 119, role: 'PROFESSIONAL' });
+    // Only after the cancel landed: a failed cancel must not put money on the list.
+    expect(writes.setAppointmentStatus.mock.invocationCallOrder[0]).toBeLessThan(
+      refund.flagRefundOnCancel.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('a cancel that the plugin refuses flags nothing', async () => {
+    repo.findSessionById.mockResolvedValue(row({ status: SESSION_STATUS.BOOKED }));
+    writes.setAppointmentStatus.mockRejectedValueOnce(new Error('plugin down'));
+
+    await expect(
+      transitionSession({ actor: PSIKOLOG as never, sessionId: 7, target: SESSION_STATUS.CANCELLED }),
+    ).rejects.toThrow('plugin down');
+
+    expect(refund.flagRefundOnCancel).not.toHaveBeenCalled();
   });
 });
 
@@ -289,7 +315,8 @@ describe('a PENDING booking without a record', () => {
 
     expect(writes.setAppointmentStatus).toHaveBeenCalledWith(7, 0);
     expect(approval.rejectAwaiting).not.toHaveBeenCalled();
-    expect(approval.closeOnCancel).not.toHaveBeenCalled();
+    // Asked like every cancel; an unpaid booking has nothing to flag, which is its answer.
+    expect(refund.flagRefundOnCancel).toHaveBeenCalledWith(7, { userId: 'u_admin', wpUserId: 24, role: 'CLINIC_ADMIN' });
   });
 });
 
@@ -324,7 +351,7 @@ describe('approved and still being confirmed (APPROVED record, PENDING booking)'
 
     expect(writes.setAppointmentStatus).not.toHaveBeenCalled();
     expect(approval.rejectAwaiting).not.toHaveBeenCalled();
-    expect(approval.closeOnCancel).not.toHaveBeenCalled();
+    expect(refund.flagRefundOnCancel).not.toHaveBeenCalled();
   });
 });
 
@@ -369,16 +396,19 @@ describe('cancelling closes the open payment orders', () => {
     await transitionSession({ actor: ADMIN as never, sessionId: 7, target: SESSION_STATUS.BOOKED });
 
     expect(closeOrders.closeOpenOrdersOnCancel).not.toHaveBeenCalled();
+    expect(refund.flagRefundOnCancel).not.toHaveBeenCalled();
   });
 
   it('a bulk cancel closes the orders of each booking it cancelled, not of one that failed', async () => {
     writes.cancelAppointment.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('plugin')).mockResolvedValueOnce({});
 
-    await bulkCancelSessions([7, 8, 9], 'u_admin');
+    await bulkCancelSessions([7, 8, 9], BY_ADMIN);
 
     expect(closeOrders.closeOpenOrdersOnCancel.mock.calls).toEqual([[7], [9]]);
   });
 });
+
+const BY_ADMIN = { userId: 'u_admin', wpUserId: 24, role: 'CLINIC_ADMIN' };
 
 describe('bulkCancelSessions', () => {
   it('skips a booking that is approved and still being confirmed, and counts it as not cancelled', async () => {
@@ -393,7 +423,7 @@ describe('bulkCancelSessions', () => {
       row({ id: 9, status: SESSION_STATUS.BOOKED }),
     ]);
 
-    expect(await bulkCancelSessions([7, 8, 9], 'u_admin')).toBe(2);
+    expect(await bulkCancelSessions([7, 8, 9], BY_ADMIN)).toBe(2);
 
     expect(approvalStore.findApprovals).toHaveBeenCalledTimes(1);
     expect(approvalStore.findApprovals).toHaveBeenCalledWith([7, 8, 9]);
@@ -402,15 +432,28 @@ describe('bulkCancelSessions', () => {
     expect(writes.cancelAppointment.mock.calls).toEqual([[8], [9]]);
   });
 
-  it('closes the approval record of every booking it cancelled', async () => {
+  it('flags the refund of every booking it cancelled, not of one that failed', async () => {
     writes.cancelAppointment.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('plugin')).mockResolvedValueOnce({});
 
-    expect(await bulkCancelSessions([7, 8, 9], 'u_admin')).toBe(2);
+    expect(await bulkCancelSessions([7, 8, 9], BY_ADMIN)).toBe(2);
 
-    expect(approval.closeOnCancel.mock.calls).toEqual([
-      [7, 'u_admin'],
-      [9, 'u_admin'],
+    expect(refund.flagRefundOnCancel.mock.calls).toEqual([
+      [7, BY_ADMIN],
+      [9, BY_ADMIN],
     ]);
+  });
+
+  it('a failed refund flag is logged and does not stop the batch', async () => {
+    refund.flagRefundOnCancel.mockRejectedValueOnce(new Error('db')).mockResolvedValue(false);
+
+    expect(await bulkCancelSessions([7, 8], BY_ADMIN)).toBe(2);
+
+    expect(writes.cancelAppointment.mock.calls).toEqual([[7], [8]]);
+    expect(log.logging.error).toHaveBeenCalledWith(
+      'bulk cancel: flagging the refund failed',
+      expect.any(Error),
+      expect.objectContaining({ resourceId: '7' }),
+    );
   });
 });
 

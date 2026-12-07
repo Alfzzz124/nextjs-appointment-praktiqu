@@ -202,6 +202,19 @@ describe('cancelApproved', () => {
     expect(await cancelApproved(BASE + 107, T0)).toBe(false);
     expect((await findApproval(BASE + 107))!.state).toBe('REJECTED');
   });
+
+  it('records who cancelled an approved, booked session (refund-on-cancel)', async () => {
+    await awaiting(BASE + 108);
+    await claimDecision(BASE + 108, { state: 'APPROVED', decidedBy: USER, decidedAt: T0 });
+
+    expect(await cancelApproved(BASE + 108, T0, 'u_canceller')).toBe(true);
+
+    expect(await findApproval(BASE + 108)).toMatchObject({
+      state: 'CANCELLED',
+      refundStatus: 'NEEDED',
+      decidedBy: 'u_canceller',
+    });
+  });
 });
 
 describe('refund and reminder bookkeeping', () => {

@@ -40,8 +40,8 @@ import { resolveClinicPaymentForDisplay } from '@/services/payments/clinic-payme
 import { closeOpenOrdersOnCancel } from '@/services/payments/close-orders-on-cancel';
 import { rowPaymentForDisplay, type RowPayment } from '@/services/payments/public-usd.service';
 import { XENDIT_ONLY, type PublicUsdView } from '@/services/payments/intl-pricing';
+import { CLIENT_CANCELLER, flagRefundOnCancel } from '@/services/payments/refund-on-cancel';
 import {
-  closeOnCancel,
   isBeingConfirmed,
   publicApprovalView,
   type PublicApprovalView,
@@ -687,9 +687,10 @@ export async function cancelPublicAppointment(id: number): Promise<PublicAppoint
   // Through the plugin: cancelling drives the cancellation email, telemed teardown and
   // Pro's followup cancellation. It also writes status 0 — CANCELLED, not 1.
   await cancelAppointment(id);
-  // A paid booking that waited for its psychologist: the client withdrew and the money is
-  // in, so it joins the refund list for the clinic to settle.
-  await closeOnCancel(id, null);
+  // A paid booking — waiting for its psychologist or already booked: the client withdrew
+  // and the money is in, so it joins the refund list for the clinic to settle (decided
+  // 2026-12-07: the clinic admin decides per case, closing it with a note if not refunded).
+  await flagRefundOnCancel(id, CLIENT_CANCELLER);
   // An unpaid booking: its payment link must stop working, or the client can still pay it.
   await closeOpenOrdersOnCancel(id);
 

@@ -79,7 +79,7 @@ export async function recordPaidAfterCancel(
 }
 
 /** The clinic's admin, or the clinic's own address when it has no admin with an email. */
-async function refundRecipient(clinicId: number): Promise<{ email: string; name: string } | null> {
+export async function refundRecipient(clinicId: number): Promise<{ email: string; name: string } | null> {
   const clinic = await findClinicById(BigInt(clinicId));
   if (!clinic) return null;
   if (clinic.clinicAdminId > 0n) {

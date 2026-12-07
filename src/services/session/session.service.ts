@@ -50,9 +50,9 @@ import { syncSessionReminders } from './reminder-schedule';
 import { withMeetingUrls } from './meeting-url';
 import { APPROVAL_STATE, findApproval, findApprovals } from '@/services/approval/store';
 import { closeOpenOrdersOnCancel } from '@/services/payments/close-orders-on-cancel';
+import { flagRefundOnCancel, type Canceller } from '@/services/payments/refund-on-cancel';
 import {
   approveAwaiting,
-  closeOnCancel,
   completeApproval,
   holdForApproval,
   isBeingConfirmed,
@@ -643,10 +643,10 @@ export async function transitionSession(args: TransitionArgs): Promise<SessionWi
   // lewat sini saat disetujui, jadi ia tidak butuh kail sendiri.
   await syncSessionReminders(updated);
 
-  // A paid booking that waited for its psychologist and was cancelled instead: the money
-  // is in, so it joins the refund list.
-  if (target === SESSION_STATUS.CANCELLED && approval?.state === APPROVAL_STATE.AWAITING) {
-    await closeOnCancel(sessionId, actor.id);
+  // A paid booking cancelled — waiting for its psychologist, approved, or never needing
+  // approval: the money is in, so it joins the refund list and the clinic admin is told.
+  if (target === SESSION_STATUS.CANCELLED) {
+    await flagRefundOnCancel(sessionId, { userId: actor.id, wpUserId: Number(kc.wpUserId), role: actor.role });
   }
   // An unpaid booking: its payment link must stop working, or the client can still pay it.
   if (target === SESSION_STATUS.CANCELLED) await closeOpenOrdersOnCancel(sessionId);
@@ -813,7 +813,7 @@ async function idsBeingConfirmed(ids: number[]): Promise<Set<number>> {
   return new Set(rows.filter((r) => isBeingConfirmed(r.status, approvals.get(r.id))).map((r) => r.id));
 }
 
-export async function bulkCancelSessions(ids: number[], actorId: string | null = null): Promise<number> {
+export async function bulkCancelSessions(ids: number[], by: Canceller | null = null): Promise<number> {
   const confirming = await idsBeingConfirmed(ids);
   let cancelled = 0;
   for (const id of ids) {
@@ -826,10 +826,10 @@ export async function bulkCancelSessions(ids: number[], actorId: string | null =
       // Counted, not thrown — the returned number is the caller's signal.
       continue;
     }
-    // A paid booking that waited for its psychologist now has money to return. A failure
-    // here is logged, not thrown: the cancellation itself already happened.
-    await closeOnCancel(id, actorId).catch((err) =>
-      logging.error('bulk cancel: closing the approval record failed', err, {
+    // A paid booking now has money to return. A failure here is logged, not thrown: the
+    // cancellation itself already happened.
+    await flagRefundOnCancel(id, by ?? { userId: null, wpUserId: null, role: 'SYSTEM' }).catch((err) =>
+      logging.error('bulk cancel: flagging the refund failed', err, {
         resource: 'session',
         resourceId: String(id),
       }),

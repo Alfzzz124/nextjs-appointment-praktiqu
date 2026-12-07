@@ -4,6 +4,7 @@ import { sessionActorFromRequest } from '@/lib/auth/session-actor';
 import { AuthError } from '@/lib/auth';
 import { unauthorized } from '@/lib/problem-details';
 import { UserRole } from '@prisma/client';
+import { resolveKcActor } from '@/services/billing/kc-actor';
 import { bulkCancelSessions, sessionIdsOutsideScope } from '@/services/session/session.service';
 import { z } from 'zod';
 
@@ -38,7 +39,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         { status: 403 },
       );
     }
-    const count = await bulkCancelSessions(parsed.data.ids, actor.id);
+    const kc = await resolveKcActor(actor);
+    const count = await bulkCancelSessions(parsed.data.ids, {
+      userId: actor.id,
+      wpUserId: Number(kc.wpUserId),
+      role: actor.role,
+    });
     return NextResponse.json({ message: `${count} sessions cancelled`, data: { updated: count } });
   } catch (err) {
     if (err instanceof AuthError) {

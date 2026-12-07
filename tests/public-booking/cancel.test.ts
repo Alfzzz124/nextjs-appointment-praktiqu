@@ -42,14 +42,19 @@ vi.mock('@/lib/logging', () => ({
 const closeOrders = vi.hoisted(() => ({ closeOpenOrdersOnCancel: vi.fn() }));
 vi.mock('@/services/payments/close-orders-on-cancel', () => closeOrders);
 
-const approval = vi.hoisted(() => ({ closeOnCancel: vi.fn(), publicApprovalView: vi.fn(), findApproval: vi.fn() }));
+const approval = vi.hoisted(() => ({ publicApprovalView: vi.fn(), findApproval: vi.fn() }));
+
+const refund = vi.hoisted(() => ({ flagRefundOnCancel: vi.fn() }));
+vi.mock('@/services/payments/refund-on-cancel', async (orig) => ({
+  ...(await orig<typeof import('@/services/payments/refund-on-cancel')>()),
+  flagRefundOnCancel: (...a: unknown[]) => refund.flagRefundOnCancel(...a),
+}));
 vi.mock('@/services/approval/store', async (orig) => ({
   ...(await orig<typeof import('@/services/approval/store')>()),
   findApproval: (...a: unknown[]) => approval.findApproval(...a),
 }));
 vi.mock('@/services/approval/service', async (orig) => ({
   ...(await orig<typeof import('@/services/approval/service')>()),
-  closeOnCancel: (...a: unknown[]) => approval.closeOnCancel(...a),
   publicApprovalView: (...a: unknown[]) => approval.publicApprovalView(...a),
 }));
 
@@ -69,7 +74,7 @@ import {
 
 beforeEach(() => {
   closeOrders.closeOpenOrdersOnCancel.mockReset().mockResolvedValue(undefined);
-  approval.closeOnCancel.mockReset().mockResolvedValue(false);
+  refund.flagRefundOnCancel.mockReset().mockResolvedValue(false);
   approval.publicApprovalView.mockReset().mockResolvedValue(null);
   approval.findApproval.mockReset().mockResolvedValue(null);
 });
@@ -301,7 +306,11 @@ describe('psychologist approval', () => {
 
     await cancelPublicAppointment(APPOINTMENT);
 
-    expect(approval.closeOnCancel).toHaveBeenCalledWith(APPOINTMENT, null);
+    expect(refund.flagRefundOnCancel).toHaveBeenCalledWith(APPOINTMENT, {
+      userId: null,
+      wpUserId: null,
+      role: 'CLIENT',
+    });
   });
 
   it('a booking approved and still being confirmed is not cancellable (no new 409 code)', async () => {
@@ -311,7 +320,7 @@ describe('psychologist approval', () => {
     await expect(cancelPublicAppointment(APPOINTMENT)).rejects.toBeInstanceOf(NotCancellableError);
 
     expect(cancelAppointment).not.toHaveBeenCalled();
-    expect(approval.closeOnCancel).not.toHaveBeenCalled();
+    expect(refund.flagRefundOnCancel).not.toHaveBeenCalled();
   });
 
   it('once it is BOOKED, an approved booking cancels like any other', async () => {
@@ -321,5 +330,7 @@ describe('psychologist approval', () => {
     await cancelPublicAppointment(APPOINTMENT);
 
     expect(cancelAppointment).toHaveBeenCalledWith(APPOINTMENT);
+    // Decided 2026-12-07: a client's cancel of a paid booking is flagged too.
+    expect(refund.flagRefundOnCancel).toHaveBeenCalledWith(APPOINTMENT, expect.objectContaining({ role: 'CLIENT' }));
   });
 });

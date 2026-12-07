@@ -135,17 +135,23 @@ export async function revertDecision(
 }
 
 /**
- * APPROVED → CANCELLED with a refund to make, as one conditional UPDATE: the approval's
- * confirmation found the appointment already cancelled, so it never became a booking.
- * Nobody decided the cancellation through the app, hence decidedBy null.
+ * APPROVED → CANCELLED with a refund to make, as one conditional UPDATE. Two callers:
+ * the approval's confirmation found the appointment already cancelled, so it never became
+ * a booking (nobody decided that through the app, hence decidedBy null); or an approved,
+ * paid booking was cancelled afterwards (refund-on-cancel), and decidedBy is whoever
+ * cancelled it. Who approved it stays in the audit log.
  */
-export async function cancelApproved(appointmentId: number, now: Date): Promise<boolean> {
+export async function cancelApproved(
+  appointmentId: number,
+  now: Date,
+  decidedBy: string | null = null,
+): Promise<boolean> {
   const { count } = await prisma.sessionApproval.updateMany({
     where: { appointmentId: BigInt(appointmentId), state: APPROVAL_STATE.APPROVED },
     data: {
       state: APPROVAL_STATE.CANCELLED,
       decidedAt: now,
-      decidedBy: null,
+      decidedBy,
       rejectReason: null,
       refundStatus: REFUND_STATUS.NEEDED,
     },
