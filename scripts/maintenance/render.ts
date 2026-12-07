@@ -39,7 +39,7 @@ async function utama(): Promise<void> {
   if (tanpaHasil.length) salah.push(`item tanpa hasil maupun isian manual: ${tanpaHasil.join(', ')}`);
   if (salah.length) throw new Error(`manual.yaml belum siap:\n- ${salah.join('\n- ')}`);
 
-  const html = susunHtml({ tanggal, pemeriksa: isi.pemeriksa, commitLive: data.commitLive, kesimpulan: isi.kesimpulan, items: DAFTAR, hasil });
+  const html = susunHtml({ tanggal, pemeriksa: isi.pemeriksa, commitLive: data.commitLive, kesimpulan: isi.kesimpulan, perbaikan: isi.perbaikan ?? [], items: DAFTAR, hasil });
   const pathHtml = join(folder, 'laporan.html');
   writeFileSync(pathHtml, html);
 

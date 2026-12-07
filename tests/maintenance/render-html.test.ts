@@ -58,4 +58,29 @@ describe('susunHtml', () => {
   });
 
   it('esc', () => expect(esc(`a&b<"'>`)).toBe('a&amp;b&lt;&quot;&#39;&gt;'));
+
+  it('bagian Perbaikan: tabel ter-escape sesudah kesimpulan, sebelum ringkasan', () => {
+    const html = susunHtml({
+      ...dasar, hasil: semua('lolos'),
+      perbaikan: [
+        { judul: 'Cache <b>Google</b>', item: 'G3', status: 'live', keterangan: 'PR #93 & #94' },
+        { judul: 'Izin tulis', item: '', status: 'menunggu', keterangan: 'Menunggu Dianda' },
+        { judul: 'Terjemahan', item: 'B2', status: 'belum_live', keterangan: '' },
+      ],
+    });
+    expect(html).toContain('<h2>Perbaikan minggu ini</h2>');
+    expect(html).toContain('Cache &lt;b&gt;Google&lt;/b&gt;');
+    expect(html).toContain('PR #93 &amp; #94');
+    expect(html).toContain('Sudah live');
+    expect(html).toContain('Live, menunggu tindakan');
+    expect(html).toContain('Belum live');
+    const i = (t: string) => html.indexOf(t);
+    expect(i('<h2>Kesimpulan</h2>')).toBeLessThan(i('<h2>Perbaikan minggu ini</h2>'));
+    expect(i('<h2>Perbaikan minggu ini</h2>')).toBeLessThan(i('<h2>Ringkasan per area</h2>'));
+  });
+
+  it('tanpa perbaikan, bagian Perbaikan tidak muncul', () => {
+    expect(susunHtml({ ...dasar, hasil: semua('lolos') })).not.toContain('Perbaikan minggu ini');
+    expect(susunHtml({ ...dasar, hasil: semua('lolos'), perbaikan: [] })).not.toContain('Perbaikan minggu ini');
+  });
 });
