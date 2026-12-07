@@ -19,13 +19,14 @@ const schema = z.object({
   /** Where to send the browser afterwards. Checked against the allowlist. */
   returnUrl: z.string().min(1),
   /**
-   * Also ask for permission to WRITE appointments into the calendar.
+   * Also ask for permission to WRITE appointments into the calendar
+   * (`calendar.app.created`, non-sensitive — no unverified-app screen).
    *
-   * Its own flag, defaulting to false, so the ordinary "connect my calendar" path
-   * keeps asking only for the verified read scopes. `calendar.events` is sensitive
-   * and carries its own verification; until that lands, requesting it shows
-   * Google's "this app isn't verified" screen, and that screen must not greet
-   * people who only want the read direction.
+   * The FE sends `true` on EVERY connect and reconnect while its write switch is
+   * on. It used to be a separate, second consent, and nobody ever gave it: by
+   * 2026-12-07 every connection held read scopes only and 35 appointments sat
+   * unwritten. Google's consent screen still lists it as its own checkbox, so it
+   * remains a deliberate choice. Defaults to false so other callers are unchanged.
    */
   withWrite: z.boolean().optional(),
 });
