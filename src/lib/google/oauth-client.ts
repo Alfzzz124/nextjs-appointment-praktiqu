@@ -44,8 +44,10 @@ export const GOOGLE_SCOPES = [
  * of verification against none. Both facts point the same way, so there is no
  * trade-off to weigh here.
  *
- * Still asked for separately from GOOGLE_SCOPES: a second consent is a second
- * decision, and `include_granted_scopes=true` carries the first one forward.
+ * Kept apart from GOOGLE_SCOPES so a caller can still ask for read only, but the
+ * FE now requests both together: a second, separate consent was never given by
+ * anyone. Google shows each scope as its own checkbox, so a professional who
+ * unticks this one ends up connected read-only — `grantsWriteScope` tells.
  */
 export const GOOGLE_WRITE_SCOPES = [
   'https://www.googleapis.com/auth/calendar.app.created',
@@ -91,9 +93,8 @@ export function buildConsentUrl(
   opts: Omit<GoogleOAuthConfig, 'clientSecret'> & {
     state: string;
     /**
-     * Ask for the write scope on top of the read ones. Defaults to false, so the
-     * ordinary "connect my calendar" path is untouched and never meets the
-     * unverified-app screen that an unverified sensitive scope brings with it.
+     * Ask for the write scope on top of the read ones. Defaults to false; the FE
+     * passes true on every connect while its write switch is on (see auth-url).
      */
     withWrite?: boolean;
   },
@@ -107,9 +108,9 @@ export function buildConsentUrl(
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('scope', scopes.join(' '));
   // Without access_type=offline there is no refresh token at all. Without
-  // prompt=consent Google withholds it on a RE-authorisation — which is exactly
-  // what every professional does weekly while the app is in Testing, so omitting
-  // it would break precisely the common case.
+  // prompt=consent Google withholds it on a RE-authorisation — reconnecting after
+  // a revocation, or to add the write scope — so omitting it would break exactly
+  // the reconnect path.
   url.searchParams.set('access_type', 'offline');
   url.searchParams.set('prompt', 'consent');
   url.searchParams.set('include_granted_scopes', 'true');
