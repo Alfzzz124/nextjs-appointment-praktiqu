@@ -157,6 +157,7 @@ export async function exchangeCodeForTokens(
 
   const res = await fetchImpl(TOKEN_ENDPOINT, {
     method: 'POST',
+    cache: 'no-store',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
   });
