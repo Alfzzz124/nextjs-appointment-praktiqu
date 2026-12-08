@@ -136,6 +136,14 @@ describe('/api/v1/service-packages', () => {
     expect((await list(`clinicId=${C}&includeInactive=true`)).json.packages).toHaveLength(1);
   });
 
+  it('PUT yang hanya mengubah harga dengan isi sama tidak mengganti id item', async () => {
+    const before = (await one('GET', id)).json;
+    const { status, json } = await one('PUT', id, { price: 1600000, items: [{ mappingId: M2, quantity: 4 }] });
+    expect(status).toBe(200);
+    expect(json.price).toBe(1600000);
+    expect(json.items.map((i: any) => i.id)).toEqual(before.items.map((i: any) => i.id));
+  });
+
   it('GET id tak sah → 400, tak dikenal → 404', async () => {
     expect((await one('GET', 'X/../y')).status).toBe(400);
     expect((await one('GET', 'abcdefghijklmnopqrstuvwxy')).status).toBe(404);

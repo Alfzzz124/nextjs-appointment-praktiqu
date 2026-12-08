@@ -126,12 +126,20 @@ async function toViews(rows: repo.PackageRow[]): Promise<PackageView[]> {
 }
 
 /** Isi paket harus layanan aktif milik psikolog dan klinik paket. Galat per baris. */
-async function checkItems(items: PackageItemInput[], doctorId: bigint, clinicId: bigint): Promise<void> {
-  const rows = await findMappingsByIds(items.map((i) => BigInt(i.mappingId)));
+async function checkItems(
+  items: PackageItemInput[],
+  doctorId: bigint,
+  clinicId: bigint,
+  /** Indeks baris (di `items`) yang diperiksa; kosong = semua. Kunci galat tetap memakai indeks aslinya. */
+  only?: Set<number>,
+): Promise<void> {
+  const indices = items.map((_, i) => i).filter((i) => !only || only.has(i));
+  if (indices.length === 0) return;
+  const rows = await findMappingsByIds(indices.map((i) => BigInt(items[i].mappingId)));
   const byId = new Map(rows.map((r) => [r.id.toString(), r]));
   const errors: Record<string, string[]> = {};
-  items.forEach((it, i) => {
-    const m = byId.get(String(it.mappingId));
+  indices.forEach((i) => {
+    const m = byId.get(String(items[i].mappingId));
     if (!usable(m, { doctorId, clinicId })) {
       errors[`items.${i}.mappingId`] = ['Layanan ini bukan milik psikolog dan klinik paket ini'];
     } else if (!m.isActive) {
@@ -248,7 +256,16 @@ export async function updatePackage(
   if (!existing || !inScope(existing, scope)) throw { _tag: 'not_found' } satisfies PackageError;
 
   // Semua penolakan dulu, baru menulis.
-  if (input.items !== undefined) await checkItems(input.items, existing.doctorId, existing.clinicId);
+  // Item yang sudah ada di paket boleh tetap walau layanannya kini nonaktif, supaya paket
+  // tetap bisa diubah atau dinonaktifkan; hanya item baru yang diperiksa.
+  if (input.items !== undefined) {
+    const kept = new Set(existing.items.map((it) => it.mappingId.toString()));
+    const fresh = new Set<number>();
+    input.items.forEach((it, i) => {
+      if (!kept.has(String(it.mappingId))) fresh.add(i);
+    });
+    await checkItems(input.items, existing.doctorId, existing.clinicId, fresh);
+  }
 
   const patch: repo.PackagePatch = {};
   if (input.name !== undefined) patch.name = input.name;

@@ -26,6 +26,10 @@ export const OWNER_ROUTES: readonly Rule[] = [
   rule('/api/v1/services', ['GET', 'POST']),
   rule(`/api/v1/services/${ID}`, ['GET', 'PUT', 'DELETE']),
 
+  // Session packages of the clinic — same scope as services, spec 2026-12-08
+  rule('/api/v1/service-packages', ['GET', 'POST']),
+  rule('/api/v1/service-packages/[a-z0-9]{10,40}', ['GET', 'PUT', 'DELETE']),
+
   // Practice schedules of every psychologist at the clinic
   rule(`/api/v1/${SCHEDULES}`, ['GET', 'POST']),
   rule(`/api/v1/${SCHEDULES}/${ID}`, ['GET', 'PUT', 'DELETE']),

@@ -237,10 +237,36 @@ describe('updatePackage', () => {
   });
 
   it('isi baru diperiksa terhadap psikolog dan klinik paket', async () => {
-    vi.mocked(findMappingsByIds).mockResolvedValueOnce([mapping({ clinicId: 9n })] as never);
-    await expect(updatePackage('pkg1', { items: [{ mappingId: 501, quantity: 2 }] } as never, ALL, 'u1')).rejects.toMatchObject({
+    vi.mocked(findMappingsByIds).mockResolvedValueOnce([mapping({ id: 502n, clinicId: 9n })] as never);
+    await expect(updatePackage('pkg1', { items: [{ mappingId: 502, quantity: 2 }] } as never, ALL, 'u1')).rejects.toMatchObject({
       _tag: 'validation',
     });
+    expect(repo.savePackage).not.toHaveBeenCalled();
+  });
+
+  it('item lama yang layanannya nonaktif tidak menghalangi simpan (mis. menonaktifkan paket)', async () => {
+    vi.mocked(findMappingsByIds).mockResolvedValue([mappings[0], mapping({ isActive: false })] as never);
+    await updatePackage(
+      'pkg1',
+      { items: [{ mappingId: 500, quantity: 1 }, { mappingId: 501, quantity: 3 }], isActive: false } as never,
+      ALL,
+      'u1',
+    );
+    expect(repo.savePackage).toHaveBeenCalledTimes(1);
+  });
+
+  it('item baru yang nonaktif ditolak dengan kunci sesuai indeks barisnya', async () => {
+    vi.mocked(findMappingsByIds).mockResolvedValue([
+      mappings[0], mappings[1], mapping({ id: 502n, isActive: false }),
+    ] as never);
+    await expect(
+      updatePackage(
+        'pkg1',
+        { items: [{ mappingId: 500, quantity: 1 }, { mappingId: 501, quantity: 3 }, { mappingId: 502, quantity: 1 }] } as never,
+        ALL,
+        'u1',
+      ),
+    ).rejects.toMatchObject({ _tag: 'validation', errors: { 'items.2.mappingId': expect.any(Array) } });
     expect(repo.savePackage).not.toHaveBeenCalled();
   });
 

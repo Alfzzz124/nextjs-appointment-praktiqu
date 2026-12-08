@@ -47,7 +47,7 @@ export async function listPackageRows(where: {
       ...(where.includeInactive ? {} : { isActive: true }),
     },
     include: INCLUDE,
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 200,
   })) as PackageRow[];
 }
@@ -67,8 +67,25 @@ export async function insertPackage(data: PackageData, items: ItemData[]): Promi
 export async function savePackage(id: string, patch: PackagePatch, items?: ItemData[]): Promise<PackageRow> {
   return (await prisma.$transaction(async (tx) => {
     if (items !== undefined) {
-      await tx.servicePackageItem.deleteMany({ where: { packageId: id } });
-      await tx.servicePackageItem.createMany({ data: itemRows(items).map((r) => ({ ...r, packageId: id })) });
+      // Diff, bukan hapus-semua: id baris yang bertahan tidak boleh berubah.
+      const current = await tx.servicePackageItem.findMany({ where: { packageId: id } });
+      const next = new Map(itemRows(items).map((r) => [r.mappingId.toString(), r]));
+      const have = new Map(current.map((c) => [c.mappingId.toString(), c]));
+      const gone = current.filter((c) => !next.has(c.mappingId.toString())).map((c) => c.id);
+      if (gone.length > 0) await tx.servicePackageItem.deleteMany({ where: { id: { in: gone } } });
+      for (const [key, row] of next) {
+        const old = have.get(key);
+        if (old) {
+          if (old.quantity !== row.quantity || old.sortOrder !== row.sortOrder) {
+            await tx.servicePackageItem.update({
+              where: { id: old.id },
+              data: { quantity: row.quantity, sortOrder: row.sortOrder },
+            });
+          }
+        } else {
+          await tx.servicePackageItem.create({ data: { ...row, packageId: id } });
+        }
+      }
     }
     return tx.servicePackage.update({ where: { id }, data: patch, include: INCLUDE });
   })) as PackageRow;
