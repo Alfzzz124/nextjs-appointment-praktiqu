@@ -1231,6 +1231,7 @@ model PaymentOrder {
   appointmentId  String?
   billId         String? // legacy wp_kc_bills.id, stored as string
   encounterId    String? // legacy wp_kc_patient_encounters.id, stored as string
+  packagePurchaseId String? // package_purchases.id — paket sesi (spec 2026-12-08)
   wcOrderId      Int       @unique
   gateway         String    @default("xendit") @db.VarChar(32) // 'xendit' | 'paypal' | 'card'
   chargedCurrency String    @default("IDR") @db.VarChar(3)
@@ -1256,6 +1257,7 @@ model PaymentOrder {
 
   @@index([appointmentId])
   @@index([billId])
+  @@index([packagePurchaseId])
   @@index([status])
   @@map("payment_orders")
 }
@@ -2103,4 +2105,110 @@ model Milestone {
 
   @@index([goalId])
   @@map("goal_milestones")
+}
+
+// ============================================
+// PAKET SESI (spec 2026-12-08) — tabel dari prisma/manual/2026-12-08-paket-sesi.sql
+// ============================================
+
+model ServicePackage {
+  id           String   @id @default(cuid())
+  doctorId     BigInt   @db.UnsignedBigInt
+  clinicId     BigInt   @db.UnsignedBigInt
+  name         String   @db.VarChar(150)
+  description  String?  @db.Text
+  price        Int
+  priceUsd     Decimal? @db.Decimal(10, 2)
+  validityDays Int?
+  isActive     Boolean  @default(true)
+  isPublic     Boolean  @default(true)
+  createdBy    String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  items     ServicePackageItem[]
+  purchases PackagePurchase[]
+
+  @@index([doctorId, clinicId])
+  @@map("service_packages")
+}
+
+model ServicePackageItem {
+  id        String @id @default(cuid())
+  packageId String
+  mappingId BigInt @db.UnsignedBigInt
+  quantity  Int
+  sortOrder Int    @default(0)
+
+  package ServicePackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
+
+  @@unique([packageId, mappingId])
+  @@map("service_package_items")
+}
+
+model PackagePurchase {
+  id                String    @id @default(cuid())
+  packageId         String
+  patientId         BigInt    @db.UnsignedBigInt
+  doctorId          BigInt    @db.UnsignedBigInt
+  clinicId          BigInt    @db.UnsignedBigInt
+  status            String    @db.VarChar(20)
+  packageName       String    @db.VarChar(150)
+  price             Int
+  priceUsd          Decimal?  @db.Decimal(10, 2)
+  currency          String    @default("IDR") @db.VarChar(3)
+  validityDays      Int?
+  purchasedAt       DateTime?
+  expiresAt         DateTime?
+  cancelledAt       DateTime?
+  cancelReason      String?   @db.VarChar(40)
+  scheduleTokenHash String    @unique @db.Char(64)
+  refundAmount      Decimal?  @db.Decimal(12, 2)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  package ServicePackage        @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  items   PackagePurchaseItem[]
+
+  @@index([packageId])
+  @@index([patientId])
+  @@index([doctorId, status])
+  @@index([status, expiresAt])
+  @@map("package_purchases")
+}
+
+model PackagePurchaseItem {
+  id              String  @id @default(cuid())
+  purchaseId      String
+  mappingId       BigInt  @db.UnsignedBigInt
+  serviceId       BigInt  @db.UnsignedBigInt
+  serviceName     String  @db.VarChar(255)
+  durationMinutes Int
+  quantity        Int
+  normalPrice     Decimal @db.Decimal(12, 2)
+  allocatedAmount Decimal @db.Decimal(12, 2)
+  allocatedLast   Decimal @db.Decimal(12, 2)
+  sortOrder       Int     @default(0)
+
+  purchase PackagePurchase          @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  sessions PackagePurchaseSession[]
+
+  @@index([purchaseId])
+  @@map("package_purchase_items")
+}
+
+model PackagePurchaseSession {
+  id             String    @id @default(cuid())
+  purchaseItemId String
+  appointmentId  BigInt    @unique @db.UnsignedBigInt
+  status         String    @db.VarChar(20)
+  amount         Decimal   @db.Decimal(12, 2)
+  origin         String    @db.VarChar(20)
+  resolvedAt     DateTime?
+  createdAt      DateTime  @default(now())
+
+  purchaseItem PackagePurchaseItem @relation(fields: [purchaseItemId], references: [id], onDelete: Cascade)
+
+  @@index([purchaseItemId, status])
+  @@map("package_purchase_sessions")
 }

@@ -486,6 +486,23 @@ export async function findMappingById(id: bigint): Promise<ClinicServiceRow | nu
   return service ? toClinicService(mapping, service) : null;
 }
 
+/**
+ * Beberapa mapping sekaligus, status apa pun. Dua kueri untuk berapa pun jumlah id: paket
+ * sesi membaca isi banyak paket sekaligus, dan satu kueri per item akan menghabiskan
+ * pool koneksi MySQL yang kecil (lihat memori prisma-pool-vs-mysql-connection-cap).
+ */
+export async function findMappingsByIds(ids: bigint[]): Promise<ClinicServiceRow[]> {
+  if (ids.length === 0) return [];
+  const rows = (await prisma.kcServiceDoctorMapping.findMany({
+    where: { id: { in: ids } },
+    select: MAPPING_SELECT,
+  })) as MappingRow[];
+  const byId = await catalogueFor(rows);
+  return rows
+    .filter((m) => byId.has(m.serviceId.toString()))
+    .map((m) => toClinicService(m, byId.get(m.serviceId.toString())!));
+}
+
 /** Ids of the LIVE duration options of these parents, any status. */
 export async function findLiveOptionIds(
   parentIds: bigint[],
