@@ -10262,6 +10262,1031 @@ paths:
                   - type
                   - title
                   - status
+  /api/v1/service-packages:
+    get:
+      tags:
+        - service-packages
+      summary: List session packages
+      description: >-
+        Paket sesi dalam cakupan peran: psikolog hanya miliknya, admin klinik hanya kliniknya, super admin
+        semua. Paket nonaktif disembunyikan kecuali `includeInactive=true`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: integer
+            minimum: 0
+            exclusiveMinimum: true
+          required: false
+          name: clinicId
+          in: query
+        - schema:
+            type: integer
+            minimum: 0
+            exclusiveMinimum: true
+          required: false
+          name: doctorId
+          in: query
+        - schema:
+            type: string
+            enum:
+              - 'true'
+              - 'false'
+          required: false
+          name: includeInactive
+          in: query
+      responses:
+        '200':
+          description: Packages
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  packages:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        doctorId:
+                          type: integer
+                        clinicId:
+                          type: integer
+                        name:
+                          type: string
+                        description:
+                          type: string
+                          nullable: true
+                        price:
+                          type: integer
+                          description: Harga paket dalam rupiah (diturunkan dari priceUsd kalau ada)
+                        priceUsd:
+                          type: string
+                          nullable: true
+                        normalPrice:
+                          type: integer
+                          description: Σ harga normal × jumlah sesi, rupiah
+                        normalPriceUsd:
+                          type: string
+                          nullable: true
+                          description: Hanya kalau semua layanan di paket berharga dolar
+                        savings:
+                          type: integer
+                          description: normalPrice − price, minimal 0
+                        savingsUsd:
+                          type: string
+                          nullable: true
+                        validityDays:
+                          type: integer
+                          nullable: true
+                        isActive:
+                          type: boolean
+                        isPublic:
+                          type: boolean
+                        hasPurchases:
+                          type: boolean
+                        totalSessions:
+                          type: integer
+                        items:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              id:
+                                type: string
+                              mappingId:
+                                type: integer
+                              serviceId:
+                                type: integer
+                                nullable: true
+                              name:
+                                type: string
+                              durationMinutes:
+                                type: integer
+                                nullable: true
+                              quantity:
+                                type: integer
+                              price:
+                                type: number
+                                nullable: true
+                                description: Harga normal per sesi (rupiah, dari mapping)
+                              priceUsd:
+                                type: string
+                                nullable: true
+                              available:
+                                type: boolean
+                                description: false kalau layanannya kini nonaktif, dihapus, atau pindah psikolog/klinik
+                            required:
+                              - id
+                              - mappingId
+                              - serviceId
+                              - name
+                              - durationMinutes
+                              - quantity
+                              - price
+                              - priceUsd
+                              - available
+                        createdAt:
+                          type: string
+                        updatedAt:
+                          type: string
+                      required:
+                        - id
+                        - doctorId
+                        - clinicId
+                        - name
+                        - description
+                        - price
+                        - priceUsd
+                        - normalPrice
+                        - normalPriceUsd
+                        - savings
+                        - savingsUsd
+                        - validityDays
+                        - isActive
+                        - isPublic
+                        - hasPurchases
+                        - totalSessions
+                        - items
+                        - createdAt
+                        - updatedAt
+                required:
+                  - packages
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '422':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+    post:
+      tags:
+        - service-packages
+      summary: Create a session package
+      description: >-
+        Isi paket berupa mapping layanan (`wp_kc_service_doctor_mapping.id`) milik psikolog dan klinik paket,
+        aktif, boleh tidak publik. 1–10 item, 1–20 sesi per item, total ≤ 20. `price` rupiah ATAU `priceUsd`
+        (klinik internasional berkurs). PROFESSIONAL: untuk dirinya (422 `clinic_required` kalau praktik di
+        beberapa klinik). CLINIC_ADMIN: kliniknya, `doctorId` wajib. SUPER_ADMIN: `doctorId` dan `clinicId`
+        wajib.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                doctorId:
+                  type: integer
+                  minimum: 0
+                  exclusiveMinimum: true
+                clinicId:
+                  type: integer
+                  minimum: 0
+                  exclusiveMinimum: true
+                items:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      mappingId:
+                        type: integer
+                        minimum: 0
+                        exclusiveMinimum: true
+                      quantity:
+                        type: integer
+                        minimum: 1
+                        maximum: 20
+                    required:
+                      - mappingId
+                      - quantity
+                  minItems: 1
+                  maxItems: 10
+                price:
+                  type: integer
+                  minimum: 0
+                priceUsd:
+                  type: string
+                  pattern: ^\d{1,6}(\.\d{1,2})?$
+                validityDays:
+                  type: integer
+                  nullable: true
+                  minimum: 1
+                  maximum: 730
+                description:
+                  type: string
+                  nullable: true
+                isActive:
+                  type: boolean
+                  default: true
+                isPublic:
+                  type: boolean
+                  default: true
+              required:
+                - name
+                - items
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  doctorId:
+                    type: integer
+                  clinicId:
+                    type: integer
+                  name:
+                    type: string
+                  description:
+                    type: string
+                    nullable: true
+                  price:
+                    type: integer
+                    description: Harga paket dalam rupiah (diturunkan dari priceUsd kalau ada)
+                  priceUsd:
+                    type: string
+                    nullable: true
+                  normalPrice:
+                    type: integer
+                    description: Σ harga normal × jumlah sesi, rupiah
+                  normalPriceUsd:
+                    type: string
+                    nullable: true
+                    description: Hanya kalau semua layanan di paket berharga dolar
+                  savings:
+                    type: integer
+                    description: normalPrice − price, minimal 0
+                  savingsUsd:
+                    type: string
+                    nullable: true
+                  validityDays:
+                    type: integer
+                    nullable: true
+                  isActive:
+                    type: boolean
+                  isPublic:
+                    type: boolean
+                  hasPurchases:
+                    type: boolean
+                  totalSessions:
+                    type: integer
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        mappingId:
+                          type: integer
+                        serviceId:
+                          type: integer
+                          nullable: true
+                        name:
+                          type: string
+                        durationMinutes:
+                          type: integer
+                          nullable: true
+                        quantity:
+                          type: integer
+                        price:
+                          type: number
+                          nullable: true
+                          description: Harga normal per sesi (rupiah, dari mapping)
+                        priceUsd:
+                          type: string
+                          nullable: true
+                        available:
+                          type: boolean
+                          description: false kalau layanannya kini nonaktif, dihapus, atau pindah psikolog/klinik
+                      required:
+                        - id
+                        - mappingId
+                        - serviceId
+                        - name
+                        - durationMinutes
+                        - quantity
+                        - price
+                        - priceUsd
+                        - available
+                  createdAt:
+                    type: string
+                  updatedAt:
+                    type: string
+                required:
+                  - id
+                  - doctorId
+                  - clinicId
+                  - name
+                  - description
+                  - price
+                  - priceUsd
+                  - normalPrice
+                  - normalPriceUsd
+                  - savings
+                  - savingsUsd
+                  - validityDays
+                  - isActive
+                  - isPublic
+                  - hasPurchases
+                  - totalSessions
+                  - items
+                  - createdAt
+                  - updatedAt
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '422':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+  /api/v1/service-packages/{id}:
+    get:
+      tags:
+        - service-packages
+      summary: Get one session package
+      description: Di luar cakupan peran dijawab 404, bukan 403.
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            example: clx0paket0000000000000001
+          required: true
+          name: id
+          in: path
+      responses:
+        '200':
+          description: The package
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  doctorId:
+                    type: integer
+                  clinicId:
+                    type: integer
+                  name:
+                    type: string
+                  description:
+                    type: string
+                    nullable: true
+                  price:
+                    type: integer
+                    description: Harga paket dalam rupiah (diturunkan dari priceUsd kalau ada)
+                  priceUsd:
+                    type: string
+                    nullable: true
+                  normalPrice:
+                    type: integer
+                    description: Σ harga normal × jumlah sesi, rupiah
+                  normalPriceUsd:
+                    type: string
+                    nullable: true
+                    description: Hanya kalau semua layanan di paket berharga dolar
+                  savings:
+                    type: integer
+                    description: normalPrice − price, minimal 0
+                  savingsUsd:
+                    type: string
+                    nullable: true
+                  validityDays:
+                    type: integer
+                    nullable: true
+                  isActive:
+                    type: boolean
+                  isPublic:
+                    type: boolean
+                  hasPurchases:
+                    type: boolean
+                  totalSessions:
+                    type: integer
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        mappingId:
+                          type: integer
+                        serviceId:
+                          type: integer
+                          nullable: true
+                        name:
+                          type: string
+                        durationMinutes:
+                          type: integer
+                          nullable: true
+                        quantity:
+                          type: integer
+                        price:
+                          type: number
+                          nullable: true
+                          description: Harga normal per sesi (rupiah, dari mapping)
+                        priceUsd:
+                          type: string
+                          nullable: true
+                        available:
+                          type: boolean
+                          description: false kalau layanannya kini nonaktif, dihapus, atau pindah psikolog/klinik
+                      required:
+                        - id
+                        - mappingId
+                        - serviceId
+                        - name
+                        - durationMinutes
+                        - quantity
+                        - price
+                        - priceUsd
+                        - available
+                  createdAt:
+                    type: string
+                  updatedAt:
+                    type: string
+                required:
+                  - id
+                  - doctorId
+                  - clinicId
+                  - name
+                  - description
+                  - price
+                  - priceUsd
+                  - normalPrice
+                  - normalPriceUsd
+                  - savings
+                  - savingsUsd
+                  - validityDays
+                  - isActive
+                  - isPublic
+                  - hasPurchases
+                  - totalSessions
+                  - items
+                  - createdAt
+                  - updatedAt
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '404':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+    put:
+      tags:
+        - service-packages
+      summary: Update a session package
+      description: >-
+        Semua field opsional. `items`, kalau dikirim, adalah daftar LENGKAP pengganti. Psikolog dan klinik
+        tidak bisa diubah. Perubahan hanya berlaku untuk pembelian berikutnya.
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            example: clx0paket0000000000000001
+          required: true
+          name: id
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                items:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      mappingId:
+                        type: integer
+                        minimum: 0
+                        exclusiveMinimum: true
+                      quantity:
+                        type: integer
+                        minimum: 1
+                        maximum: 20
+                    required:
+                      - mappingId
+                      - quantity
+                  minItems: 1
+                  maxItems: 10
+                price:
+                  type: integer
+                  minimum: 0
+                priceUsd:
+                  type: string
+                  pattern: ^\d{1,6}(\.\d{1,2})?$
+                validityDays:
+                  type: integer
+                  nullable: true
+                  minimum: 1
+                  maximum: 730
+                description:
+                  type: string
+                  nullable: true
+                isActive:
+                  type: boolean
+                isPublic:
+                  type: boolean
+      responses:
+        '200':
+          description: The updated package
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  doctorId:
+                    type: integer
+                  clinicId:
+                    type: integer
+                  name:
+                    type: string
+                  description:
+                    type: string
+                    nullable: true
+                  price:
+                    type: integer
+                    description: Harga paket dalam rupiah (diturunkan dari priceUsd kalau ada)
+                  priceUsd:
+                    type: string
+                    nullable: true
+                  normalPrice:
+                    type: integer
+                    description: Σ harga normal × jumlah sesi, rupiah
+                  normalPriceUsd:
+                    type: string
+                    nullable: true
+                    description: Hanya kalau semua layanan di paket berharga dolar
+                  savings:
+                    type: integer
+                    description: normalPrice − price, minimal 0
+                  savingsUsd:
+                    type: string
+                    nullable: true
+                  validityDays:
+                    type: integer
+                    nullable: true
+                  isActive:
+                    type: boolean
+                  isPublic:
+                    type: boolean
+                  hasPurchases:
+                    type: boolean
+                  totalSessions:
+                    type: integer
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        mappingId:
+                          type: integer
+                        serviceId:
+                          type: integer
+                          nullable: true
+                        name:
+                          type: string
+                        durationMinutes:
+                          type: integer
+                          nullable: true
+                        quantity:
+                          type: integer
+                        price:
+                          type: number
+                          nullable: true
+                          description: Harga normal per sesi (rupiah, dari mapping)
+                        priceUsd:
+                          type: string
+                          nullable: true
+                        available:
+                          type: boolean
+                          description: false kalau layanannya kini nonaktif, dihapus, atau pindah psikolog/klinik
+                      required:
+                        - id
+                        - mappingId
+                        - serviceId
+                        - name
+                        - durationMinutes
+                        - quantity
+                        - price
+                        - priceUsd
+                        - available
+                  createdAt:
+                    type: string
+                  updatedAt:
+                    type: string
+                required:
+                  - id
+                  - doctorId
+                  - clinicId
+                  - name
+                  - description
+                  - price
+                  - priceUsd
+                  - normalPrice
+                  - normalPriceUsd
+                  - savings
+                  - savingsUsd
+                  - validityDays
+                  - isActive
+                  - isPublic
+                  - hasPurchases
+                  - totalSessions
+                  - items
+                  - createdAt
+                  - updatedAt
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '404':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '422':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+    delete:
+      tags:
+        - service-packages
+      summary: Delete a session package
+      description: >-
+        Hapus permanen. Paket yang sudah pernah dibeli dijawab 409 `package_has_purchases`; nonaktifkan lewat
+        PUT.
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            example: clx0paket0000000000000001
+          required: true
+          name: id
+          in: path
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '404':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '409':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
   /api/v1/services:
     get:
       tags:

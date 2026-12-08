@@ -124,6 +124,7 @@ export const ID_BLOCKS: readonly Row[] = [
   [9_330_000, 'repositories/service-type-clinics.repo.test.ts', 'kc_static_data, service_type_clinics (by clinicId; created rows by label)'],
   [9_410_000, 'integration/professional/professional-clinics.test.ts', 'kc_doctor_clinic_mappings, kc_clinics, kc_appointments, kc_clinic_sessions, kc_service_doctor_mapping, clinic_owners, wp_users, wp_usermeta'],
   [9_420_000, 'integration/packages/schema.test.ts', 'service_packages, package_purchases (by doctorId)'],
+  [9_430_000, 'integration/packages/routes.test.ts', 'kc_services (by name), kc_service_doctor_mapping, kc_doctor_clinic_mappings, service_packages (by doctorId), users (paket-test-*)'],
 ];
 
 export interface IdBlock {

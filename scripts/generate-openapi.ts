@@ -58,6 +58,14 @@ import {
   serviceCategoryListSchema,
   deleteServiceResponseSchema,
 } from '../src/services/service-catalog/validation';
+import {
+  createPackageSchema,
+  updatePackageSchema,
+  listPackagesQuerySchema,
+  packageViewSchema,
+  packageListResponseSchema,
+  deletePackageResponseSchema,
+} from '../src/services/packages/validation';
 
 const SPEC_PATH = resolve(process.cwd(), 'docs/api/openapi.yaml');
 const CHECK_ONLY = process.argv.includes('--check');
@@ -73,6 +81,7 @@ const OWNED_PREFIXES = [
   // owns them from birth.
   '/api/v1/services',
   '/api/v1/service-categories',
+  '/api/v1/service-packages',
 ];
 
 const registry = new OpenAPIRegistry();
@@ -901,6 +910,103 @@ registry.registerPath({
       description: 'Retired',
       content: { 'application/json': { schema: deleteServiceResponseSchema } },
     },
+    400: problem,
+    401: problem,
+    403: problem,
+    404: problem,
+    409: problem,
+  },
+});
+
+const packageIdParam = z.string().openapi({ param: { name: 'id', in: 'path' }, example: 'clx0paket0000000000000001' });
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/v1/service-packages',
+  tags: ['service-packages'],
+  summary: 'List session packages',
+  description:
+    'Paket sesi dalam cakupan peran: psikolog hanya miliknya, admin klinik hanya kliniknya, super admin semua. ' +
+    'Paket nonaktif disembunyikan kecuali `includeInactive=true`.',
+  security: auth,
+  request: { query: listPackagesQuerySchema },
+  responses: {
+    200: { description: 'Packages', content: { 'application/json': { schema: packageListResponseSchema } } },
+    401: problem,
+    422: problem,
+  },
+});
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/v1/service-packages',
+  tags: ['service-packages'],
+  summary: 'Create a session package',
+  description:
+    'Isi paket berupa mapping layanan (`wp_kc_service_doctor_mapping.id`) milik psikolog dan klinik paket, aktif, ' +
+    'boleh tidak publik. 1–10 item, 1–20 sesi per item, total ≤ 20. `price` rupiah ATAU `priceUsd` (klinik ' +
+    'internasional berkurs). PROFESSIONAL: untuk dirinya (422 `clinic_required` kalau praktik di beberapa klinik). ' +
+    'CLINIC_ADMIN: kliniknya, `doctorId` wajib. SUPER_ADMIN: `doctorId` dan `clinicId` wajib.',
+  security: auth,
+  request: { body: { content: { 'application/json': { schema: createPackageSchema } }, required: true } },
+  responses: {
+    201: { description: 'Created', content: { 'application/json': { schema: packageViewSchema } } },
+    400: problem,
+    401: problem,
+    403: problem,
+    422: problem,
+  },
+});
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/v1/service-packages/{id}',
+  tags: ['service-packages'],
+  summary: 'Get one session package',
+  description: 'Di luar cakupan peran dijawab 404, bukan 403.',
+  security: auth,
+  request: { params: z.object({ id: packageIdParam }) },
+  responses: {
+    200: { description: 'The package', content: { 'application/json': { schema: packageViewSchema } } },
+    400: problem,
+    401: problem,
+    404: problem,
+  },
+});
+
+registry.registerPath({
+  method: 'put',
+  path: '/api/v1/service-packages/{id}',
+  tags: ['service-packages'],
+  summary: 'Update a session package',
+  description:
+    'Semua field opsional. `items`, kalau dikirim, adalah daftar LENGKAP pengganti. Psikolog dan klinik tidak bisa ' +
+    'diubah. Perubahan hanya berlaku untuk pembelian berikutnya.',
+  security: auth,
+  request: {
+    params: z.object({ id: packageIdParam }),
+    body: { content: { 'application/json': { schema: updatePackageSchema } }, required: true },
+  },
+  responses: {
+    200: { description: 'The updated package', content: { 'application/json': { schema: packageViewSchema } } },
+    400: problem,
+    401: problem,
+    403: problem,
+    404: problem,
+    422: problem,
+  },
+});
+
+registry.registerPath({
+  method: 'delete',
+  path: '/api/v1/service-packages/{id}',
+  tags: ['service-packages'],
+  summary: 'Delete a session package',
+  description: 'Hapus permanen. Paket yang sudah pernah dibeli dijawab 409 `package_has_purchases`; nonaktifkan lewat PUT.',
+  security: auth,
+  request: { params: z.object({ id: packageIdParam }) },
+  responses: {
+    200: { description: 'Deleted', content: { 'application/json': { schema: deletePackageResponseSchema } } },
     400: problem,
     401: problem,
     403: problem,
