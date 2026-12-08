@@ -38,6 +38,7 @@ import {
   type ServiceTypeRow,
 } from '@/repositories/wp/static-data.repo';
 import { idrFromUsd, parseUsdInput, readUsdPrice, withUsdPrice } from '@/repositories/wp/usd-price-marker';
+import { readDescription, withDescription } from '@/repositories/wp/description-marker';
 import {
   resolveClinicPayment,
   resolveClinicPaymentManyForDisplay,
@@ -106,6 +107,11 @@ export type ServiceSummary = {
   telemedService: 'yes' | 'no';
   isPublic: boolean;
   isActive: boolean;
+  /**
+   * Keterangan program, teks polos (spec 2026-12-07). Dibaca dari baris ini sendiri, jadi
+   * baris opsi durasi selalu null: opsi tidak punya form ubah sendiri.
+   */
+  description: string | null;
   /** Parent mapping id when this row is a duration option (live or removed), else null. */
   durationOf: number | null;
   /** This service's live duration options, shortest first. Empty for an option row. */
@@ -188,6 +194,7 @@ function toSummary(
     telemedService: row.telemedService === 'yes' ? 'yes' : 'no',
     isPublic: row.isPublic,
     isActive: row.isActive,
+    description: row.optionOf ? null : readDescription(row.extra),
     durationOf: row.optionOf ? Number(row.optionOf.parentId) : null,
     durationOptions: options
       .filter((o) => o.optionOf && !o.optionOf.removed)
@@ -483,7 +490,10 @@ export async function createService(
 
   // Harga dolar ditolak lebih dulu dengan 422 kalau kliniknya tidak memenuhi syarat,
   // sebelum satu baris pun dibuat.
-  const { charges: price, extra } = priceWrite(input, null, await resolveClinicPayment(clinicId));
+  const { charges: price, extra: priceExtra } = priceWrite(input, null, await resolveClinicPayment(clinicId));
+  // Keterangan program menumpang di `extra` yang sama (spec 2026-12-07 §1). Kosong = kolom
+  // tidak disentuh, sama seperti harga rupiah.
+  const extra = input.description ? withDescription(priceExtra ?? null, input.description) : priceExtra;
 
   // Every rejection is behind us: a typed type that is new becomes real only now.
   const { type, json, category } = await settleCategory(categoryPlan, clinic, actorId);
@@ -572,6 +582,18 @@ export async function updateService(
     const written = priceWrite(input, existing.extra, settings);
     patch.charges = written.charges;
     patch.extra = written.extra;
+  }
+  if (input.description !== undefined) {
+    // Digabung ke `extra` yang SUDAH memuat perubahan harga di atas, bukan ke yang lama:
+    // keduanya hidup di kolom yang sama, dan memakai yang lama akan membuang harga dolarnya.
+    const base = patch.extra !== undefined ? patch.extra : existing.extra;
+    const text = input.description === '' ? null : input.description;
+    // Tidak ada perubahan = tidak menulis apa pun. Form dashboard SELALU mengirim
+    // `description`, jadi tanpa ini setiap simpan menulis ulang `extra` dan memenuhi audit log.
+    // Ini juga mencakup menghapus keterangan yang memang tidak ada (keduanya null): kolom
+    // berisi teks bebas warisan dibiarkan persis seperti adanya.
+    const current = readDescription(base);
+    if (text !== current) patch.extra = withDescription(base, text);
   }
   if (input.duration !== undefined) patch.duration = input.duration;
   if (input.telemedService !== undefined) patch.telemedService = input.telemedService;

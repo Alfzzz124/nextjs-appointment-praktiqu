@@ -21,6 +21,7 @@ import {
   type OptionMarker,
 } from './duration-option-marker';
 import { formatUsd, readUsdPrice } from './usd-price-marker';
+import { readDescription } from './description-marker';
 
 const STATUS_ACTIVE = 1;
 
@@ -71,6 +72,12 @@ export type WpDoctorService = {
    * else null. See duration-option-marker.ts.
    */
   durationOf: bigint | null;
+  /**
+   * Keterangan program baris ini sendiri (spec 2026-12-07). Opsi durasi tidak menyimpan
+   * keterangan; yang mewariskan teks induknya adalah katalog publik. Opsional hanya supaya
+   * fixture tes yang lama tetap sah; `listServicesForDoctor` selalu mengisinya.
+   */
+  description?: string | null;
 };
 
 export type ListServicesQuery = {
@@ -218,6 +225,7 @@ export async function listServicesForDoctor(opts: {
         telemedService: m.telemedService,
         nameAlias: m.serviceNameAlias,
         durationOf: parseDurationOf(m.extra),
+        description: readDescription(m.extra),
       };
     });
 
