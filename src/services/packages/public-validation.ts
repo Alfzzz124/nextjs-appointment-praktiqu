@@ -41,3 +41,10 @@ export const createPurchaseSchema = z.object({
   sessions: z.array(sessionRequestSchema).max(PACKAGE_MAX_SESSIONS).default([]),
 });
 export type CreatePurchaseInput = z.infer<typeof createPurchaseSchema>;
+
+export const linkSessionSchema = z.object({
+  purchaseItemId: z.string().regex(PACKAGE_ID_RE, 'purchaseItemId tidak sah'),
+  date: z.string().regex(DATE_RE, 'date harus YYYY-MM-DD'),
+  startTime: z.string().regex(TIME_RE, 'startTime harus HH:MM'),
+});
+export type LinkSessionInput = z.infer<typeof linkSessionSchema>;
