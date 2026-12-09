@@ -164,7 +164,13 @@ export async function purchaseCreatedView(purchaseId: string, now: Date = new Da
   return { ...view, paymentToken: signPackagePaymentToken(purchase.id), ...display };
 }
 
-export async function createPackagePurchase(input: CreatePurchaseInput, now: Date = new Date()): Promise<PurchaseCreated> {
+/**
+ * Menulis pembelian + janji PENDING-nya dan mengembalikan id pembelian. Sesudah ini kembali,
+ * pembelian SUDAH tersimpan: pemanggil harus mencatat idnya (kunci idempotensi) sebelum
+ * membangun respons lewat purchaseCreatedView, supaya kegagalan membangun respons tidak
+ * membuat kiriman ulang menggandakan pembelian.
+ */
+export async function createPackagePurchase(input: CreatePurchaseInput, now: Date = new Date()): Promise<{ purchaseId: string }> {
   const pkg = await findPackageRow(input.packageId);
   if (!pkg || !pkg.isActive || !pkg.isPublic || Number(pkg.clinicId) !== input.clinicId) throw NOT_FOUND;
   const doctor = await findDoctorById(pkg.doctorId);
@@ -252,14 +258,20 @@ export async function createPackagePurchase(input: CreatePurchaseInput, now: Dat
   }
 
   await schedulePackageUnpaidCancel(purchase.id, now);
-  await logging.audit('package_purchase.created', {
-    userId: null,
-    resource: 'package_purchase',
-    resourceId: purchase.id,
-    action: 'package_purchase.created',
-    metadata: { packageId: pkg.id, patientId, scheduled: planned.length, currency: pricing.currency },
-  });
-  const out = await purchaseCreatedView(purchase.id, now);
-  if (!out) throw new Error(`Pembelian ${purchase.id} hilang tepat setelah dibuat`);
-  return out;
+  // Pembelian sudah tersimpan; audit hanya catatan, tidak boleh membuatnya tampak gagal.
+  try {
+    await logging.audit('package_purchase.created', {
+      userId: null,
+      resource: 'package_purchase',
+      resourceId: purchase.id,
+      action: 'package_purchase.created',
+      metadata: { packageId: pkg.id, patientId, scheduled: planned.length, currency: pricing.currency },
+    });
+  } catch (err) {
+    await logging.error('package: audit pembelian gagal dicatat (pembelian sudah tersimpan)', err, {
+      resource: 'package_purchase',
+      resourceId: purchase.id,
+    });
+  }
+  return { purchaseId: purchase.id };
 }

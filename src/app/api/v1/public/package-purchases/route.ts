@@ -6,7 +6,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { clientIpOrNull } from '@/lib/client-ip';
-import { conflict, notFound, tooManyRequests, validationError } from '@/lib/problem-details';
+import { conflict, notFound, serviceUnavailable, tooManyRequests, validationError } from '@/lib/problem-details';
 import { createRateLimiter, tupleKey } from '@/lib/rate-limit';
 import { createPurchaseSchema } from '@/services/packages/public-validation';
 import { createPackagePurchase, purchaseCreatedView } from '@/services/packages/purchase.service';
@@ -61,24 +61,48 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  let created: Awaited<ReturnType<typeof createPackagePurchase>>;
+  let purchaseId: string;
   try {
-    created = await createPackagePurchase(parsed.data);
+    ({ purchaseId } = await createPackagePurchase(parsed.data));
   } catch (err) {
-    // Pembelian yang gagal sudah dibatalkan oleh service; kuncinya dikembalikan untuk kiriman ulang.
+    // Gagal SEBELUM tersimpan (service sudah membatalkan sisanya): kuncinya dikembalikan untuk kiriman ulang.
     if (idem) await releaseIdempotencyKey(idem);
     const res = publicPackageErrorResponse(err);
     if (res.status >= 400 && res.status < 500) limiter.recordFailure(key);
     return res;
   }
 
+  // Mulai dari sini pembelian SUDAH tersimpan: kunci tidak boleh dilepas lagi, apa pun yang terjadi.
+  // Dicatat dulu, baru respons dibangun, supaya kegagalan membangunnya hanya berujung replay.
   if (idem) {
-    try {
-      await completeIdempotencyKeyForPurchase(idem, created.id);
-    } catch (err) {
-      console.error('[public/package-purchases] pembelian tertulis tetapi kuncinya tidak dicatat', { purchaseId: created.id }, err);
+    let completed = false;
+    for (let attempt = 0; attempt < 2 && !completed; attempt++) {
+      try {
+        await completeIdempotencyKeyForPurchase(idem, purchaseId);
+        completed = true;
+      } catch (err) {
+        console.error('[public/package-purchases] pembelian tertulis tetapi kuncinya tidak dicatat', { purchaseId, attempt }, err);
+      }
+    }
+    if (!completed) {
+      // Kunci sengaja TIDAK dilepas: ia tetap in_progress dan dijawab booking_in_progress sampai basi.
+      // Celah yang diketahui (sangat jarang): pengambilalihan kunci basi sesudah dua kegagalan mencatat
+      // bisa menggandakan pembelian, karena kunci tidak tersimpan di baris pembelian (tanpa perubahan skema).
+      const p = serviceUnavailable('purchase_key_not_recorded', 'Pembelian tersimpan tetapi belum dapat dikonfirmasi. Jangan ulangi pembayaran; hubungi kami bila berlanjut.');
+      return NextResponse.json(p, { status: p.status });
     }
   }
+
+  let view: Awaited<ReturnType<typeof purchaseCreatedView>> = null;
+  try {
+    view = await purchaseCreatedView(purchaseId);
+  } catch (err) {
+    console.error('[public/package-purchases] pembelian tersimpan tetapi respons gagal dibangun', { purchaseId }, err);
+  }
+  if (!view) {
+    const p = serviceUnavailable('purchase_view_failed', 'Pembelian tersimpan tetapi respons gagal dibangun. Kirim ulang dengan Idempotency-Key yang sama.');
+    return NextResponse.json(p, { status: p.status });
+  }
   limiter.recordSuccess(key);
-  return NextResponse.json({ data: created }, { status: 201 });
+  return NextResponse.json({ data: view }, { status: 201 });
 }

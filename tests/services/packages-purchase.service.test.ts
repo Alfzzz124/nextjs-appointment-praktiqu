@@ -35,7 +35,7 @@ vi.mock('@/services/packages/view', () => view);
 const log = vi.hoisted(() => ({ logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
 
-import { createPackagePurchase } from '@/services/packages/purchase.service';
+import { createPackagePurchase, purchaseCreatedView } from '@/services/packages/purchase.service';
 
 const PKG = 'clpaket0000000000000000001';
 const ITEM1 = 'clitem00000000000000000001';
@@ -88,7 +88,9 @@ beforeEach(() => {
 
 describe('createPackagePurchase', () => {
   it('tanpa jadwal: pembelian + alokasi dibuat, tidak ada janji, job pelepasan dijadwalkan', async () => {
-    const out = await createPackagePurchase(input([]), NOW);
+    const { purchaseId } = await createPackagePurchase(input([]), NOW);
+    expect(purchaseId).toBe(purchaseRow.id);
+    const out = (await purchaseCreatedView(purchaseId, NOW))!;
     expect(repo.insertPurchase).toHaveBeenCalledTimes(1);
     const [data, items] = repo.insertPurchase.mock.calls[0];
     expect(data).toMatchObject({ packageId: PKG, patientId: 522n, doctorId: 34n, clinicId: 4n, price: 1_500_000, currency: 'IDR', validityDays: 90 });
@@ -167,6 +169,15 @@ describe('createPackagePurchase', () => {
     repo.cancelPendingPurchase.mockRejectedValueOnce(new Error('db down'));
     await expect(createPackagePurchase(input([{ packageItemId: ITEM1, date: '2026-12-10', startTime: '09:00' }]), NOW)).rejects.toBe(boom);
     expect(log.logging.error).toHaveBeenCalledTimes(2);
+  });
+
+  it('audit melempar setelah tersimpan: id pembelian tetap dikembalikan, tidak ada rollback', async () => {
+    log.logging.audit.mockRejectedValueOnce(new Error('audit down'));
+    const out = await createPackagePurchase(input([{ packageItemId: ITEM1, date: '2026-12-10', startTime: '09:00' }]), NOW);
+    expect(out).toEqual({ purchaseId: purchaseRow.id });
+    expect(log.logging.error).toHaveBeenCalledTimes(1);
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+    expect(repo.cancelPendingPurchase).not.toHaveBeenCalled();
   });
 
   it('paket tidak publik, klinik lain, atau layanan nonaktif: 404', async () => {
