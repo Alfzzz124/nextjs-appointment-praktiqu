@@ -10,7 +10,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
-import { insertPurchase, recordSession, resolveSession } from '@/repositories/package-purchases.repo';
+import { insertPurchase, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase } from '@/repositories/package-purchases.repo';
 
 const { BASE, END } = idBlock('integration/packages/fase-2.test.ts');
 const D = BigInt(BASE + 1);
@@ -90,5 +90,21 @@ describe('kunci kuota', () => {
     const p = await purchaseWith([{ quantity: 2, allocatedAmount: '750000', allocatedLast: '750000' }]);
     const r = await recordSession({ purchaseItemId: p.items[0].id, appointmentId: BASE + 61, origin: 'link', openStatuses: ['active'] });
     expect(r).toEqual({ ok: false, reason: 'purchase_not_open' });
+  });
+});
+
+describe('listScheduledSessionsOfCancelledPurchases', () => {
+  it('hanya sesi scheduled milik pembelian cancelled', async () => {
+    const p = await purchaseWith([{ quantity: 2, allocatedAmount: '750000', allocatedLast: '750000' }]);
+    const a = await recordSession({ purchaseItemId: p.items[0].id, appointmentId: BASE + 71, origin: 'checkout', openStatuses: ['pending_payment'] });
+    const b = await recordSession({ purchaseItemId: p.items[0].id, appointmentId: BASE + 72, origin: 'checkout', openStatuses: ['pending_payment'] });
+    expect(a.ok && b.ok).toBe(true);
+    if (!a.ok || !b.ok) return;
+    // sesi pembelian pending_payment lain tidak boleh ikut
+    expect((await listScheduledSessionsOfCancelledPurchases(1000)).filter((r) => r.purchaseId === p.id)).toEqual([]);
+    await resolveSession(b.session.id, 'returned', new Date());
+    expect(await cancelPendingPurchase(p.id, 'unpaid', new Date())).toBe(true);
+    const rows = (await listScheduledSessionsOfCancelledPurchases(1000)).filter((r) => r.purchaseId === p.id);
+    expect(rows).toEqual([{ appointmentId: BigInt(BASE + 71), purchaseItemId: p.items[0].id, purchaseId: p.id }]);
   });
 });

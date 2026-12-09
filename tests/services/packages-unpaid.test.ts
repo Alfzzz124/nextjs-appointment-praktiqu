@@ -91,6 +91,40 @@ describe('cancelPurchaseIfUnpaid', () => {
   });
 });
 
+describe('cancelPurchaseIfUnpaid: kegagalan dan janji ditahan', () => {
+  const twoScheduled = () => ({
+    id: PUR, status: 'pending_payment',
+    items: [{ id: 'it1', sessions: [
+      { id: 's1', appointmentId: 901n, status: 'scheduled' },
+      { id: 's3', appointmentId: 903n, status: 'scheduled' },
+    ] }],
+  });
+  it('satu pembatalan janji gagal: sesi lain kembali, yang gagal tidak diselesaikan, lalu melempar', async () => {
+    repo.findPurchase.mockResolvedValue(twoScheduled());
+    sessions.listSessionsByIds.mockResolvedValue([{ id: 901, status: 'PENDING' }, { id: 903, status: 'PENDING' }]);
+    appts.cancelPackageAppointment.mockImplementation(async (id: number) => {
+      if (id === 901) throw new Error('plugin 500');
+    });
+    await expect(cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW)).rejects.toThrow(/901/);
+    expect(appts.cancelPackageAppointment).toHaveBeenCalledTimes(2);
+    expect(repo.resolveSession).toHaveBeenCalledWith('s3', 'returned', NOW);
+    expect(repo.resolveSession).not.toHaveBeenCalledWith('s1', expect.anything(), expect.anything());
+  });
+  it('janji dengan catatan persetujuan: tidak dibatalkan dan kuotanya tidak dikembalikan', async () => {
+    store.findApprovals.mockResolvedValue(new Map([[901, { id: 1 }]]));
+    expect(await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW)).toBe(true);
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+    expect(repo.resolveSession).not.toHaveBeenCalled();
+    expect(log.logging.warn).toHaveBeenCalled();
+  });
+  it('pemanggilan kedua yang terlambat (cancelPendingPurchase false): tidak ada yang disentuh', async () => {
+    repo.cancelPendingPurchase.mockResolvedValue(false);
+    expect(await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW)).toBe(false);
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+    expect(repo.resolveSession).not.toHaveBeenCalled();
+  });
+});
+
 describe('handler job', () => {
   it('id tidak sah: dicatat, tidak ada yang dibaca', async () => {
     await handlePackageUnpaidCancel({ purchaseId: 7 });

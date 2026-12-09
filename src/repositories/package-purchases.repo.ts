@@ -186,6 +186,29 @@ export async function listScheduledSessions(limit: number): Promise<ScheduledSes
   })) as ScheduledSessionRow[];
 }
 
+/**
+ * Sesi yang masih scheduled padahal pembeliannya sudah cancelled: pembatalan janji PENDING-nya
+ * gagal saat pelepasan. Dipakai rekonsiliasi per jam untuk mencoba lagi.
+ */
+export async function listScheduledSessionsOfCancelledPurchases(
+  limit = 100,
+): Promise<Array<{ appointmentId: bigint; purchaseItemId: string; purchaseId: string }>> {
+  const rows = await prisma.packagePurchaseSession.findMany({
+    where: {
+      status: SESSION_QUOTA_STATUS.SCHEDULED,
+      purchaseItem: { purchase: { status: PURCHASE_STATUS.CANCELLED } },
+    },
+    select: { appointmentId: true, purchaseItemId: true, purchaseItem: { select: { purchaseId: true } } },
+    orderBy: { createdAt: 'asc' },
+    take: limit,
+  });
+  return rows.map((r) => ({
+    appointmentId: r.appointmentId,
+    purchaseItemId: r.purchaseItemId,
+    purchaseId: r.purchaseItem.purchaseId,
+  }));
+}
+
 export async function activatePurchase(id: string, purchasedAt: Date, expiresAt: Date | null): Promise<boolean> {
   const { count } = await prisma.packagePurchase.updateMany({
     where: { id, status: PURCHASE_STATUS.PENDING_PAYMENT },

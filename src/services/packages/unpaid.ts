@@ -57,21 +57,35 @@ export async function releaseSessions(purchase: PurchaseRow, now: Date): Promise
   // Janji paket yang dibayar dan menunggu psikolog tidak ada pada pembelian yang belum lunas;
   // pemeriksaan ini tetap dijaga, sama seperti unpaid-booking.ts.
   const approvals = await findApprovals(ids);
+  const failed: number[] = [];
   for (const s of scheduled) {
     const id = Number(s.appointmentId);
     const row = rows.get(id);
-    if (row && row.status === SESSION_STATUS.PENDING && !approvals.has(id)) {
-      try {
-        await cancelPackageAppointment(id, null, now);
-      } catch (err) {
-        await logging.error('package: janji gagal dibatalkan saat melepas pembelian', err, {
+    if (row && row.status === SESSION_STATUS.PENDING) {
+      if (approvals.has(id)) {
+        // Janji masih hidup: kuotanya tidak boleh kembali. Sesi dibiarkan scheduled.
+        await logging.warn('package: janji ditahan persetujuan, tidak dilepas bersama pembelian', {
           resource: 'session',
           resourceId: String(id),
         });
         continue;
       }
+      try {
+        await cancelPackageAppointment(id, null, now);
+      } catch (err) {
+        // Sesi dibiarkan scheduled supaya rekonsiliasi bisa menemukannya lagi.
+        await logging.error('package: janji gagal dibatalkan saat melepas pembelian', err, {
+          resource: 'session',
+          resourceId: String(id),
+        });
+        failed.push(id);
+        continue;
+      }
     }
     await resolveSession(s.id, SESSION_QUOTA_STATUS.RETURNED, now);
+  }
+  if (failed.length > 0) {
+    throw new Error(`package: pembatalan janji gagal untuk appointment ${failed.join(', ')}`);
   }
 }
 
