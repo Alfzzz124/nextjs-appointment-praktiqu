@@ -48,3 +48,126 @@ export const linkSessionSchema = z.object({
   startTime: z.string().regex(TIME_RE, 'startTime harus HH:MM'),
 });
 export type LinkSessionInput = z.infer<typeof linkSessionSchema>;
+
+/* ------------------------------------------------------------------ */
+/* Jawaban — dibaca scripts/generate-openapi.ts                        */
+/* ------------------------------------------------------------------ */
+
+const paymentMethodSchema = z.enum(['xendit', 'paypal', 'card']);
+const usdViewSchema = z.object({
+  price: z.string(),
+  taxes: z.array(z.object({ name: z.string(), amount: z.string() })),
+  fee: z.string().nullable(),
+  total: z.string(),
+});
+const daySlotsSchema = z.array(
+  z.object({
+    date: z.string(),
+    slots: z.array(z.object({ date: z.string(), startTime: z.string(), endTime: z.string() })),
+  }),
+);
+
+export const publicPackageSchema = z.object({
+  id: z.string(),
+  clinicId: z.number(),
+  name: z.string(),
+  description: z.string().nullable(),
+  price: z.number(),
+  priceUsd: z.string().nullable(),
+  normalPrice: z.number(),
+  savings: z.number(),
+  validityDays: z.number().nullable(),
+  totalSessions: z.number(),
+  items: z.array(z.object({ id: z.string(), serviceId: z.number(), name: z.string(), durationMinutes: z.number(), quantity: z.number() })),
+  paymentMethods: z.array(paymentMethodSchema),
+  usd: usdViewSchema.nullable(),
+});
+export const publicPackageListResponseSchema = z.object({ data: z.array(publicPackageSchema) });
+
+export const packageSlotsResponseSchema = z.object({
+  data: z.object({ packageItemId: z.string(), lastDate: z.string(), days: daySlotsSchema }),
+});
+export const linkSlotsResponseSchema = z.object({
+  data: z.object({ purchaseItemId: z.string(), lastDate: z.string().nullable(), days: daySlotsSchema }),
+});
+
+export const purchaseViewSchema = z.object({
+  id: z.string(),
+  status: z.enum(['pending_payment', 'active', 'completed', 'expired', 'cancelled']),
+  packageName: z.string(),
+  professionalName: z.string(),
+  clinicId: z.number(),
+  currency: z.enum(['IDR', 'USD']),
+  price: z.number(),
+  priceUsd: z.string().nullable(),
+  validityDays: z.number().nullable(),
+  purchasedAt: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  lastDate: z.string().nullable(),
+  canSchedule: z.boolean(),
+  cancelCutoffHours: z.number(),
+  items: z.array(
+    z.object({
+      id: z.string(),
+      serviceName: z.string(),
+      durationMinutes: z.number(),
+      quantity: z.number(),
+      remaining: z.number(),
+      available: z.boolean(),
+    }),
+  ),
+  sessions: z.array(
+    z.object({
+      appointmentId: z.number(),
+      purchaseItemId: z.string(),
+      serviceName: z.string(),
+      date: z.string().nullable(),
+      startTime: z.string().nullable(),
+      status: z.enum(['scheduled', 'consumed', 'returned']),
+      appointmentStatus: z.enum(['CANCELLED', 'BOOKED', 'PENDING', 'CHECK_OUT', 'CHECK_IN']).nullable(),
+      approval: z
+        .object({
+          state: z.string(),
+          requestedAt: z.string(),
+          decidedAt: z.string().nullable(),
+          refundStatus: z.string(),
+          isOverdue: z.boolean(),
+        })
+        .nullable(),
+      cancellable: z.boolean(),
+    }),
+  ),
+});
+export const purchaseResponseSchema = z.object({ data: purchaseViewSchema });
+export const purchaseCreatedResponseSchema = z.object({
+  data: purchaseViewSchema.extend({
+    paymentToken: z.string(),
+    paymentMethods: z.array(paymentMethodSchema),
+    usd: usdViewSchema.nullable(),
+  }),
+});
+export const packagePaymentBodySchema = z.object({ token: z.string(), method: paymentMethodSchema.default('xendit') });
+export const packagePaymentResponseSchema = z.object({
+  data: z.object({ checkoutUrl: z.string(), chargedAmount: z.number(), chargedCurrency: z.string() }),
+});
+export const packagePaymentStatusResponseSchema = z.object({
+  data: z.object({
+    status: z.enum(['pending', 'paid', 'failed', 'expired', 'cancelled']),
+    expectedAmount: z.number(),
+    chargedAmount: z.number(),
+    chargedCurrency: z.string(),
+    purchaseStatus: z.string(),
+    scheduleToken: z.string().nullable(),
+    purchase: purchaseViewSchema.nullable(),
+  }),
+});
+export const reconcileResponseSchema = z.object({
+  data: z.object({
+    checked: z.number(),
+    returned: z.number(),
+    consumed: z.number(),
+    confirmed: z.number(),
+    unpaidCancelled: z.number(),
+    failed: z.number(),
+  }),
+});
