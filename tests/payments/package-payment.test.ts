@@ -1,0 +1,129 @@
+// tests/payments/package-payment.test.ts
+/**
+ * Pembayaran paket: satu order WooCommerce, satu baris bernama paket, source 'package'
+ * (spec 2026-12-08 §3). Status, gagal/kedaluwarsa, dan jalur lunas lewat cabang package.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Prisma } from '@prisma/client';
+import { scheduleTokenFor, signPackagePaymentToken } from '@/lib/public/package-token';
+import { notInternational, type ClinicPaymentSettings } from '@/services/payments/intl-pricing';
+
+const db = vi.hoisted(() => ({ paymentOrder: { create: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() } }));
+vi.mock('@/lib/db', () => ({ prisma: db }));
+const wp = vi.hoisted(() => ({ createWcOrder: vi.fn(), getWcOrderStatus: vi.fn() }));
+vi.mock('@/lib/wp-endpoint', async (orig) => ({ ...(await orig<typeof import('@/lib/wp-endpoint')>()), ...wp }));
+const jobsClient = vi.hoisted(() => ({ jobs: { enqueue: vi.fn(), cancel: vi.fn() } }));
+vi.mock('@/lib/jobs/client', () => jobsClient);
+vi.mock('@/services/billing/bill.service', () => ({
+  calculateTax: vi.fn().mockResolvedValue({ total_tax: 0, calculated_taxes: [] }),
+  getBill: vi.fn(),
+}));
+const repo = vi.hoisted(() => ({ findPurchase: vi.fn() }));
+vi.mock('@/repositories/package-purchases.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/package-purchases.repo')>()), ...repo }));
+const store = vi.hoisted(() => ({ findWpUserContact: vi.fn() }));
+vi.mock('@/services/approval/store', async (orig) => ({ ...(await orig<typeof import('@/services/approval/store')>()), ...store }));
+const pay = vi.hoisted(() => ({ resolveClinicPayment: vi.fn() }));
+vi.mock('@/services/payments/clinic-payment.service', async (orig) => ({ ...(await orig<typeof import('@/services/payments/clinic-payment.service')>()), ...pay }));
+const paid = vi.hoisted(() => ({ applyPaidSideEffectsPackage: vi.fn() }));
+vi.mock('@/services/packages/paid.service', () => paid);
+const unpaid = vi.hoisted(() => ({ cancelPurchaseIfUnpaid: vi.fn() }));
+vi.mock('@/services/packages/unpaid', () => unpaid);
+const log = vi.hoisted(() => ({ logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn(), activity: vi.fn(), system: vi.fn() } }));
+vi.mock('@/lib/logging', () => log);
+
+import {
+  PaymentAlreadyInitiatedError,
+  PurchaseNotPendingError,
+  cancelIfStillPending,
+  checkPackagePaymentStatus,
+  initiatePackagePayment,
+} from '@/services/payments/payment.service';
+
+const PUR = 'clpembelian000000000000001';
+const intl: ClinicPaymentSettings = {
+  clinicId: 4, international: true, methods: ['xendit', 'paypal', 'card'], rate: new Prisma.Decimal(16000),
+  markupPercent: new Prisma.Decimal(0), fixedFeeIdr: new Prisma.Decimal(0),
+  source: { fxRate: 'clinic', markupPercent: 'default', fixedFeeIdr: 'default' }, problems: [],
+};
+const purchase = (over: Record<string, unknown> = {}) => ({
+  id: PUR, status: 'pending_payment', packageName: 'Paket Terapi 4 Sesi', price: 1_500_000, priceUsd: null, currency: 'IDR',
+  clinicId: 4n, patientId: 522n, doctorId: 34n, items: [], ...over,
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  process.env.APP_PUBLIC_URL = 'https://fe.test';
+  repo.findPurchase.mockResolvedValue(purchase());
+  db.paymentOrder.findFirst.mockResolvedValue(null);
+  db.paymentOrder.create.mockImplementation(async ({ data }: { data: unknown }) => data);
+  store.findWpUserContact.mockResolvedValue({ email: 'ada@contoh.test', name: 'Ada' });
+  pay.resolveClinicPayment.mockResolvedValue(notInternational(4));
+  wp.createWcOrder.mockResolvedValue({ orderId: 4001, checkoutUrl: 'https://pay.test/4001', chargedAmount: 1_500_000, chargedCurrency: 'IDR', fxRate: null });
+});
+
+describe('initiatePackagePayment', () => {
+  it('Xendit: satu baris bernama paket tanpa pajak, source package, kembali ke /book/paket', async () => {
+    const res = await initiatePackagePayment(PUR, 'xendit');
+    const token = signPackagePaymentToken(PUR);
+    expect(wp.createWcOrder).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'package',
+      packagePurchaseId: PUR,
+      customerEmail: 'ada@contoh.test',
+      items: [{ name: 'Paket Terapi 4 Sesi', price: 1_500_000 }],
+      taxes: [],
+      method: 'xendit',
+      returnUrl: `https://fe.test/book/paket/success?pt=${token}`,
+      cancelUrl: `https://fe.test/book/paket/cancel?pt=${token}`,
+    }));
+    expect(db.paymentOrder.create.mock.calls[0][0].data).toMatchObject({
+      source: 'package', packagePurchaseId: PUR, wcOrderId: 4001, expectedAmount: 1_500_000, gateway: 'xendit',
+    });
+    expect(jobsClient.jobs.enqueue).toHaveBeenCalledWith(expect.objectContaining({ hook: 'praktiqu_payment_auto_cancel', args: { wcOrderId: 4001 } }));
+    expect(res).toEqual({ checkoutUrl: 'https://pay.test/4001', chargedAmount: 1_500_000, chargedCurrency: 'IDR' });
+  });
+
+  it('pembelian yang tidak menunggu pembayaran: ditolak', async () => {
+    repo.findPurchase.mockResolvedValue(purchase({ status: 'active' }));
+    await expect(initiatePackagePayment(PUR)).rejects.toBeInstanceOf(PurchaseNotPendingError);
+  });
+
+  it('order yang masih menunggu: ditolak, tidak membuat order kedua', async () => {
+    db.paymentOrder.findFirst.mockResolvedValue({ status: 'pending' });
+    await expect(initiatePackagePayment(PUR)).rejects.toBeInstanceOf(PaymentAlreadyInitiatedError);
+    expect(wp.createWcOrder).not.toHaveBeenCalled();
+  });
+
+  it('pembelian USD lewat PayPal: harga dolar paket persis, dengan charge', async () => {
+    repo.findPurchase.mockResolvedValue(purchase({ currency: 'USD', priceUsd: new Prisma.Decimal('90.00'), price: 1_440_000 }));
+    pay.resolveClinicPayment.mockResolvedValue(intl);
+    wp.createWcOrder.mockResolvedValue({ orderId: 4002, checkoutUrl: 'https://pay.test/4002', chargedAmount: 90, chargedCurrency: 'USD', fxRate: 16000 });
+    await initiatePackagePayment(PUR, 'paypal');
+    const arg = wp.createWcOrder.mock.calls[0][0];
+    expect(arg.items[0]).toMatchObject({ name: 'Paket Terapi 4 Sesi', priceUsd: '90.00' });
+    expect(arg.charge.total).toBe('90.00');
+  });
+});
+
+describe('cancelIfStillPending', () => {
+  it('order paket yang gagal/kedaluwarsa melepas pembeliannya', async () => {
+    await cancelIfStillPending({ source: 'package', packagePurchaseId: PUR } as never);
+    expect(unpaid.cancelPurchaseIfUnpaid).toHaveBeenCalledWith(PUR, 'payment_failed');
+  });
+});
+
+describe('checkPackagePaymentStatus', () => {
+  it('order lunas: jalur lunas paket diulang secara idempoten, token tautan disertakan untuk pembelian aktif', async () => {
+    const order = { id: 'po1', source: 'package', packagePurchaseId: PUR, status: 'paid', expectedAmount: 1_500_000, chargedAmount: null, chargedCurrency: 'IDR', wcOrderId: 4001, createdAt: new Date() };
+    db.paymentOrder.findFirst.mockResolvedValue(order);
+    repo.findPurchase.mockResolvedValue(purchase({ status: 'active' }));
+    const v = await checkPackagePaymentStatus(PUR);
+    expect(paid.applyPaidSideEffectsPackage).toHaveBeenCalledWith(order);
+    expect(v).toMatchObject({ status: 'paid', purchaseStatus: 'active', scheduleToken: scheduleTokenFor(PUR) });
+  });
+  it('pembelian belum aktif: tanpa token tautan', async () => {
+    db.paymentOrder.findFirst.mockResolvedValue({ id: 'po1', source: 'package', packagePurchaseId: PUR, status: 'pending', expectedAmount: 1_500_000, chargedAmount: null, chargedCurrency: 'IDR', wcOrderId: 4001, createdAt: new Date() });
+    const v = await checkPackagePaymentStatus(PUR);
+    expect(v.scheduleToken).toBeNull();
+    expect(v.purchaseStatus).toBe('pending_payment');
+  });
+});
