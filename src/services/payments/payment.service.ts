@@ -311,7 +311,7 @@ import { findPurchase } from '@/repositories/package-purchases.repo';
 import { formatUsd } from '@/repositories/wp/usd-price-marker';
 import { applyPaidSideEffectsPackage } from '@/services/packages/paid.service';
 import { cancelPurchaseIfUnpaid } from '@/services/packages/unpaid';
-import { isPackageAppointmentSafe } from '@/services/packages/session-hooks';
+import { isPackageAppointment } from '@/repositories/package-purchases.repo';
 import {
   amountToCents,
   gateUsdPayment,
@@ -828,9 +828,9 @@ export async function ensureSessionPayment(
 ): Promise<{ checkoutUrl: string | null; status: PaymentStatus; expectedAmount: number; chargedAmount: number; chargedCurrency: string }> {
   const bill = await getBill(Number(billId), scope);
 
-  // Paket sesi (spec 2026-12-08 §5): janji yang memakai kuota paket sudah lunas lewat pembeliannya.
+  // Paket sesi (spec 2026-12-08 §5): galat pencarian sengaja merambat (500), jangan gagal-terbuka ke order WooCommerce. Janji yang memakai kuota paket sudah lunas lewat pembeliannya.
   const packageAppointment = bill.patientEncounter.appointmentId;
-  if (packageAppointment !== null && (await isPackageAppointmentSafe(packageAppointment))) {
+  if (packageAppointment !== null && (await isPackageAppointment(packageAppointment))) {
     throw new PaidByPackageError(`Bill ${billId} belongs to package appointment ${packageAppointment}`);
   }
 

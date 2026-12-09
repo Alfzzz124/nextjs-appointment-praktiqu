@@ -34,6 +34,10 @@ vi.mock('@/services/packages/session-hooks', () => ({
   isPackageAppointmentSafe: async () => false,
   settlePackageSessionSafe: async () => null,
 }));
+vi.mock('@/repositories/package-purchases.repo', async (orig) => ({
+  ...(await orig<typeof import('@/repositories/package-purchases.repo')>()),
+  isPackageAppointment: async () => false,
+}));
 
 const jobsClient = vi.hoisted(() => ({ jobs: { enqueue: vi.fn(), cancel: vi.fn() } }));
 vi.mock('@/lib/jobs/client', () => jobsClient);

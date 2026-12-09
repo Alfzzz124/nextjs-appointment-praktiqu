@@ -157,6 +157,8 @@ describe('laporan: tagihan sesi paket senilai alokasinya', () => {
       }],
     );
     await recordSession({ purchaseItemId: usd.items[0].id, appointmentId: APPT_USD, origin: 'checkout', openStatuses: ['pending_payment'] });
+    // pembelian harus lunas (active) agar sesinya dihitung pendapatan
+    await prisma.packagePurchase.updateMany({ where: { id: { in: [idr.id, usd.id] } }, data: { status: 'active' } });
     await prisma.$executeRawUnsafe(
       `INSERT INTO wp_kc_bills (id, encounter_id, appointment_id, actual_amount, status, payment_status, created_at, clinic_id)
        VALUES (?, ?, ?, ?, 1, 'unpaid', '2026-12-10 12:00:00', ?), (?, ?, ?, ?, 1, 'unpaid', '2026-12-10 12:00:00', ?)`,
@@ -176,5 +178,64 @@ describe('laporan: tagihan sesi paket senilai alokasinya', () => {
     expect(stats.billed).toBe(404761 + 378880);
     const { chart } = await getRevenueChart({ limit: 10, period: 'month' }, { clinicId: C });
     expect(chart.find((r) => r.bucket === '2026-12')?.revenue).toBe(404761 + 378880);
+  });
+});
+
+describe('laporan: pendapatan sesi paket hanya dari pembelian lunas', () => {
+  const T = 800; // blok id terpisah dari describe di atas
+  const ids = { ctlPaid: BASE + T, ctlUnpaid: BASE + T + 1, returned: BASE + T + 2, pending: BASE + T + 3, cancelled: BASE + T + 4, ok: BASE + T + 5, consumed: BASE + T + 6 };
+  const CL = BigInt(BASE + 3); // klinik sendiri supaya angkanya terpisah
+  const D2 = BigInt(BASE + 4);
+
+  async function session(appt: number, purchaseStatus: string, sessionStatus: string) {
+    const p = await insertPurchase(
+      { packageId, patientId: BigInt(BASE + 20), doctorId: D2, clinicId: CL, packageName: 'Paket Ketat', price: 1500000, priceUsd: null, currency: 'IDR', validityDays: 90 },
+      [{ mappingId: BigInt(BASE + 160), serviceId: BigInt(BASE + 260), serviceName: 'Konseling', durationMinutes: 60, quantity: 3,
+         normalPrice: new Prisma.Decimal('500000'), allocatedAmount: new Prisma.Decimal('500000'), allocatedLast: new Prisma.Decimal('500000'), sortOrder: 0 }],
+    );
+    await prisma.packagePurchase.update({ where: { id: p.id }, data: { status: purchaseStatus } });
+    const r = await recordSession({ purchaseItemId: p.items[0].id, appointmentId: appt, origin: 'checkout', openStatuses: ['pending_payment', 'active', 'completed', 'cancelled'] });
+    if (r.ok !== true) throw new Error((r as { reason: string }).reason);
+    await prisma.packagePurchaseSession.update({ where: { id: r.session.id }, data: { status: sessionStatus } });
+  }
+
+  async function bill(id: number, appt: number, amount: string, pay: string) {
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO wp_kc_bills (id, encounter_id, appointment_id, actual_amount, status, payment_status, created_at, clinic_id)
+       VALUES (?, ?, ?, ?, 1, ?, '2026-12-10 12:00:00', ?)`,
+      id, id + 5000, appt, amount, pay, Number(CL),
+    );
+  }
+
+  beforeAll(async () => {
+    await prisma.$executeRawUnsafe(`DELETE FROM wp_kc_bills WHERE id >= ? AND id < ?`, BASE, END);
+    await prisma.packagePurchase.deleteMany({ where: { doctorId: D2 } });
+    await session(ids.returned, 'active', 'returned');
+    await session(ids.pending, 'pending_payment', 'scheduled');
+    await session(ids.cancelled, 'cancelled', 'scheduled');
+    await session(ids.ok, 'active', 'scheduled');
+    await session(ids.consumed, 'completed', 'consumed');
+    await bill(ids.ctlPaid, ids.ctlPaid, '300000.00', 'paid');
+    await bill(ids.ctlUnpaid, ids.ctlUnpaid, '200000.00', 'unpaid');
+    // tagihan paket sendiri 'paid' tetap tidak boleh dihitung bila sesinya tak memenuhi syarat
+    await bill(ids.returned, ids.returned, '999000.00', 'paid');
+    await bill(ids.pending, ids.pending, '999000.00', 'paid');
+    await bill(ids.cancelled, ids.cancelled, '999000.00', 'paid');
+    await bill(ids.ok, ids.ok, '999000.00', 'unpaid');
+    await bill(ids.consumed, ids.consumed, '999000.00', 'unpaid');
+  });
+  afterAll(async () => {
+    await prisma.$executeRawUnsafe(`DELETE FROM wp_kc_bills WHERE id >= ? AND id < ?`, BASE, END);
+    await prisma.packagePurchase.deleteMany({ where: { doctorId: D2 } });
+  });
+
+  it('hanya tagihan biasa lunas + sesi paket lunas (aktif/selesai, terjadwal/terpakai) yang dihitung', async () => {
+    const stats = await getStatistics({ limit: 10, period: 'month' }, { clinicId: CL });
+    expect(stats.bills).toBe(7);
+    // 300000 (biasa lunas) + 500000 (active+scheduled) + 500000 (completed+consumed)
+    expect(stats.revenue).toBe(1300000);
+    expect(stats.paid_bills).toBe(3);
+    const { chart } = await getRevenueChart({ limit: 10, period: 'month' }, { clinicId: CL });
+    expect(chart.find((r) => r.bucket === '2026-12')?.revenue).toBe(1300000);
   });
 });

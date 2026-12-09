@@ -11,8 +11,8 @@ const db = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({ prisma: db }));
 const bills = vi.hoisted(() => ({ getBill: vi.fn(), calculateTax: vi.fn() }));
 vi.mock('@/services/billing/bill.service', () => bills);
-const hooks = vi.hoisted(() => ({ isPackageAppointmentSafe: vi.fn(), settlePackageSessionSafe: vi.fn() }));
-vi.mock('@/services/packages/session-hooks', () => hooks);
+const hooks = vi.hoisted(() => ({ isPackageAppointment: vi.fn() }));
+vi.mock('@/repositories/package-purchases.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/package-purchases.repo')>()), ...hooks }));
 const wp = vi.hoisted(() => ({ createWcOrder: vi.fn(), getWcOrderStatus: vi.fn() }));
 vi.mock('@/lib/wp-endpoint', async (orig) => ({ ...(await orig<typeof import('@/lib/wp-endpoint')>()), ...wp }));
 const jobsClient = vi.hoisted(() => ({ jobs: { enqueue: vi.fn(), cancel: vi.fn() } }));
@@ -40,15 +40,21 @@ beforeEach(() => {
 
 describe('penjaga tagihan paket', () => {
   it('tagihan untuk janji paket: 409 paid_by_package, tidak ada order WooCommerce', async () => {
-    hooks.isPackageAppointmentSafe.mockResolvedValue(true);
+    hooks.isPackageAppointment.mockResolvedValue(true);
     await expect(ensureSessionPayment('77')).rejects.toBeInstanceOf(PaidByPackageError);
-    expect(hooks.isPackageAppointmentSafe).toHaveBeenCalledWith(901);
+    expect(hooks.isPackageAppointment).toHaveBeenCalledWith(901);
     expect(wp.createWcOrder).not.toHaveBeenCalled();
     expect(paymentErrorProblem(new PaidByPackageError('x'))).toMatchObject({ status: 409, code: 'paid_by_package' });
   });
   it('tagihan biasa tetap dibuka seperti dulu', async () => {
-    hooks.isPackageAppointmentSafe.mockResolvedValue(false);
+    hooks.isPackageAppointment.mockResolvedValue(false);
     const res = await ensureSessionPayment('77');
     expect(res.checkoutUrl).toBe('https://pay.test/5001');
+  });
+  it('pencarian sesi paket gagal: ditolak (tidak gagal-terbuka), tidak ada order WooCommerce', async () => {
+    hooks.isPackageAppointment.mockRejectedValue(new Error('db down'));
+    await expect(ensureSessionPayment('77')).rejects.toThrow('db down');
+    expect(hooks.isPackageAppointment).toHaveBeenCalledWith(901);
+    expect(wp.createWcOrder).not.toHaveBeenCalled();
   });
 });

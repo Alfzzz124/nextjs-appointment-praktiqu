@@ -26,7 +26,10 @@ const PACKAGE_JOIN = `LEFT JOIN package_purchase_sessions pps ON pps.appointment
        LEFT JOIN package_purchase_items ppi ON ppi.id = pps.purchaseItemId
        LEFT JOIN package_purchases pp ON pp.id = ppi.purchaseId`;
 const PACKAGE_IDR = `ROUND(CASE WHEN pp.currency = 'USD' AND pp.priceUsd > 0 THEN pps.amount * pp.price / pp.priceUsd ELSE pps.amount END)`;
-const REVENUE = `CASE WHEN pps.id IS NOT NULL THEN ${PACKAGE_IDR} WHEN b.payment_status = 'paid' THEN CAST(b.actual_amount AS DECIMAL(15,2)) ELSE 0 END`;
+// Sesi paket dihitung lunas hanya bila sesinya masih terpakai/terjadwal dan pembeliannya sudah dibayar.
+// Baris pps yang tidak memenuhi syarat bernilai 0 dan tidak jatuh ke payment_status tagihan (anti hitung ganda).
+const PACKAGE_PAID = `(pps.status IN ('scheduled','consumed') AND pp.status IN ('active','completed','expired'))`;
+const REVENUE = `CASE WHEN pps.id IS NOT NULL THEN (CASE WHEN ${PACKAGE_PAID} THEN ${PACKAGE_IDR} ELSE 0 END) WHEN b.payment_status = 'paid' THEN CAST(b.actual_amount AS DECIMAL(15,2)) ELSE 0 END`;
 const BILLED = `CASE WHEN pps.id IS NOT NULL THEN ${PACKAGE_IDR} ELSE CAST(b.actual_amount AS DECIMAL(15,2)) END`;
 
 export async function getStatistics(p: DashboardParams, scope: DashboardScope | null) {
@@ -53,7 +56,7 @@ export async function getStatistics(p: DashboardParams, scope: DashboardScope | 
   // Tagihan" (2026-09-25 audit, DD-8/API-14). The all-bills figure is kept as `billed`.
   const billRows = await prisma.$queryRawUnsafe<any[]>(
     `SELECT COUNT(*) AS bills,
-            SUM(CASE WHEN pps.id IS NOT NULL OR b.payment_status = 'paid' THEN 1 ELSE 0 END) AS paid_bills,
+            SUM(CASE WHEN pps.id IS NOT NULL THEN (CASE WHEN ${PACKAGE_PAID} THEN 1 ELSE 0 END) WHEN b.payment_status = 'paid' THEN 1 ELSE 0 END) AS paid_bills,
             COALESCE(SUM(${REVENUE}), 0) AS revenue,
             COALESCE(SUM(${BILLED}), 0) AS billed
      FROM wp_kc_bills b ${billJoin} WHERE ${billWhere}`, ...b.args, ...dateArgsB);
