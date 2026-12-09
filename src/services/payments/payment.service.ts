@@ -296,7 +296,7 @@ import { listServicesForDoctor } from '@/repositories/wp/services.repo';
 import { SESSION_STATUS, findSessionById } from '@/repositories/wp/sessions.repo';
 import { getPublicAppUrl } from '@/lib/public-url';
 import { syncSessionReminders } from '@/services/session/reminder-schedule';
-import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
+import { APPROVAL_STATE, findApproval, findWpUserContact } from '@/services/approval/store';
 import {
   completeApproval,
   holdForApproval,
@@ -309,7 +309,6 @@ import { recordPaidAfterCancel } from '@/services/payments/paid-after-cancel';
 import { scheduleTokenFor, signPackagePaymentToken } from '@/lib/public/package-token';
 import { findPurchase } from '@/repositories/package-purchases.repo';
 import { formatUsd } from '@/repositories/wp/usd-price-marker';
-import { findWpUserContact } from '@/services/approval/store';
 import { applyPaidSideEffectsPackage } from '@/services/packages/paid.service';
 import { cancelPurchaseIfUnpaid } from '@/services/packages/unpaid';
 import {
@@ -914,7 +913,7 @@ export async function initiatePackagePayment(
   if (purchase.status !== 'pending_payment') throw new PurchaseNotPendingError();
 
   const existing = await getPaymentOrderByPurchase(purchaseId);
-  if (existing && existing.status === 'pending') throw new PaymentAlreadyInitiatedError();
+  if (existing && (existing.status === 'pending' || existing.status === 'paid')) throw new PaymentAlreadyInitiatedError();
 
   const clinicId = Number(purchase.clinicId);
   const priceUsd = purchase.currency === 'USD' && purchase.priceUsd !== null ? formatUsd(purchase.priceUsd) : null;

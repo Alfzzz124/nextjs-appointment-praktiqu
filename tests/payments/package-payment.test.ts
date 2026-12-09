@@ -31,8 +31,11 @@ vi.mock('@/services/packages/unpaid', () => unpaid);
 const log = vi.hoisted(() => ({ logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn(), activity: vi.fn(), system: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
 
+import { ChargeMismatchError } from '@/services/payments/payment-errors';
 import {
+  AmountMismatchError,
   PaymentAlreadyInitiatedError,
+  markPaid,
   PurchaseNotPendingError,
   cancelIfStillPending,
   checkPackagePaymentStatus,
@@ -93,6 +96,21 @@ describe('initiatePackagePayment', () => {
     expect(wp.createWcOrder).not.toHaveBeenCalled();
   });
 
+  it('order yang sudah lunas: ditolak, tidak membuat order kedua', async () => {
+    db.paymentOrder.findFirst.mockResolvedValue({ status: 'paid' });
+    await expect(initiatePackagePayment(PUR)).rejects.toBeInstanceOf(PaymentAlreadyInitiatedError);
+    expect(wp.createWcOrder).not.toHaveBeenCalled();
+  });
+
+  it('pembelian USD yang ditagih lain dari penawaran: ChargeMismatchError, tanpa baris order, order WC dibatalkan', async () => {
+    repo.findPurchase.mockResolvedValue(purchase({ currency: 'USD', priceUsd: new Prisma.Decimal('90.00'), price: 1_440_000 }));
+    pay.resolveClinicPayment.mockResolvedValue(intl);
+    wp.createWcOrder.mockResolvedValue({ orderId: 4003, checkoutUrl: 'https://pay.test/4003', chargedAmount: 1_440_000, chargedCurrency: 'IDR', fxRate: null });
+    await expect(initiatePackagePayment(PUR, 'paypal')).rejects.toBeInstanceOf(ChargeMismatchError);
+    expect(db.paymentOrder.create).not.toHaveBeenCalled();
+    expect(jobsClient.jobs.enqueue).toHaveBeenCalledWith(expect.objectContaining({ hook: 'praktiqu_payment_auto_cancel', args: { wcOrderId: 4003 } }));
+  });
+
   it('pembelian USD lewat PayPal: harga dolar paket persis, dengan charge', async () => {
     repo.findPurchase.mockResolvedValue(purchase({ currency: 'USD', priceUsd: new Prisma.Decimal('90.00'), price: 1_440_000 }));
     pay.resolveClinicPayment.mockResolvedValue(intl);
@@ -125,5 +143,28 @@ describe('checkPackagePaymentStatus', () => {
     const v = await checkPackagePaymentStatus(PUR);
     expect(v.scheduleToken).toBeNull();
     expect(v.purchaseStatus).toBe('pending_payment');
+  });
+});
+
+describe('markPaid pada order paket', () => {
+  it('nominal beda dari expectedAmount: AmountMismatchError, order tidak ditandai lunas', async () => {
+    db.paymentOrder.findUnique.mockResolvedValue({ wcOrderId: 4001, source: 'package', packagePurchaseId: PUR, status: 'pending', expectedAmount: 1_500_000, chargedAmount: null, chargedCurrency: 'IDR' });
+    await expect(markPaid({ wcOrderId: 4001, amountPaid: 1_000_000, transactionId: 'tx', webhookPayload: {} })).rejects.toBeInstanceOf(AmountMismatchError);
+    expect(db.paymentOrder.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('checkPackagePaymentStatus: order pending basi', () => {
+  it('rekonsiliasi menemukan WC sudah lunas: jalur lunas paket dipanggil dengan justPaid true', async () => {
+    const stale = { id: 'po1', source: 'package', packagePurchaseId: PUR, status: 'pending', expectedAmount: 1_500_000, chargedAmount: null, chargedCurrency: 'IDR', wcOrderId: 4001, createdAt: new Date(Date.now() - 24 * 3600 * 1000) };
+    const paidRow = { ...stale, status: 'paid' };
+    db.paymentOrder.findFirst.mockResolvedValue(stale);
+    db.paymentOrder.findUnique.mockResolvedValueOnce(stale).mockResolvedValueOnce(paidRow);
+    db.paymentOrder.updateMany.mockResolvedValue({ count: 1 });
+    wp.getWcOrderStatus.mockResolvedValue({ isPaid: true, amount: 1_500_000, currency: 'IDR', transactionId: 'tx', status: 'completed' });
+    repo.findPurchase.mockResolvedValue(purchase({ status: 'active' }));
+    const v = await checkPackagePaymentStatus(PUR);
+    expect(paid.applyPaidSideEffectsPackage).toHaveBeenCalledWith(paidRow, { justPaid: true });
+    expect(v.status).toBe('paid');
   });
 });
