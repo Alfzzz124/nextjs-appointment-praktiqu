@@ -9,6 +9,7 @@
  *     plugin, dicatat dalam transaksi berkunci, lalu diproses seperti janji lunas.
  *   - Membatalkan: hanya sebelum jam mulai − 24 jam; sesudahnya 409 past_cancel_cutoff.
  */
+import { logging } from '@/lib/logging';
 import { DEFAULT_TIMEZONE } from '@/lib/time';
 import { SCHEDULE_TOKEN_RE, hashScheduleToken } from '@/lib/public/package-token';
 import { isWpSlotTaken } from '@/lib/wp-endpoint';
@@ -31,7 +32,7 @@ import { localDate } from '@/services/booking/booking-policy';
 import type { PublicDaySlots } from '@/services/public/public-catalog.service';
 import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
 import type { PackageError } from './errors';
-import { isBeforeCancelCutoff, lastSchedulableDate } from './policy';
+import { PACKAGE_CANCEL_CUTOFF_MINUTES, isBeforeCancelCutoff, lastSchedulableDate } from './policy';
 import { settlePackageSession } from './session-hooks';
 import { checkPackageSlot, hhmmss, packageSlotsForRange, plusMinutes, slotProblem } from './slots';
 import type { LinkSessionInput } from './public-validation';
@@ -189,13 +190,99 @@ export async function scheduleFromLink(
   }
   if (!rec.ok) {
     // Tab lain mengambil kuota terakhir di antara pemeriksaan dan transaksi: lepas janji ini.
-    await cancelPackageAppointment(created.id, null, now);
+    // Gagal melepas tidak boleh mengubah 409 jadi 500; rekonsiliasi per jam menangkap sisanya.
+    try {
+      await cancelPackageAppointment(created.id, null, now);
+    } catch (err) {
+      await logging.error('package: melepas janji setelah kuota habis gagal', err, {
+        resource: 'package_purchase',
+        resourceId: p.id,
+        metadata: { appointmentId: created.id, purchaseId: p.id },
+      });
+    }
     throw (rec as { reason: string }).reason === 'quota_exhausted' ? QUOTA : NOT_ACTIVE;
   }
 
-  const row = await findSessionById(created.id);
-  if (row) await confirmPackageAppointment(row, order, now);
-  return freshView(p, now);
+  // Sesi sudah tercatat dan menghabiskan kuota: mulai dari sini tidak ada yang boleh melempar,
+  // karena 500 mengundang klien mengulang dan menghabiskan kuota lagi. Janji PENDING yang
+  // tertinggal pada pembelian aktif dikonfirmasi ulang oleh rekonsiliasi per jam (Task 11).
+  try {
+    const row = await findSessionById(created.id);
+    if (row) await confirmPackageAppointment(row, order, now);
+    else {
+      await logging.warn('package: janji baru tidak terbaca saat konfirmasi; menunggu rekonsiliasi', {
+        resource: 'package_purchase',
+        resourceId: p.id,
+        metadata: { appointmentId: created.id },
+      });
+    }
+  } catch (err) {
+    await logging.error('package: konfirmasi sesi tautan gagal; menunggu rekonsiliasi', err, {
+      resource: 'package_purchase',
+      resourceId: p.id,
+      metadata: { appointmentId: created.id },
+    });
+  }
+
+  try {
+    return await freshView(p, now);
+  } catch (err) {
+    await logging.error('package: membangun tampilan setelah menjadwalkan gagal', err, {
+      resource: 'package_purchase',
+      resourceId: p.id,
+      metadata: { appointmentId: created.id },
+    });
+  }
+  return scheduledFallbackView(p, item, created.id, input.date, start.slice(0, 5), now);
+}
+
+/** Jawaban sukses minimal bila tampilan penuh tidak bisa dibangun: sesi baru sudah tercatat. */
+function scheduledFallbackView(
+  p: PurchaseRow,
+  item: PurchaseRow['items'][number],
+  appointmentId: number,
+  date: string,
+  startTime: string,
+  now: Date,
+): PurchaseView {
+  const left = item.quantity - item.sessions.filter((s) => s.status !== SESSION_QUOTA_STATUS.RETURNED).length - 1;
+  return {
+    id: p.id,
+    status: 'active',
+    packageName: p.packageName,
+    professionalName: '',
+    clinicId: Number(p.clinicId),
+    currency: p.currency === 'USD' ? 'USD' : 'IDR',
+    price: p.price,
+    priceUsd: p.priceUsd ? p.priceUsd.toString() : null,
+    validityDays: p.validityDays,
+    purchasedAt: p.purchasedAt ? p.purchasedAt.toISOString() : null,
+    expiresAt: p.expiresAt ? p.expiresAt.toISOString() : null,
+    lastDate: null,
+    canSchedule: false,
+    cancelCutoffHours: PACKAGE_CANCEL_CUTOFF_MINUTES / 60,
+    items: p.items.map((i) => ({
+      id: i.id,
+      serviceName: '',
+      durationMinutes: i.durationMinutes,
+      quantity: i.quantity,
+      remaining: i.id === item.id ? Math.max(0, left) : Math.max(0, i.quantity - i.sessions.filter((s) => s.status !== SESSION_QUOTA_STATUS.RETURNED).length),
+      available: true,
+    })),
+    sessions: [
+      {
+        appointmentId,
+        purchaseItemId: item.id,
+        serviceName: '',
+        date,
+        startTime,
+        status: SESSION_QUOTA_STATUS.SCHEDULED,
+        appointmentStatus: null,
+        approval: null,
+        cancellable: false,
+      },
+    ],
+  };
 }
 
 export async function cancelFromLink(token: string, appointmentId: number, now: Date = new Date()): Promise<PurchaseView> {

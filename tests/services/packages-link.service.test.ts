@@ -29,6 +29,8 @@ const hooks = vi.hoisted(() => ({ settlePackageSession: vi.fn() }));
 vi.mock('@/services/packages/session-hooks', () => hooks);
 const store = vi.hoisted(() => ({ findApproval: vi.fn() }));
 vi.mock('@/services/approval/store', async (orig) => ({ ...(await orig<typeof import('@/services/approval/store')>()), ...store }));
+const log = vi.hoisted(() => ({ logging: { error: vi.fn(), warn: vi.fn(), activity: vi.fn(), system: vi.fn(), audit: vi.fn() } }));
+vi.mock('@/lib/logging', () => log);
 const view = vi.hoisted(() => ({ purchaseView: vi.fn() }));
 vi.mock('@/services/packages/view', () => view);
 
@@ -60,6 +62,8 @@ beforeEach(() => {
   sessions.findSessionById.mockResolvedValue({ id: 950, status: SESSION_STATUS.PENDING, slotDate: '2026-12-11', startTime: '10:00:00', timezone: 'Asia/Jakarta' });
   view.purchaseView.mockResolvedValue({ id: PUR });
   store.findApproval.mockResolvedValue(null);
+  appts.cancelPackageAppointment.mockResolvedValue(undefined);
+  appts.confirmPackageAppointment.mockResolvedValue('booked');
 });
 
 describe('linkView', () => {
@@ -109,6 +113,41 @@ describe('scheduleFromLink', () => {
     expect(appts.confirmPackageAppointment).not.toHaveBeenCalled();
   });
 
+  it('kuota kalah + pembatalan janji gagal: tetap 409 kuota (bukan 500), galat dicatat', async () => {
+    repo.recordSession.mockResolvedValue({ ok: false, reason: 'quota_exhausted' });
+    appts.cancelPackageAppointment.mockRejectedValue(new Error('plugin mati'));
+    await expect(scheduleFromLink(TOKEN, input, NOW)).rejects.toMatchObject({ _tag: 'conflict', code: 'quota_exhausted' });
+    expect(appts.cancelPackageAppointment).toHaveBeenCalledWith(950, null, NOW);
+    expect(log.logging.error).toHaveBeenCalledWith(expect.any(String), expect.any(Error), expect.objectContaining({ resource: 'package_purchase' }));
+  });
+
+  it('konfirmasi gagal setelah tercatat: tetap berhasil, galat dicatat', async () => {
+    appts.confirmPackageAppointment.mockRejectedValue(new Error('plugin mati'));
+    await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({ id: PUR });
+    expect(log.logging.error).toHaveBeenCalledWith(expect.any(String), expect.any(Error), expect.objectContaining({ resource: 'package_purchase' }));
+  });
+
+  it('janji tidak terbaca setelah tercatat: peringatan, bukan galat', async () => {
+    sessions.findSessionById.mockResolvedValue(null);
+    await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({ id: PUR });
+    expect(appts.confirmPackageAppointment).not.toHaveBeenCalled();
+    expect(log.logging.warn).toHaveBeenCalled();
+  });
+
+  it('tampilan gagal setelah tercatat: tetap sukses dengan info sesi yang baru dijadwalkan', async () => {
+    view.purchaseView.mockRejectedValue(new Error('db'));
+    const r = await scheduleFromLink(TOKEN, input, NOW);
+    expect(r).toMatchObject({ id: PUR, status: 'active' });
+    expect(r.sessions).toEqual([expect.objectContaining({ appointmentId: 950, purchaseItemId: ITEM, date: '2026-12-11', startTime: '10:00', status: 'scheduled' })]);
+    expect(log.logging.error).toHaveBeenCalled();
+  });
+
+  it('tanggal melewati batas jadwal: ditolak, tidak ada janji', async () => {
+    slots.checkPackageSlot.mockResolvedValue('beyond_validity');
+    await expect(scheduleFromLink(TOKEN, { ...input, date: '2027-06-01' }, NOW)).rejects.toMatchObject({ _tag: 'unprocessable', code: 'beyond_validity' });
+    expect(writes.createAppointment).not.toHaveBeenCalled();
+  });
+
   it('pembelian kedaluwarsa: tidak bisa menjadwalkan', async () => {
     repo.findPurchaseByTokenHash.mockResolvedValue(purchase({ status: 'expired' }));
     await expect(scheduleFromLink(TOKEN, input, NOW)).rejects.toMatchObject({ code: 'purchase_not_active' });
@@ -147,5 +186,30 @@ describe('cancelFromLink', () => {
 
   it('sesi bukan milik pembelian ini: 404', async () => {
     await expect(cancelFromLink(TOKEN, 999, NOW)).rejects.toMatchObject({ _tag: 'not_found', code: 'session_not_found' });
+  });
+
+  it('sesi tertahan (menunggu persetujuan) bisa dibatalkan; penutupan persetujuan dilakukan cancelPackageAppointment', async () => {
+    repo.findPurchaseByTokenHash.mockResolvedValue(purchase({}, scheduled));
+    sessions.findSessionById.mockResolvedValue({ id: 950, status: SESSION_STATUS.PENDING, slotDate: '2026-12-11', startTime: '10:00:00', timezone: 'Asia/Jakarta' });
+    store.findApproval.mockResolvedValue({ state: 'AWAITING' });
+    await cancelFromLink(TOKEN, 950, NOW);
+    expect(appts.cancelPackageAppointment).toHaveBeenCalledWith(950, null, NOW);
+    expect(hooks.settlePackageSession).toHaveBeenCalledWith(950, 'cancelled', NOW);
+  });
+
+  it('sesi sudah disetujui tapi masih PENDING: ditolak not_cancellable', async () => {
+    repo.findPurchaseByTokenHash.mockResolvedValue(purchase({}, scheduled));
+    sessions.findSessionById.mockResolvedValue({ id: 950, status: SESSION_STATUS.PENDING, slotDate: '2026-12-11', startTime: '10:00:00', timezone: 'Asia/Jakarta' });
+    store.findApproval.mockResolvedValue({ state: 'APPROVED' });
+    await expect(cancelFromLink(TOKEN, 950, NOW)).rejects.toMatchObject({ code: 'not_cancellable' });
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+  });
+
+  it('sesi sudah dibatalkan/terpakai: 404 session_not_found', async () => {
+    for (const status of ['returned', 'consumed']) {
+      repo.findPurchaseByTokenHash.mockResolvedValue(purchase({}, [{ id: 's1', appointmentId: 950n, status }]));
+      await expect(cancelFromLink(TOKEN, 950, NOW)).rejects.toMatchObject({ _tag: 'not_found', code: 'session_not_found' });
+    }
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
   });
 });
