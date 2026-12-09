@@ -19,6 +19,9 @@ import '@/services/session/reminder-handler';
 import '@/services/public/unpaid-booking';
 // Same reason: registers the handler for approval.reminder (psychologist approval).
 import '@/services/approval/reminder-handler';
+// Sama alasannya: mendaftarkan handler package.unpaid_cancel (paket sesi, plugin 1.10.0).
+// Tanpa impor ini pembelian paket yang tak dibayar menahan slotnya selamanya.
+import '@/services/packages/unpaid';
 
 export const dynamic = 'force-dynamic';
 

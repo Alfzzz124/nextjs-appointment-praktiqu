@@ -24,7 +24,8 @@ export type JobHook =
   | 'praktiqu_log_purge'
   | 'praktiqu_payment_auto_cancel'
   | 'praktiqu_booking_unpaid_cancel'
-  | 'praktiqu_approval_reminder';
+  | 'praktiqu_approval_reminder'
+  | 'praktiqu_package_unpaid_cancel';
 
 /** Cancel a previously enqueued job by hook + matcher args. */
 export interface CancelJobOptions {

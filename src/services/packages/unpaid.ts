@@ -1,0 +1,114 @@
+/**
+ * Pembelian paket yang tidak dibayar dilepas setelah TTL yang sama dengan booking publik
+ * (spec 2026-12-08 §3): pembelian menjadi cancelled (cancelReason unpaid), janji PENDING-nya
+ * dibatalkan lewat plugin, dan sesinya kembali. Pembayaran yang sedang berjalan atau sudah
+ * lunas tidak disentuh — sama persis dengan unpaid-booking.ts.
+ *
+ * Dijalankan oleh job Action Scheduler `praktiqu_package_unpaid_cancel` (plugin 1.10.0),
+ * oleh pembayaran yang gagal/kedaluwarsa, dan oleh rekonsiliasi per jam sebagai cadangan.
+ */
+import { prisma } from '@/lib/db';
+import { jobs } from '@/lib/jobs/client';
+import { registerJobHandler } from '@/lib/jobs/webhook-handler';
+import { logging } from '@/lib/logging';
+import {
+  PURCHASE_STATUS,
+  SESSION_QUOTA_STATUS,
+  cancelPendingPurchase,
+  findPurchase,
+  resolveSession,
+  type PurchaseRow,
+} from '@/repositories/package-purchases.repo';
+import { SESSION_STATUS, listSessionsByIds } from '@/repositories/wp/sessions.repo';
+import { findApprovals } from '@/services/approval/store';
+import { unpaidBookingTtlMinutes } from '@/services/public/unpaid-booking';
+import { cancelPackageAppointment } from './appointments';
+
+/** Hook Action Scheduler. Harus cocok dengan allow-list di Jobs::enqueue() plugin 1.10.0. */
+export const PACKAGE_UNPAID_CANCEL_HOOK = 'praktiqu_package_unpaid_cancel' as const;
+/** Event webhook yang dikirim Jobs::handle_package_unpaid_cancel(). */
+export const PACKAGE_UNPAID_CANCEL_EVENT = 'package.unpaid_cancel' as const;
+
+export type PurchaseCancelReason = 'unpaid' | 'payment_failed' | 'checkout_failed';
+
+const PURCHASE_ID_RE = /^[a-z0-9]{10,40}$/;
+
+/** Tidak pernah melempar: pembeliannya sudah tertulis, dan 500 akan mengundang pembelian kedua. */
+export async function schedulePackageUnpaidCancel(purchaseId: string, now: Date = new Date()): Promise<void> {
+  try {
+    const ttl = unpaidBookingTtlMinutes();
+    if (ttl === 0) return;
+    await jobs.enqueue({
+      hook: PACKAGE_UNPAID_CANCEL_HOOK,
+      runAt: new Date(now.getTime() + ttl * 60_000),
+      args: { purchaseId },
+    });
+  } catch (err) {
+    console.error('[package-purchases] pelepasan pembelian tak dibayar gagal dijadwalkan', { purchaseId, err });
+  }
+}
+
+/** Batalkan janji PENDING tanpa catatan persetujuan, lalu kembalikan semua sesi scheduled. */
+export async function releaseSessions(purchase: PurchaseRow, now: Date): Promise<void> {
+  const scheduled = purchase.items.flatMap((i) => i.sessions.filter((s) => s.status === SESSION_QUOTA_STATUS.SCHEDULED));
+  if (scheduled.length === 0) return;
+  const ids = scheduled.map((s) => Number(s.appointmentId));
+  const rows = new Map((await listSessionsByIds(ids)).map((r) => [r.id, r]));
+  // Janji paket yang dibayar dan menunggu psikolog tidak ada pada pembelian yang belum lunas;
+  // pemeriksaan ini tetap dijaga, sama seperti unpaid-booking.ts.
+  const approvals = await findApprovals(ids);
+  for (const s of scheduled) {
+    const id = Number(s.appointmentId);
+    const row = rows.get(id);
+    if (row && row.status === SESSION_STATUS.PENDING && !approvals.has(id)) {
+      try {
+        await cancelPackageAppointment(id, null, now);
+      } catch (err) {
+        await logging.error('package: janji gagal dibatalkan saat melepas pembelian', err, {
+          resource: 'session',
+          resourceId: String(id),
+        });
+        continue;
+      }
+    }
+    await resolveSession(s.id, SESSION_QUOTA_STATUS.RETURNED, now);
+  }
+}
+
+export async function cancelPurchaseIfUnpaid(
+  purchaseId: string,
+  reason: PurchaseCancelReason,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const purchase = await findPurchase(purchaseId);
+  if (!purchase || purchase.status !== PURCHASE_STATUS.PENDING_PAYMENT) return false;
+
+  const live = await prisma.paymentOrder.findFirst({
+    where: { packagePurchaseId: purchaseId, status: { in: ['pending', 'paid'] } },
+    select: { id: true },
+  });
+  if (live) return false;
+
+  if (!(await cancelPendingPurchase(purchaseId, reason, now))) return false;
+  await releaseSessions(purchase, now);
+  await logging.audit('package_purchase.cancelled', {
+    userId: null,
+    resource: 'package_purchase',
+    resourceId: purchaseId,
+    action: 'package_purchase.cancelled',
+    metadata: { reason },
+  });
+  return true;
+}
+
+export async function handlePackageUnpaidCancel(data: Record<string, unknown>): Promise<void> {
+  const purchaseId = typeof data.purchaseId === 'string' ? data.purchaseId : '';
+  if (!PURCHASE_ID_RE.test(purchaseId)) {
+    await logging.warn(`${PACKAGE_UNPAID_CANCEL_EVENT}: purchaseId tidak sah`, { metadata: { data } });
+    return;
+  }
+  await cancelPurchaseIfUnpaid(purchaseId, 'unpaid');
+}
+
+// Efek samping saat dimuat; rute webhook jobs mengimpor modul ini untuk itu.
+registerJobHandler(PACKAGE_UNPAID_CANCEL_EVENT, (data) => handlePackageUnpaidCancel(data));
