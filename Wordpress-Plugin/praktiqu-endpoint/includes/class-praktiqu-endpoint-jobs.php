@@ -18,6 +18,7 @@
  *   - praktiqu_booking_unpaid_cancel  — release a guest booking nobody started paying for
  *   - praktiqu_approval_reminder      — remind a psychologist (and escalate to the clinic admin)
  *                                       about a paid booking waiting for their approval
+ *   - praktiqu_package_unpaid_cancel  — release a session-package purchase nobody paid for (1.10.0)
  *
  * Action Scheduler is a soft dependency. If WooCommerce / Action Scheduler
  * is not active, the enqueue endpoint returns 503 and the job is dropped
@@ -65,6 +66,7 @@ final class Jobs
         add_action('praktiqu_payment_auto_cancel', [$this, 'handle_payment_auto_cancel'], 10, 1);
         add_action('praktiqu_booking_unpaid_cancel', [$this, 'handle_booking_unpaid_cancel'], 10, 1);
         add_action('praktiqu_approval_reminder', [$this, 'handle_approval_reminder'], 10, 1);
+        add_action('praktiqu_package_unpaid_cancel', [$this, 'handle_package_unpaid_cancel'], 10, 1);
         add_action(self::OUTBOX_SWEEP_HOOK, [$this, 'handle_schedule_outbox_sweep'], 10, 0);
         add_action('action_scheduler_init', [$this, 'ensure_outbox_sweep']);
 
@@ -92,6 +94,7 @@ final class Jobs
             'praktiqu_payment_auto_cancel',
             'praktiqu_booking_unpaid_cancel',
             'praktiqu_approval_reminder',
+            'praktiqu_package_unpaid_cancel',
         ];
         if (!in_array($hook, $allowed, true)) {
             return false;
@@ -222,6 +225,20 @@ final class Jobs
     {
         $this->jobs_webhook->send('booking.unpaid_cancel', [
             'appointmentId' => $appointment_id,
+        ]);
+    }
+
+    /**
+     * Release a session-package purchase that nobody paid for (plugin 1.10.0).
+     *
+     * PraktiQU schedules it when POST /public/package-purchases creates a pending_payment
+     * purchase. Args: [purchaseId (string)]. We only notify PraktiQU; it re-reads the
+     * purchase and its payment orders and decides there, so this handler needs no guard.
+     */
+    public function handle_package_unpaid_cancel(string $purchase_id): void
+    {
+        $this->jobs_webhook->send('package.unpaid_cancel', [
+            'purchaseId' => $purchase_id,
         ]);
     }
 

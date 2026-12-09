@@ -32,7 +32,8 @@ final class Payments
      * Create a WooCommerce order for an appointment (public) or bill (session).
      *
      * @param array $input {
-     *   source: 'public'|'session', appointmentId?: string, billId?: string,
+     *   source: 'public'|'session'|'package', appointmentId?: string, billId?: string,
+     *   packagePurchaseId?: string,
      *   encounterId?: string, customerEmail: string, method?: 'xendit'|'paypal'|'card',
      *   items: array<{name:string,price:number}>, taxes: array<{name:string,amount:number}>,
      *   charge?: array{currency:'USD', items: array<{name:string,amount:string}>,
@@ -267,6 +268,10 @@ final class Payments
         }
         if (!empty($input['encounterId'])) {
             $order->update_meta_data('praktiqu_encounter_id', (string) $input['encounterId']);
+        }
+        if (!empty($input['packagePurchaseId'])) {
+            // Paket sesi (1.10.0): order untuk satu pembelian paket, bukan janji atau tagihan.
+            $order->update_meta_data('praktiqu_package_purchase_id', (string) $input['packagePurchaseId']);
         }
         if (!empty($input['returnUrl'])) {
             $order->update_meta_data('praktiqu_return_url', esc_url_raw((string) $input['returnUrl']));
@@ -652,7 +657,10 @@ final class Payments
 
     private function is_praktiqu_order(\WC_Order $order): bool
     {
-        return (bool) ($order->get_meta('praktiqu_appointment_id') || $order->get_meta('praktiqu_bill_id'));
+        // praktiqu_package_purchase_id (1.10.0): tanpa ini webhook pembayaran paket tidak pernah dikirim.
+        return (bool) ($order->get_meta('praktiqu_appointment_id')
+            || $order->get_meta('praktiqu_bill_id')
+            || $order->get_meta('praktiqu_package_purchase_id'));
     }
 
     /**
@@ -696,6 +704,7 @@ final class Payments
             'currency'      => $currency,
             'transactionId' => $order->get_transaction_id() ?: null,
             'source'        => $order->get_meta('praktiqu_source') ?: 'public',
+            'packagePurchaseId' => $order->get_meta('praktiqu_package_purchase_id') ?: null,
             'issuedAt'      => gmdate('c'),
         ];
         $body = wp_json_encode($payload);

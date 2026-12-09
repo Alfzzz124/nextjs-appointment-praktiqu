@@ -4,7 +4,7 @@ Tags: authentication, rest-api, jwt, sso
 Requires at least: 6.0
 Tested up to: 6.5
 Requires PHP: 7.4
-Stable tag: 1.9.1
+Stable tag: 1.10.0
 License: Proprietary
 License URI: https://praktiqu.local/license
 
@@ -54,6 +54,15 @@ All endpoints live under the `/wp-json/praktiqu/v1/` namespace and require the `
 * Webhooks are signed with HMAC-SHA256 over the JSON body; receivers must verify the signature in `X-PraktiQU-Webhook-Signature`.
 
 == Changelog ==
+
+= 1.10.0 =
+* Session packages: a WooCommerce order for a package purchase carries the meta
+  praktiqu_package_purchase_id (from the packagePurchaseId input). is_praktiqu_order()
+  recognises it, and the payment webhook payload carries packagePurchaseId. Without
+  this, a package payment never reaches PraktiQU and the purchase never activates.
+* New job hook praktiqu_package_unpaid_cancel. PraktiQU schedules it when a package
+  purchase is created; it calls back with package.unpaid_cancel { purchaseId }, and
+  PraktiQU releases the purchase if it is still unpaid.
 
 = 1.9.1 =
 * Online (telemed) bookings now confirm to client and professional
