@@ -32,6 +32,7 @@ import { dayOfWeekFor, generateSlots } from '@/services/professional/availabilit
 import { collectBlockedRanges } from '@/services/booking/blocked-ranges.service';
 import { buildDaySlots, eachDate, toMinutes } from '@/services/booking/slot-math';
 import {
+  MAX_ADVANCE_DAYS,
   MIN_BOOKING_NOTICE_MINUTES,
   addDaysTo,
   isTooSoon,
@@ -685,7 +686,7 @@ export function getPublicBookingConfig(): PublicBookingConfig {
   return {
     slotHoldTtlMs: SLOT_HOLD_TTL_MS,
     minBookingNoticeMinutes: MIN_BOOKING_NOTICE_MINUTES,
-    maxAdvanceDays: 60,
+    maxAdvanceDays: MAX_ADVANCE_DAYS,
   };
 }
 

@@ -21,6 +21,13 @@ import { DEFAULT_TIMEZONE } from '@/lib/time';
  */
 export const MIN_BOOKING_NOTICE_MINUTES = 60;
 
+/**
+ * Seberapa jauh ke depan halaman booking publik menawarkan tanggal. Dulu angka 60 ini
+ * tertulis langsung di getPublicBookingConfig; paket sesi (spec 2026-12-08) memakainya
+ * sebagai batas tanggal penjadwalan, jadi ia menjadi satu konstanta.
+ */
+export const MAX_ADVANCE_DAYS = 60;
+
 /** Whole days from one `YYYY-MM-DD` to another, sign included. */
 function daysBetween(from: string, to: string): number {
   const a = Date.UTC(+from.slice(0, 4), +from.slice(5, 7) - 1, +from.slice(8, 10));
