@@ -1,0 +1,167 @@
+// src/services/packages/reconcile.service.ts
+/**
+ * Rekonsiliasi per jam paket sesi (spec 2026-12-08 §4), lewat cron server, bukan Action
+ * Scheduler. Action Scheduler di instalasi ini pernah macet berminggu-minggu, dan satu baris
+ * crontab sembuh sendiri.
+ *
+ *   - Sesi scheduled yang janjinya sudah CANCELLED → returned (sebelum batas waktu) atau consumed.
+ *   - Sesi scheduled yang janjinya sudah CHECK_OUT → consumed.
+ *   - Sesi PENDING milik pembelian active (konfirmasinya gagal) → dikonfirmasi ulang.
+ *   - Sesi scheduled milik pembelian cancelled (pembatalan janjinya gagal saat pelepasan):
+ *     janji PENDING/BOOKED dibatalkan lalu sesi → returned; janji yang sudah batal → returned;
+ *     janji yang ditahan untuk persetujuan psikolog dibiarkan (kuota tidak pernah dikembalikan
+ *     untuk janji yang masih hidup).
+ *   - Pembelian pending_payment yang lewat TTL + 15 menit → dilepas (cadangan job tak-dibayar).
+ */
+import type { PaymentOrder } from '@prisma/client';
+import { logging } from '@/lib/logging';
+import {
+  PURCHASE_STATUS,
+  SESSION_QUOTA_STATUS,
+  findPaidOrderForPurchase,
+  listScheduledSessions,
+  listScheduledSessionsOfCancelledPurchases,
+  listStaleUnpaidPurchaseIds,
+  resolveSession,
+  findSessionByAppointment,
+} from '@/repositories/package-purchases.repo';
+import { SESSION_STATUS, listSessionsByIds } from '@/repositories/wp/sessions.repo';
+import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
+import { unpaidBookingTtlMinutes } from '@/services/public/unpaid-booking';
+import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
+import { settlePackageSession } from './session-hooks';
+import { cancelPurchaseIfUnpaid } from './unpaid';
+
+export type ReconcileResult = {
+  checked: number;
+  returned: number;
+  consumed: number;
+  confirmed: number;
+  /** Sesi milik pembelian cancelled yang dikembalikan ke kuota oleh sapuan ini. */
+  cancelledSwept: number;
+  unpaidCancelled: number;
+  failed: number;
+};
+
+const BATCH = 500;
+const STALE_GRACE_MINUTES = 15;
+
+async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Promise<void> {
+  const stuck = await listScheduledSessionsOfCancelledPurchases(100);
+  if (stuck.length === 0) return;
+  const rows = new Map((await listSessionsByIds(stuck.map((s) => Number(s.appointmentId)))).map((r) => [r.id, r]));
+
+  for (const s of stuck) {
+    const id = Number(s.appointmentId);
+    try {
+      const row = rows.get(id);
+      if (!row) {
+        await logging.warn('package: sesi pembelian batal tanpa janji di KiviCare — dilewati', {
+          resource: 'session',
+          resourceId: String(id),
+          metadata: { purchaseId: s.purchaseId },
+        });
+        continue;
+      }
+      if (row.status === SESSION_STATUS.PENDING || row.status === SESSION_STATUS.BOOKED) {
+        const approval = row.status === SESSION_STATUS.PENDING ? await findApproval(id) : null;
+        if (approval && (approval.state === APPROVAL_STATE.AWAITING || approval.state === APPROVAL_STATE.APPROVED)) {
+          await logging.warn('package: janji pembelian batal masih ditahan untuk persetujuan — kuota tidak dikembalikan', {
+            resource: 'session',
+            resourceId: String(id),
+            metadata: { purchaseId: s.purchaseId, approvalState: approval.state },
+          });
+          continue;
+        }
+        await cancelPackageAppointment(id, null, now);
+      } else if (row.status !== SESSION_STATUS.CANCELLED) {
+        // CHECK_IN / CHECK_OUT: sesinya benar-benar berjalan; bukan urusan sapuan ini.
+        await logging.warn('package: janji pembelian batal sudah berjalan — dilewati', {
+          resource: 'session',
+          resourceId: String(id),
+          metadata: { purchaseId: s.purchaseId, status: row.status },
+        });
+        continue;
+      }
+      const link = await findSessionByAppointment(id);
+      if (link && link.status === SESSION_QUOTA_STATUS.SCHEDULED && (await resolveSession(link.id, SESSION_QUOTA_STATUS.RETURNED, now))) {
+        result.returned += 1;
+        result.cancelledSwept += 1;
+      }
+    } catch (err) {
+      result.failed += 1;
+      await logging.error('package: menyapu sesi pembelian batal gagal', err, {
+        resource: 'session',
+        resourceId: String(id),
+        metadata: { purchaseId: s.purchaseId },
+      });
+    }
+  }
+}
+
+export async function reconcilePackageSessions(now: Date = new Date()): Promise<ReconcileResult> {
+  const result: ReconcileResult = {
+    checked: 0,
+    returned: 0,
+    consumed: 0,
+    confirmed: 0,
+    cancelledSwept: 0,
+    unpaidCancelled: 0,
+    failed: 0,
+  };
+
+  // Sesi milik pembelian cancelled ditangani sapuan khusus di bawah: aturan batas waktu bisa
+  // menghitungnya consumed, padahal pembelian yang batal tidak pernah memakai kuota.
+  const scheduled = (await listScheduledSessions(BATCH)).filter(
+    (s) => s.purchaseItem.purchase.status !== PURCHASE_STATUS.CANCELLED,
+  );
+  const rows = new Map(
+    (scheduled.length > 0 ? await listSessionsByIds(scheduled.map((s) => Number(s.appointmentId))) : []).map((r) => [r.id, r]),
+  );
+  const orders = new Map<string, PaymentOrder | null>();
+
+  for (const s of scheduled) {
+    const id = Number(s.appointmentId);
+    const row = rows.get(id);
+    if (!row) continue;
+    result.checked += 1;
+    try {
+      if (row.status === SESSION_STATUS.CANCELLED) {
+        const settled = await settlePackageSession(id, 'cancelled', now);
+        if (settled) result[settled] += 1;
+      } else if (row.status === SESSION_STATUS.CHECK_OUT) {
+        const settled = await settlePackageSession(id, 'checked_out', now);
+        if (settled) result[settled] += 1;
+      } else if (row.status === SESSION_STATUS.PENDING && s.purchaseItem.purchase.status === PURCHASE_STATUS.ACTIVE) {
+        const purchaseId = s.purchaseItem.purchaseId;
+        if (!orders.has(purchaseId)) orders.set(purchaseId, await findPaidOrderForPurchase(purchaseId));
+        const order = orders.get(purchaseId);
+        if (order && (await confirmPackageAppointment(row, order, now)) !== 'skipped') result.confirmed += 1;
+      }
+    } catch (err) {
+      result.failed += 1;
+      await logging.error('package: rekonsiliasi satu sesi gagal', err, { resource: 'session', resourceId: String(id) });
+    }
+  }
+
+  try {
+    await sweepCancelledPurchases(now, result);
+  } catch (err) {
+    result.failed += 1;
+    await logging.error('package: sapuan pembelian batal gagal', err, { resource: 'package_purchase' });
+  }
+
+  const ttl = unpaidBookingTtlMinutes();
+  if (ttl > 0) {
+    const before = new Date(now.getTime() - (ttl + STALE_GRACE_MINUTES) * 60_000);
+    for (const purchaseId of await listStaleUnpaidPurchaseIds(before, 100)) {
+      try {
+        if (await cancelPurchaseIfUnpaid(purchaseId, 'unpaid', now)) result.unpaidCancelled += 1;
+      } catch (err) {
+        result.failed += 1;
+        await logging.error('package: pelepasan pembelian basi gagal', err, { resource: 'package_purchase', resourceId: purchaseId });
+      }
+    }
+  }
+  return result;
+}
