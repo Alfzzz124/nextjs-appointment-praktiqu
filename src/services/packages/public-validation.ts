@@ -1,0 +1,22 @@
+// src/services/packages/public-validation.ts
+/**
+ * Bentuk permintaan API publik paket sesi (spec 2026-12-08 §3, §4). Skema pembelian
+ * ditambahkan di Task 6, skema jawaban OpenAPI di Task 13.
+ */
+import { z } from 'zod';
+
+export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Halaman booking mengirim `HH:MM`; `HH:MM:SS` diterima untuk pemanggil API. */
+export const TIME_RE = /^\d{2}:\d{2}(:\d{2})?$/;
+export const PACKAGE_ID_RE = /^[a-z0-9]{10,40}$/;
+export const MAX_SLOT_RANGE_DAYS = 31;
+
+export const slotRangeSchema = z
+  .object({
+    from: z.string().regex(DATE_RE, 'from harus YYYY-MM-DD'),
+    to: z.string().regex(DATE_RE, 'to harus YYYY-MM-DD'),
+  })
+  .refine((r) => r.from <= r.to, { message: 'from harus sebelum atau sama dengan to' })
+  .refine((r) => (Date.parse(r.to) - Date.parse(r.from)) / 86_400_000 < MAX_SLOT_RANGE_DAYS, {
+    message: 'Rentang tanggal paling panjang 31 hari',
+  });
