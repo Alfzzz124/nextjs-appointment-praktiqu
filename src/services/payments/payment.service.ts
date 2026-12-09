@@ -311,6 +311,7 @@ import { findPurchase } from '@/repositories/package-purchases.repo';
 import { formatUsd } from '@/repositories/wp/usd-price-marker';
 import { applyPaidSideEffectsPackage } from '@/services/packages/paid.service';
 import { cancelPurchaseIfUnpaid } from '@/services/packages/unpaid';
+import { isPackageAppointmentSafe } from '@/services/packages/session-hooks';
 import {
   amountToCents,
   gateUsdPayment,
@@ -322,6 +323,7 @@ import {
 import {
   ChargeMismatchError,
   DiscountNotSupportedError,
+  PaidByPackageError,
   PaymentMethodNotAllowedError,
   PaypalRateMissingError,
   ServiceNotOfferedError,
@@ -825,6 +827,12 @@ export async function ensureSessionPayment(
   scope: BillScope | null = null,
 ): Promise<{ checkoutUrl: string | null; status: PaymentStatus; expectedAmount: number; chargedAmount: number; chargedCurrency: string }> {
   const bill = await getBill(Number(billId), scope);
+
+  // Paket sesi (spec 2026-12-08 §5): janji yang memakai kuota paket sudah lunas lewat pembeliannya.
+  const packageAppointment = bill.patientEncounter.appointmentId;
+  if (packageAppointment !== null && (await isPackageAppointmentSafe(packageAppointment))) {
+    throw new PaidByPackageError(`Bill ${billId} belongs to package appointment ${packageAppointment}`);
+  }
 
   const existing = await getPaymentOrderByBill(billId);
   if (existing) {

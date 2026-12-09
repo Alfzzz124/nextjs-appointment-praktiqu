@@ -11,6 +11,7 @@ import { prisma } from '@/lib/db';
 import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
 import { insertPurchase, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase } from '@/repositories/package-purchases.repo';
+import { getRevenueChart, getStatistics } from '@/services/billing/dashboard.service';
 import { claimIdempotencyKey, completeIdempotencyKeyForPurchase } from '@/services/public/booking-idempotency.service';
 
 const { BASE, END } = idBlock('integration/packages/fase-2.test.ts');
@@ -137,5 +138,43 @@ describe('SQL fase 2', () => {
       packagePurchaseId: 'clpaket0000000000000000009',
     });
     await prisma.bookingIdempotencyKey.deleteMany({ where: { key } });
+  });
+});
+
+describe('laporan: tagihan sesi paket senilai alokasinya', () => {
+  const APPT_IDR = BASE + 710;
+  const APPT_USD = BASE + 711;
+
+  beforeAll(async () => {
+    await prisma.$executeRawUnsafe(`DELETE FROM wp_kc_bills WHERE id >= ? AND id < ?`, BASE, END);
+    const idr = await purchaseWith([{ quantity: 3, allocatedAmount: '404761', allocatedLast: '404764' }]);
+    await recordSession({ purchaseItemId: idr.items[0].id, appointmentId: APPT_IDR, origin: 'checkout', openStatuses: ['pending_payment'] });
+    const usd = await insertPurchase(
+      { packageId, patientId: BigInt(BASE + 20), doctorId: D, clinicId: C, packageName: 'Paket USD', price: 1440000, priceUsd: new Prisma.Decimal('90.00'), currency: 'USD', validityDays: null },
+      [{
+        mappingId: BigInt(BASE + 150), serviceId: BigInt(BASE + 250), serviceName: 'Konseling', durationMinutes: 60, quantity: 1,
+        normalPrice: new Prisma.Decimal('25.00'), allocatedAmount: new Prisma.Decimal('23.68'), allocatedLast: new Prisma.Decimal('23.68'), sortOrder: 0,
+      }],
+    );
+    await recordSession({ purchaseItemId: usd.items[0].id, appointmentId: APPT_USD, origin: 'checkout', openStatuses: ['pending_payment'] });
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO wp_kc_bills (id, encounter_id, appointment_id, actual_amount, status, payment_status, created_at, clinic_id)
+       VALUES (?, ?, ?, ?, 1, 'unpaid', '2026-12-10 12:00:00', ?), (?, ?, ?, ?, 1, 'unpaid', '2026-12-10 12:00:00', ?)`,
+      BASE + 700, BASE + 720, APPT_IDR, '425000.00', Number(C),
+      BASE + 701, BASE + 721, APPT_USD, '400000.00', Number(C),
+    );
+  });
+  afterAll(async () => {
+    await prisma.$executeRawUnsafe(`DELETE FROM wp_kc_bills WHERE id >= ? AND id < ?`, BASE, END);
+  });
+
+  it('pendapatan = nilai alokasi sesi (USD dikonversi proporsional), tagihannya dihitung lunas', async () => {
+    const stats = await getStatistics({ limit: 10, period: 'month' }, { clinicId: C });
+    expect(stats.bills).toBe(2);
+    expect(stats.paid_bills).toBe(2);
+    expect(stats.revenue).toBe(404761 + 378880);
+    expect(stats.billed).toBe(404761 + 378880);
+    const { chart } = await getRevenueChart({ limit: 10, period: 'month' }, { clinicId: C });
+    expect(chart.find((r) => r.bucket === '2026-12')?.revenue).toBe(404761 + 378880);
   });
 });
