@@ -11,6 +11,7 @@ import { prisma } from '@/lib/db';
 import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
 import { insertPurchase, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase } from '@/repositories/package-purchases.repo';
+import { claimIdempotencyKey, completeIdempotencyKeyForPurchase } from '@/services/public/booking-idempotency.service';
 
 const { BASE, END } = idBlock('integration/packages/fase-2.test.ts');
 const D = BigInt(BASE + 1);
@@ -106,5 +107,27 @@ describe('listScheduledSessionsOfCancelledPurchases', () => {
     expect(await cancelPendingPurchase(p.id, 'unpaid', new Date())).toBe(true);
     const rows = (await listScheduledSessionsOfCancelledPurchases(1000)).filter((r) => r.purchaseId === p.id);
     expect(rows).toEqual([{ appointmentId: BigInt(BASE + 71), purchaseItemId: p.items[0].id, purchaseId: p.id }]);
+  });
+});
+
+describe('SQL fase 2', () => {
+  it('booking_idempotency_keys punya kolom packagePurchaseId', async () => {
+    const cols = await prisma.$queryRawUnsafe<Array<{ COLUMN_NAME: string }>>(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'booking_idempotency_keys' AND COLUMN_NAME = 'packagePurchaseId'`,
+    );
+    expect(cols).toHaveLength(1);
+  });
+
+  it('kunci idempotency menyimpan lalu me-replay pembelian paket', async () => {
+    const key = `paket-uji-${BASE}`;
+    await prisma.bookingIdempotencyKey.deleteMany({ where: { key } });
+    expect(await claimIdempotencyKey(key, 'f'.repeat(64))).toEqual({ kind: 'claimed' });
+    await completeIdempotencyKeyForPurchase(key, 'clpaket0000000000000000009');
+    expect(await claimIdempotencyKey(key, 'f'.repeat(64))).toEqual({
+      kind: 'replay',
+      appointmentId: 0,
+      packagePurchaseId: 'clpaket0000000000000000009',
+    });
+    await prisma.bookingIdempotencyKey.deleteMany({ where: { key } });
   });
 });

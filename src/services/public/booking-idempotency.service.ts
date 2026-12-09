@@ -25,7 +25,7 @@ export type ClaimResult =
   /** The caller owns this key and should carry out the booking. */
   | { kind: 'claimed' }
   /** This key already booked something; hand back that appointment. */
-  | { kind: 'replay'; appointmentId: number }
+  | { kind: 'replay'; appointmentId: number; packagePurchaseId?: string }
   /** Another attempt holds this key right now. */
   | { kind: 'in_progress' }
   /** This key was used for a different booking. Answering it would be a lie. */
@@ -123,6 +123,10 @@ async function claim(
   // Checked before the in-flight test: a mismatched body is wrong to answer either
   // way, and saying "in progress" would invite the caller to retry into the same wall.
   if (existing.fingerprint !== fingerprint) return { kind: 'fingerprint_mismatch' };
+  // Paket sesi (spec 2026-12-08 §3): kunci pembelian paket menyimpan id pembelian, bukan janji.
+  if (existing.packagePurchaseId) {
+    return { kind: 'replay', appointmentId: 0, packagePurchaseId: existing.packagePurchaseId };
+  }
   if (existing.appointmentId !== null) {
     return { kind: 'replay', appointmentId: existing.appointmentId };
   }
@@ -174,4 +178,12 @@ export async function completeIdempotencyKey(key: string, appointmentId: number)
  */
 export async function releaseIdempotencyKey(key: string): Promise<void> {
   await prisma.bookingIdempotencyKey.deleteMany({ where: { key, appointmentId: null } });
+}
+
+/** Catat pembelian paket yang dihasilkan kunci ini, supaya replay mengembalikannya. */
+export async function completeIdempotencyKeyForPurchase(key: string, purchaseId: string): Promise<void> {
+  await prisma.bookingIdempotencyKey.update({
+    where: { key },
+    data: { packagePurchaseId: purchaseId, completedAt: new Date() },
+  });
 }

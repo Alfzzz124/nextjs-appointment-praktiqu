@@ -1218,6 +1218,8 @@ model BookingIdempotencyKey {
   fingerprint   String    @db.Char(64)
   /// NULL while an attempt is in flight. Set once the booking succeeded.
   appointmentId Int?
+  /// Paket sesi (spec 2026-12-08): pembelian yang dihasilkan kunci ini. NULL untuk booking biasa.
+  packagePurchaseId String? @db.VarChar(191)
   completedAt   DateTime?
   createdAt     DateTime  @default(now())
 

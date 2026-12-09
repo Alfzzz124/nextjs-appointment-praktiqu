@@ -243,8 +243,8 @@ function splitName(full: string): { firstName: string; lastName: string } {
  * second patient record. Either way the patient ends up mapped to the clinic, which is
  * what makes them visible to that clinic's staff.
  */
-async function resolvePatient(
-  input: CreatePublicAppointmentInput,
+export async function resolvePatient(
+  input: Pick<CreatePublicAppointmentInput, 'clientEmail' | 'clientName' | 'clientMobile' | 'locale'>,
   clinicId: number,
 ): Promise<number> {
   const existing = await findPatientByEmail(input.clientEmail);
