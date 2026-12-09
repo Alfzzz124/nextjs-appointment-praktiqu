@@ -10,7 +10,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
-import { insertPurchase, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase } from '@/repositories/package-purchases.repo';
+import { acquireReconcileLease, releaseReconcileLease, listActivePurchasesNeedingConfirmation, markConfirmationSent, activatePurchase, insertPurchase, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase } from '@/repositories/package-purchases.repo';
 import { getRevenueChart, getStatistics } from '@/services/billing/dashboard.service';
 import { claimIdempotencyKey, completeIdempotencyKeyForPurchase } from '@/services/public/booking-idempotency.service';
 
@@ -20,6 +20,7 @@ const C = BigInt(BASE + 2);
 
 async function wipe() {
   assertTestDb();
+  await prisma.paymentOrder.deleteMany({ where: { wcOrderId: { gte: BASE, lt: END } } });
   await prisma.packagePurchase.deleteMany({ where: { doctorId: { gte: BigInt(BASE), lt: BigInt(END) } } });
   await prisma.servicePackage.deleteMany({ where: { doctorId: { gte: BigInt(BASE), lt: BigInt(END) } } });
 }
@@ -237,5 +238,43 @@ describe('laporan: pendapatan sesi paket hanya dari pembelian lunas', () => {
     expect(stats.paid_bills).toBe(3);
     const { chart } = await getRevenueChart({ limit: 10, period: 'month' }, { clinicId: CL });
     expect(chart.find((r) => r.bucket === '2026-12')?.revenue).toBe(1300000);
+  });
+});
+
+describe('rekonsiliasi: konfirmasi tertunda dan lease', () => {
+  async function paidOrder(purchaseId: string, wc: number, status = 'paid') {
+    await prisma.paymentOrder.create({
+      data: { source: 'package', packagePurchaseId: purchaseId, wcOrderId: wc, expectedAmount: 1500000, status, gateway: 'xendit', transactionId: 'tx-uji' },
+    });
+  }
+
+  it('hanya pembelian active tanpa confirmationSentAt yang punya order lunas', async () => {
+    const mk = () => purchaseWith([{ quantity: 1, allocatedAmount: '1500000', allocatedLast: '1500000' }]);
+    const needs = await mk(); await activatePurchase(needs.id, new Date(), null); await paidOrder(needs.id, BASE + 901);
+    const sent = await mk(); await activatePurchase(sent.id, new Date(), null); await paidOrder(sent.id, BASE + 902); await markConfirmationSent(sent.id, new Date());
+    const unpaidOrder = await mk(); await activatePurchase(unpaidOrder.id, new Date(), null); await paidOrder(unpaidOrder.id, BASE + 903, 'pending');
+    const pendingPurchase = await mk(); await paidOrder(pendingPurchase.id, BASE + 904);
+    const noOrder = await mk(); await activatePurchase(noOrder.id, new Date(), null);
+    const ids = await listActivePurchasesNeedingConfirmation(10000);
+    expect(ids).toContain(needs.id);
+    for (const p of [sent, unpaidOrder, pendingPurchase, noOrder]) expect(ids).not.toContain(p.id);
+  });
+
+  it('lease: yang kedua ditolak selagi pertama memegang; setelah dilepas bisa; lease basi diambil alih', async () => {
+    await prisma.setting.deleteMany({ where: { key: 'lock:package-reconcile' } });
+    const t0 = new Date();
+    const a = await acquireReconcileLease(t0, 60_000);
+    expect(a).toBeTruthy();
+    expect(await acquireReconcileLease(t0, 60_000)).toBeNull();
+    await releaseReconcileLease('bukan-pemilik');
+    expect(await acquireReconcileLease(t0, 60_000)).toBeNull();
+    await releaseReconcileLease(a!);
+    const b = await acquireReconcileLease(t0, 60_000);
+    expect(b).toBeTruthy();
+    // basi: ttl negatif membuat updatedAt dianggap lewat batas
+    const c = await acquireReconcileLease(t0, -60_000);
+    expect(c).toBeTruthy();
+    await releaseReconcileLease(c!);
+    await prisma.setting.deleteMany({ where: { key: 'lock:package-reconcile' } });
   });
 });

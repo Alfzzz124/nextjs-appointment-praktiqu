@@ -7,7 +7,7 @@
  * lalu menyisipkan sesi. Dua penjadwalan bersamaan untuk kuota terakhir: satu lolos, yang
  * lain mendapat quota_exhausted. Spec 2026-12-08 §1.
  */
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   Prisma,
   type PackagePurchase,
@@ -179,7 +179,8 @@ export async function resolveSession(sessionId: string, status: 'consumed' | 're
 
 export async function listScheduledSessions(limit: number): Promise<ScheduledSessionRow[]> {
   return (await prisma.packagePurchaseSession.findMany({
-    where: { status: SESSION_QUOTA_STATUS.SCHEDULED },
+    // Sesi pembelian cancelled ditangani sapuan khusus; disaring di SQL supaya tidak memakan jendela.
+    where: { status: SESSION_QUOTA_STATUS.SCHEDULED, purchaseItem: { purchase: { status: { not: PURCHASE_STATUS.CANCELLED } } } },
     include: { purchaseItem: { select: { purchaseId: true, purchase: { select: { status: true } } } } },
     orderBy: { createdAt: 'asc' },
     take: limit,
@@ -258,4 +259,50 @@ export async function markConfirmationSent(purchaseId: string, at: Date): Promis
     data: { confirmationSentAt: at },
   });
   return count === 1;
+}
+
+/** Pembelian aktif yang email konfirmasinya belum terkirim tetapi sudah punya order lunas. */
+export async function listActivePurchasesNeedingConfirmation(limit = 100): Promise<string[]> {
+  // Dua query Prisma, bukan JOIN mentah: kolase package_purchases dan payment_orders berbeda (error 1267).
+  const candidates = await prisma.packagePurchase.findMany({
+    where: { status: PURCHASE_STATUS.ACTIVE, confirmationSentAt: null },
+    select: { id: true },
+    orderBy: { createdAt: 'asc' },
+    take: limit * 10,
+  });
+  if (candidates.length === 0) return [];
+  const paid = await prisma.paymentOrder.findMany({
+    where: { status: 'paid', packagePurchaseId: { in: candidates.map((c) => c.id) } },
+    select: { packagePurchaseId: true },
+  });
+  const paidIds = new Set(paid.map((o) => o.packagePurchaseId));
+  return candidates.filter((c) => paidIds.has(c.id)).map((c) => c.id).slice(0, limit);
+}
+
+const RECONCILE_LOCK_KEY = 'lock:package-reconcile';
+
+/**
+ * Kunci lari rekonsiliasi berupa baris `settings` (lease), bukan GET_LOCK: GET_LOCK terikat ke satu
+ * koneksi MySQL, sedangkan Prisma memakai pool, jadi acquire/release bisa jatuh di koneksi berbeda
+ * dan max_user_connections kecil. Baris dibuat atomik (key unik); lease basi (updatedAt lewat
+ * `ttlMs`, mis. proses mati) diambil alih lewat updateMany bersyarat. Mengembalikan token, atau null
+ * bila lari lain masih memegangnya.
+ */
+export async function acquireReconcileLease(now: Date, ttlMs: number): Promise<string | null> {
+  const token = randomUUID();
+  try {
+    await prisma.setting.create({ data: { key: RECONCILE_LOCK_KEY, value: { at: now.toISOString() }, type: 'lock', ownerId: token } });
+    return token;
+  } catch (err) {
+    if ((err as { code?: string })?.code !== 'P2002') throw err;
+  }
+  const { count } = await prisma.setting.updateMany({
+    where: { key: RECONCILE_LOCK_KEY, updatedAt: { lt: new Date(now.getTime() - ttlMs) } },
+    data: { ownerId: token, value: { at: now.toISOString() } },
+  });
+  return count === 1 ? token : null;
+}
+
+export async function releaseReconcileLease(token: string): Promise<void> {
+  await prisma.setting.deleteMany({ where: { key: RECONCILE_LOCK_KEY, ownerId: token } });
 }

@@ -13,7 +13,12 @@ const repo = vi.hoisted(() => ({
   listScheduledSessionsOfCancelledPurchases: vi.fn(),
   findSessionByAppointment: vi.fn(),
   resolveSession: vi.fn(),
+  acquireReconcileLease: vi.fn(),
+  releaseReconcileLease: vi.fn(),
+  listActivePurchasesNeedingConfirmation: vi.fn(),
 }));
+const paid = vi.hoisted(() => ({ applyPaidSideEffectsPackage: vi.fn() }));
+vi.mock('@/services/packages/paid.service', () => paid);
 vi.mock('@/repositories/package-purchases.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/package-purchases.repo')>()), ...repo }));
 const sessions = vi.hoisted(() => ({ listSessionsByIds: vi.fn() }));
 vi.mock('@/repositories/wp/sessions.repo', async (orig) => ({
@@ -57,6 +62,10 @@ beforeEach(() => {
   repo.resolveSession.mockResolvedValue(true);
   approvals.findApproval.mockResolvedValue(null);
   appts.cancelPackageAppointment.mockResolvedValue(undefined);
+  repo.acquireReconcileLease.mockResolvedValue('tok');
+  repo.releaseReconcileLease.mockResolvedValue(undefined);
+  repo.listActivePurchasesNeedingConfirmation.mockResolvedValue([]);
+  paid.applyPaidSideEffectsPackage.mockResolvedValue(undefined);
 });
 
 describe('reconcilePackageSessions', () => {
@@ -68,7 +77,7 @@ describe('reconcilePackageSessions', () => {
     expect(appts.confirmPackageAppointment.mock.calls[0][0]).toMatchObject({ id: 903 });
     expect(repo.listStaleUnpaidPurchaseIds).toHaveBeenCalledWith(new Date(NOW.getTime() - 75 * 60_000), 100);
     expect(unpaid.cancelPurchaseIfUnpaid).toHaveBeenCalledWith('clbasi00000000000000000001', 'unpaid', NOW);
-    expect(r).toEqual({ checked: 4, returned: 1, consumed: 1, confirmed: 1, cancelledSwept: 0, unpaidCancelled: 1, failed: 0 });
+    expect(r).toEqual({ checked: 4, returned: 1, consumed: 1, confirmed: 1, cancelledSwept: 0, unpaidCancelled: 1, confirmationsRetried: 0, skipped: 0, failed: 0 });
   });
 
   it('satu kegagalan tidak menghentikan sapuan', async () => {
@@ -133,10 +142,44 @@ describe('sapuan sesi scheduled milik pembelian cancelled', () => {
   });
 
   it('sesi pembelian cancelled tidak diselesaikan lewat aturan batas waktu di sapuan utama', async () => {
-    repo.listScheduledSessions.mockResolvedValue([ses(991, 'cancelled')]);
-    sessions.listSessionsByIds.mockResolvedValue([]);
+    repo.listScheduledSessions.mockResolvedValue([]);
     await reconcilePackageSessions(NOW);
+    expect(repo.listScheduledSessions).toHaveBeenCalledWith(500);
     expect(hooks.settlePackageSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('sesi tanpa janji, ulang konfirmasi, kunci lari', () => {
+  it('sesi main-loop tanpa janji di KiviCare: peringatan + dihitung skipped', async () => {
+    repo.listScheduledSessions.mockResolvedValue([ses(901)]);
+    sessions.listSessionsByIds.mockResolvedValue([]);
+    const r = await reconcilePackageSessions(NOW);
+    expect(r).toMatchObject({ skipped: 1, checked: 0, failed: 0 });
+    expect(log.logging.warn).toHaveBeenCalled();
+  });
+
+  it('pembelian aktif tanpa konfirmasi: order lunas dimuat dan applyPaidSideEffectsPackage(justPaid:false) dipanggil; galat satu tidak menghentikan', async () => {
+    repo.listActivePurchasesNeedingConfirmation.mockResolvedValue(['pa', 'pb', 'pc']);
+    repo.findPaidOrderForPurchase.mockImplementation(async (id: string) => (id === 'pc' ? null : { id: `o-${id}`, wcOrderId: 1 }));
+    paid.applyPaidSideEffectsPackage.mockRejectedValueOnce(new Error('smtp down'));
+    const r = await reconcilePackageSessions(NOW);
+    expect(paid.applyPaidSideEffectsPackage).toHaveBeenCalledTimes(2);
+    expect(paid.applyPaidSideEffectsPackage).toHaveBeenCalledWith(expect.objectContaining({ id: 'o-pa' }), { justPaid: false }, NOW);
+    expect(r).toMatchObject({ confirmationsRetried: 1, failed: 1 });
+  });
+
+  it('lari lain masih memegang kunci: tidak melakukan apa-apa dan tidak melepas kunci milik orang lain', async () => {
+    repo.acquireReconcileLease.mockResolvedValue(null);
+    const r = await reconcilePackageSessions(NOW);
+    expect(r.lockedOut).toBe(true);
+    expect(repo.listScheduledSessions).not.toHaveBeenCalled();
+    expect(repo.releaseReconcileLease).not.toHaveBeenCalled();
+  });
+
+  it('kunci dilepas walau lari melempar galat', async () => {
+    repo.listScheduledSessions.mockRejectedValue(new Error('db down'));
+    await expect(reconcilePackageSessions(NOW)).rejects.toThrow('db down');
+    expect(repo.releaseReconcileLease).toHaveBeenCalledWith('tok');
   });
 });
 

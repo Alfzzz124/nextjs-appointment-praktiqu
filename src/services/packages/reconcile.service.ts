@@ -18,6 +18,9 @@ import { logging } from '@/lib/logging';
 import {
   PURCHASE_STATUS,
   SESSION_QUOTA_STATUS,
+  acquireReconcileLease,
+  listActivePurchasesNeedingConfirmation,
+  releaseReconcileLease,
   findPaidOrderForPurchase,
   listScheduledSessions,
   listScheduledSessionsOfCancelledPurchases,
@@ -30,6 +33,7 @@ import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
 import { unpaidBookingTtlMinutes } from '@/services/public/unpaid-booking';
 import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
 import { settlePackageSession } from './session-hooks';
+import { applyPaidSideEffectsPackage } from './paid.service';
 import { cancelPurchaseIfUnpaid } from './unpaid';
 
 export type ReconcileResult = {
@@ -40,8 +44,17 @@ export type ReconcileResult = {
   /** Sesi milik pembelian cancelled yang dikembalikan ke kuota oleh sapuan ini. */
   cancelledSwept: number;
   unpaidCancelled: number;
+  /** Pembelian aktif yang email konfirmasinya diulang (applyPaidSideEffectsPackage). */
+  confirmationsRetried: number;
+  /** Sesi di main loop yang janjinya hilang di KiviCare. */
+  skipped: number;
   failed: number;
+  /** Terisi bila lari ini tidak jalan karena lari lain masih memegang kunci. */
+  lockedOut?: true;
 };
+
+// Lease cukup panjang untuk lari terlama (batch 500 + panggilan plugin), dan basi sendiri bila proses mati.
+const LOCK_TTL_MS = 30 * 60_000;
 
 const BATCH = 500;
 const STALE_GRACE_MINUTES = 15;
@@ -99,7 +112,41 @@ async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Prom
   }
 }
 
+async function retryConfirmations(result: ReconcileResult, now: Date): Promise<void> {
+  for (const purchaseId of await listActivePurchasesNeedingConfirmation(100)) {
+    try {
+      const order = await findPaidOrderForPurchase(purchaseId);
+      if (!order) continue;
+      await applyPaidSideEffectsPackage(order, { justPaid: false }, now);
+      result.confirmationsRetried += 1;
+    } catch (err) {
+      result.failed += 1;
+      await logging.error('package: mengulang konfirmasi pembelian gagal', err, { resource: 'package_purchase', resourceId: purchaseId });
+    }
+  }
+}
+
+/** Satu lari sekaligus: lihat acquireReconcileLease untuk alasan memilih lease di DB, bukan GET_LOCK. */
 export async function reconcilePackageSessions(now: Date = new Date()): Promise<ReconcileResult> {
+  const token = await acquireReconcileLease(now, LOCK_TTL_MS);
+  if (!token) {
+    await logging.warn('package: rekonsiliasi dilewati, lari lain masih berjalan', { resource: 'package_purchase' });
+    return { ...emptyResult(), lockedOut: true };
+  }
+  try {
+    return await runReconcile(now);
+  } finally {
+    await releaseReconcileLease(token).catch((err) =>
+      logging.error('package: melepas kunci rekonsiliasi gagal (basi sendiri setelah 30 menit)', err, { resource: 'package_purchase' }),
+    );
+  }
+}
+
+const emptyResult = (): ReconcileResult => ({
+  checked: 0, returned: 0, consumed: 0, confirmed: 0, cancelledSwept: 0, unpaidCancelled: 0, confirmationsRetried: 0, skipped: 0, failed: 0,
+});
+
+async function runReconcile(now: Date): Promise<ReconcileResult> {
   const result: ReconcileResult = {
     checked: 0,
     returned: 0,
@@ -107,14 +154,15 @@ export async function reconcilePackageSessions(now: Date = new Date()): Promise<
     confirmed: 0,
     cancelledSwept: 0,
     unpaidCancelled: 0,
+    confirmationsRetried: 0,
+    skipped: 0,
     failed: 0,
   };
 
   // Sesi milik pembelian cancelled ditangani sapuan khusus di bawah: aturan batas waktu bisa
   // menghitungnya consumed, padahal pembelian yang batal tidak pernah memakai kuota.
-  const scheduled = (await listScheduledSessions(BATCH)).filter(
-    (s) => s.purchaseItem.purchase.status !== PURCHASE_STATUS.CANCELLED,
-  );
+  // (Disaring di SQL oleh listScheduledSessions.)
+  const scheduled = await listScheduledSessions(BATCH);
   const rows = new Map(
     (scheduled.length > 0 ? await listSessionsByIds(scheduled.map((s) => Number(s.appointmentId))) : []).map((r) => [r.id, r]),
   );
@@ -123,7 +171,15 @@ export async function reconcilePackageSessions(now: Date = new Date()): Promise<
   for (const s of scheduled) {
     const id = Number(s.appointmentId);
     const row = rows.get(id);
-    if (!row) continue;
+    if (!row) {
+      result.skipped += 1;
+      await logging.warn('package: sesi paket tanpa janji di KiviCare — dilewati', {
+        resource: 'session',
+        resourceId: String(id),
+        metadata: { purchaseId: s.purchaseItem.purchaseId },
+      });
+      continue;
+    }
     result.checked += 1;
     try {
       if (row.status === SESSION_STATUS.CANCELLED) {
@@ -149,6 +205,13 @@ export async function reconcilePackageSessions(now: Date = new Date()): Promise<
   } catch (err) {
     result.failed += 1;
     await logging.error('package: sapuan pembelian batal gagal', err, { resource: 'package_purchase' });
+  }
+
+  try {
+    await retryConfirmations(result, now);
+  } catch (err) {
+    result.failed += 1;
+    await logging.error('package: pengulangan konfirmasi gagal', err, { resource: 'package_purchase' });
   }
 
   const ttl = unpaidBookingTtlMinutes();
