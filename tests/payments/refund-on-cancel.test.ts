@@ -320,3 +320,9 @@ describe('the mail', () => {
     expect(buildRefundOnCancelEmail(row, PSIKOLOG, null, 'Admin').html).not.toContain('<b>x</b>');
   });
 });
+
+// Paket sesi (fase 2): jalur ini kini bertanya "sesi paket?" — di tes ini selalu bukan.
+vi.mock('@/services/packages/session-hooks', () => ({
+  isPackageAppointmentSafe: async () => false,
+  settlePackageSessionSafe: async () => null,
+}));

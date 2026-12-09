@@ -240,3 +240,9 @@ describe('kail di createSession', () => {
     expect(schedule.syncSessionReminders).toHaveBeenCalledWith(readback);
   });
 });
+
+// Paket sesi (fase 2): jalur ini kini bertanya "sesi paket?" — di tes ini selalu bukan.
+vi.mock('@/services/packages/session-hooks', () => ({
+  isPackageAppointmentSafe: async () => false,
+  settlePackageSessionSafe: async () => null,
+}));

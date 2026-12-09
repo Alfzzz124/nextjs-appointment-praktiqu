@@ -333,3 +333,9 @@ describe('the USD figure shown is the USD figure charged', () => {
     expect(taxedPrices).not.toContain(LIST_PRICE_IDR);
   });
 });
+
+// Paket sesi (fase 2): jalur ini kini bertanya "sesi paket?" — di tes ini selalu bukan.
+vi.mock('@/services/packages/session-hooks', () => ({
+  isPackageAppointmentSafe: async () => false,
+  settlePackageSessionSafe: async () => null,
+}));

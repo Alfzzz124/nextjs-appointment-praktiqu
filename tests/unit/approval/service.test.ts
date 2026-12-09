@@ -841,3 +841,29 @@ describe('views', () => {
     expect(Object.keys(view!).sort()).toEqual(['decidedAt', 'isOverdue', 'refundStatus', 'requestedAt', 'state']);
   });
 });
+
+// ── Paket sesi (spec 2026-12-08 §4): penolakan mengembalikan kuota, bukan uang ──
+const paketHooks = vi.hoisted(() => ({
+  isPackageAppointmentSafe: vi.fn(async () => false),
+  settlePackageSessionSafe: vi.fn(async () => null),
+}));
+vi.mock('@/services/packages/session-hooks', () => paketHooks);
+
+describe('rejectAwaiting untuk sesi paket', () => {
+  it('klaim tanpa refund, kuota dikembalikan, email tanpa janji refund', async () => {
+    paketHooks.isPackageAppointmentSafe.mockResolvedValueOnce(true);
+    clinics.findClinicById.mockResolvedValue({ name: 'Klinik Sehat', email: 'klinik@sehat.test', telephone: null });
+
+    await rejectAwaiting({ actor: PSIKOLOG as never, actorWpUserId: 34, row: row(), reason: 'x', now: NOW });
+
+    expect(store.claimDecision).toHaveBeenCalledWith(
+      7,
+      { state: 'REJECTED', decidedBy: 'u_psi', decidedAt: NOW, rejectReason: 'x' },
+      { refundOwed: false },
+    );
+    expect(paketHooks.settlePackageSessionSafe).toHaveBeenCalledWith(7, 'rejected', NOW);
+    const sent = email.sendEmail.mock.calls[0][0] as { text: string };
+    expect(sent.text).toContain('kembali ke kuota paket Anda');
+    expect(sent.text).not.toContain('dikembalikan oleh');
+  });
+});

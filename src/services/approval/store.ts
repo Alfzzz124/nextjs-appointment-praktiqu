@@ -102,7 +102,15 @@ export type Decision =
  * AWAITING: someone else decided first, and this caller must not touch the appointment.
  * A rejection or a cancellation leaves money to return, so it marks the refund NEEDED.
  */
-export async function claimDecision(appointmentId: number, d: Decision): Promise<boolean> {
+export async function claimDecision(
+  appointmentId: number,
+  d: Decision,
+  opts: { refundOwed?: boolean } = {},
+): Promise<boolean> {
+  // Sesi paket (spec 2026-12-08 §4): uangnya melekat pada pembelian, jadi menolak atau
+  // membatalkannya tidak meninggalkan refund untuk janji ini.
+  const refund =
+    d.state === APPROVAL_STATE.APPROVED || opts.refundOwed === false ? REFUND_STATUS.NONE : REFUND_STATUS.NEEDED;
   const { count } = await prisma.sessionApproval.updateMany({
     where: { appointmentId: BigInt(appointmentId), state: APPROVAL_STATE.AWAITING },
     data: {
@@ -110,7 +118,7 @@ export async function claimDecision(appointmentId: number, d: Decision): Promise
       decidedAt: d.decidedAt,
       decidedBy: d.decidedBy,
       rejectReason: d.state === APPROVAL_STATE.REJECTED ? d.rejectReason : null,
-      refundStatus: d.state === APPROVAL_STATE.APPROVED ? REFUND_STATUS.NONE : REFUND_STATUS.NEEDED,
+      refundStatus: refund,
     },
   });
   return count === 1;
@@ -145,6 +153,7 @@ export async function cancelApproved(
   appointmentId: number,
   now: Date,
   decidedBy: string | null = null,
+  refundOwed = true,
 ): Promise<boolean> {
   const { count } = await prisma.sessionApproval.updateMany({
     where: { appointmentId: BigInt(appointmentId), state: APPROVAL_STATE.APPROVED },
@@ -153,7 +162,7 @@ export async function cancelApproved(
       decidedAt: now,
       decidedBy,
       rejectReason: null,
-      refundStatus: REFUND_STATUS.NEEDED,
+      refundStatus: refundOwed ? REFUND_STATUS.NEEDED : REFUND_STATUS.NONE,
     },
   });
   return count === 1;
