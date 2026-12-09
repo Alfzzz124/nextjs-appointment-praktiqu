@@ -2166,6 +2166,7 @@ model PackagePurchase {
   cancelReason      String?   @db.VarChar(40)
   scheduleTokenHash String    @unique @db.Char(64)
   refundAmount      Decimal?  @db.Decimal(12, 2)
+  confirmationSentAt DateTime?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 

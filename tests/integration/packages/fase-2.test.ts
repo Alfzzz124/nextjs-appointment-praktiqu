@@ -118,6 +118,14 @@ describe('SQL fase 2', () => {
     expect(cols).toHaveLength(1);
   });
 
+  it('package_purchases punya kolom confirmationSentAt (datetime NULL)', async () => {
+    const cols = await prisma.$queryRawUnsafe<Array<{ IS_NULLABLE: string; DATA_TYPE: string }>>(
+      `SELECT IS_NULLABLE, DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'package_purchases' AND COLUMN_NAME = 'confirmationSentAt'`,
+    );
+    expect(cols).toHaveLength(1);
+    expect(cols[0].IS_NULLABLE).toBe('YES');
+  });
+
   it('kunci idempotency menyimpan lalu me-replay pembelian paket', async () => {
     const key = `paket-uji-${BASE}`;
     await prisma.bookingIdempotencyKey.deleteMany({ where: { key } });

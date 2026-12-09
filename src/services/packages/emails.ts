@@ -11,6 +11,8 @@ export type PackageConfirmationInput = {
   packageName: string;
   professionalName: string;
   sessions: { serviceName: string; tanggal: string; jam: string }[];
+  /** Sesi yang masih ditahan menunggu persetujuan psikolog (belum terjadwal). */
+  awaitingApproval?: { serviceName: string; tanggal: string; jam: string }[];
   /** Sesi yang masih bisa dijadwalkan. */
   remaining: number;
   /** Tanggal kedaluwarsa yang sudah diformat, atau null (tanpa batas). */
@@ -29,6 +31,16 @@ export function buildPackageConfirmationEmail(f: PackageConfirmationInput, langu
   const list = f.sessions.map((s) =>
     en ? `${s.serviceName}: ${s.tanggal}, ${s.jam} (clinic time)` : `${s.serviceName}: ${s.tanggal}, pukul ${s.jam} (waktu klinik)`,
   );
+  const waiting = f.awaitingApproval ?? [];
+  const waitHead = waiting.length === 0 ? null : en ? 'Awaiting psychologist approval:' : 'Menunggu persetujuan psikolog:';
+  const waitList = waiting.map((s) =>
+    en ? `${s.serviceName}: ${s.tanggal}, ${s.jam} (clinic time)` : `${s.serviceName}: ${s.tanggal}, pukul ${s.jam} (waktu klinik)`,
+  );
+  const waitNote = waitHead
+    ? en
+      ? 'These sessions are not confirmed yet. We will email you once the psychologist responds.'
+      : 'Sesi ini belum pasti. Kami akan mengabari Anda lewat email setelah psikolog menanggapi.'
+    : null;
   const rest =
     f.remaining > 0
       ? en
@@ -54,6 +66,8 @@ export function buildPackageConfirmationEmail(f: PackageConfirmationInput, langu
     hello,
     intro,
     head ? [head, ...list.map((l) => `- ${l}`)].join('\n') : null,
+    waitHead ? [waitHead, ...waitList.map((l) => `- ${l}`)].join('\n') : null,
+    waitNote,
     rest,
     valid,
     cancel,
@@ -68,6 +82,8 @@ export function buildPackageConfirmationEmail(f: PackageConfirmationInput, langu
     p(hello),
     p(intro),
     head ? `${p(head)}\n<ul>\n${list.map((l) => `  <li>${escapeHtml(l)}</li>`).join('\n')}\n</ul>` : null,
+    waitHead ? `${p(waitHead)}\n<ul>\n${waitList.map((l) => `  <li>${escapeHtml(l)}</li>`).join('\n')}\n</ul>` : null,
+    waitNote ? p(waitNote) : null,
     p(rest),
     valid ? p(valid) : null,
     p(cancel),
@@ -94,7 +110,7 @@ export function buildPurchasePaidAfterCancelEmail(f: {
     `Halo ${f.name},`,
     `${f.clientName} membayar paket ${f.packageName} setelah pembeliannya dibatalkan (tidak dibayar tepat waktu). Uangnya sudah masuk, tetapi paketnya tetap batal, jadi pembayaran ini perlu dikembalikan ke klien.`,
     `Jumlah: ${f.amount}. Order WooCommerce #${f.wcOrderId} (${f.gateway}). Id pembelian: ${f.purchaseId}.`,
-    'Proses pengembaliannya secara manual seperti refund lain. Daftar refund paket di dasbor menyusul di fase berikutnya.',
+    'Proses pengembaliannya secara manual seperti refund lain.',
   ];
   return {
     subject: `Pembayaran masuk untuk paket yang sudah dibatalkan: ${f.clientName}`,

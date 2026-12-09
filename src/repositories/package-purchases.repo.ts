@@ -250,3 +250,12 @@ export async function findPaidOrderForPurchase(purchaseId: string): Promise<Paym
     orderBy: [{ paidAt: 'desc' }, { createdAt: 'desc' }],
   });
 }
+
+/** Email konfirmasi dicatat terkirim sekali; update bersyarat supaya dua proses tidak saling menimpa. */
+export async function markConfirmationSent(purchaseId: string, at: Date): Promise<boolean> {
+  const { count } = await prisma.packagePurchase.updateMany({
+    where: { id: purchaseId, confirmationSentAt: null },
+    data: { confirmationSentAt: at },
+  });
+  return count === 1;
+}

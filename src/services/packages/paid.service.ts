@@ -8,8 +8,10 @@
  *     hari terakhir masa berlaku (zona klinik).
  *   - Setiap janji awal yang masih PENDING diproses seperti booking lunas (confirmPackageAppointment).
  *     Janji yang sudah dibatalkan diselesaikan sebagai sesi kuota.
- *   - Email konfirmasi paket dengan tautan penjadwalan, HANYA oleh pemanggil yang mengaktifkan.
- *   - Uang masuk untuk pembelian yang sudah cancelled → refund ditandai dan admin klinik disurati.
+ *   - Email konfirmasi paket dengan tautan penjadwalan: dikirim oleh pemanggil mana pun selama
+ *     package_purchases.confirmationSentAt masih NULL, dan hanya ditandai setelah terkirim.
+ *   - Uang masuk untuk pembelian yang sudah cancelled → refund ditandai dan admin klinik disurati
+ *     (idempoten lewat refundAmount IS NULL, jadi aman diulang).
  */
 import { Prisma, type PaymentOrder } from '@prisma/client';
 import { sendEmail } from '@/lib/email';
@@ -23,6 +25,7 @@ import {
   SESSION_QUOTA_STATUS,
   activatePurchase,
   findPurchase,
+  markConfirmationSent,
   markRefundOwed,
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
@@ -81,25 +84,36 @@ export async function sendPackageConfirmation(purchaseId: string, now: Date = ne
     const doctor = await findDoctorById(purchase.doctorId);
     const tz = doctor?.timezone || DEFAULT_TIMEZONE;
     const language = await findPatientLanguage(Number(purchase.patientId));
-    const sessions = view.sessions
-      .filter((s) => s.status === SESSION_QUOTA_STATUS.SCHEDULED && s.date && s.startTime)
-      .map((s) => {
-        const w = formatWaktu(buildUtcDateTime(s.date!, toMinutes(s.startTime!), tz), tz, language);
-        return { serviceName: s.serviceName, tanggal: w.tanggal, jam: w.jam };
-      });
+    const scheduledRows = view.sessions.filter((s) => s.status === SESSION_QUOTA_STATUS.SCHEDULED && s.date && s.startTime);
+    const fmt = (s: (typeof scheduledRows)[number]) => {
+      const w = formatWaktu(buildUtcDateTime(s.date!, toMinutes(s.startTime!), tz), tz, language);
+      return { serviceName: s.serviceName, tanggal: w.tanggal, jam: w.jam };
+    };
+    // Janji PENDING milik pembelian aktif = ditahan untuk persetujuan psikolog, belum terjadwal.
+    const held = (s: (typeof scheduledRows)[number]) => s.appointmentStatus === SESSION_STATUS.PENDING;
+    const sessions = scheduledRows.filter((s) => !held(s)).map(fmt);
+    const awaitingApproval = scheduledRows.filter(held).map(fmt);
     const built = buildPackageConfirmationEmail(
       {
         clientName: contact.name,
         packageName: view.packageName,
         professionalName: view.professionalName,
         sessions,
+        awaitingApproval,
         remaining: view.items.reduce((n, i) => n + i.remaining, 0),
         expiresOn: purchase.expiresAt ? formatWaktu(purchase.expiresAt, tz, language).tanggal : null,
         link: `${getPublicAppUrl()}/paket/${scheduleTokenFor(purchase.id)}`,
       },
       language,
     );
-    await sendEmail({ to: contact.email, subject: built.subject, html: built.html, text: built.text, template: 'package_confirmation' });
+    const sent = await sendEmail({ to: contact.email, subject: built.subject, html: built.html, text: built.text, template: 'package_confirmation' });
+    if (sent && sent.ok === false) {
+      await logging.error('package: email konfirmasi paket ditolak pengirim', sent, { resource: 'package_purchase', resourceId: purchaseId });
+      return;
+    }
+    // Ditandai hanya setelah terkirim; gagal kirim membiarkannya NULL supaya panggilan berikutnya mengulang.
+    // Proses yang mati di antara kirim dan tanda ini mengirim satu email dobel: diterima.
+    await markConfirmationSent(purchaseId, now);
   } catch (err) {
     await logging.error('package: email konfirmasi paket gagal', err, { resource: 'package_purchase', resourceId: purchaseId });
   }
@@ -157,14 +171,16 @@ export async function applyPaidSideEffectsPackage(
   if (!purchase) return;
 
   if (purchase.status === PURCHASE_STATUS.CANCELLED) {
-    if (opts.justPaid) await recordPurchasePaidAfterCancel(purchase, order, now);
+    // Di fase 2 satu-satunya jalur batal adalah cancelPendingPurchase, jadi pembelian batal dengan
+    // order lunas selalu pembayaran-setelah-batal. Tanpa gerbang justPaid: bila proses mati setelah
+    // markPaid, polling/rekonsiliasi berikutnya tetap mencatatnya (markRefundOwed idempoten).
+    await recordPurchasePaidAfterCancel(purchase, order, now);
     return;
   }
 
-  let activated = false;
   if (purchase.status === PURCHASE_STATUS.PENDING_PAYMENT) {
     const doctor = await findDoctorById(purchase.doctorId);
-    activated = await activatePurchase(
+    const activated = await activatePurchase(
       purchase.id,
       now,
       expiresAtFor(now, purchase.validityDays, doctor?.timezone || DEFAULT_TIMEZONE),
@@ -180,5 +196,7 @@ export async function applyPaidSideEffectsPackage(
 
   await jobs.cancel({ hook: 'praktiqu_payment_auto_cancel', args: { wcOrderId: order.wcOrderId } });
   await confirmScheduledSessions(purchase, order, now);
-  if (activated) await sendPackageConfirmation(purchase.id, now);
+  // Pembelian aktif yang konfirmasinya belum terkirim (termasuk karena proses sebelumnya terhenti).
+  const current = purchase.status === PURCHASE_STATUS.ACTIVE ? purchase : await findPurchase(purchase.id);
+  if (current && !current.confirmationSentAt) await sendPackageConfirmation(purchase.id, now);
 }

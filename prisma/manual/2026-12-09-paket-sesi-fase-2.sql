@@ -8,3 +8,9 @@
 
 ALTER TABLE `booking_idempotency_keys`
   ADD COLUMN `packagePurchaseId` varchar(191) NULL;
+
+-- Email konfirmasi paket terkirim: dicatat supaya proses yang terhenti sesudah aktivasi tetap
+-- mengirimnya pada polling/webhook/rekonsiliasi berikutnya. NULL = belum terkirim.
+-- (MariaDB produksi boleh memakai: ADD COLUMN IF NOT EXISTS.)
+ALTER TABLE `package_purchases`
+  ADD COLUMN `confirmationSentAt` datetime(3) NULL;
