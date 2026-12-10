@@ -5,7 +5,8 @@
  *
  *   consumed: check-out; dibatalkan setelah batas waktu (termasuk KiviCare membatalkan janji
  *             yang tidak di-check-in setelah jamnya lewat).
- *   returned: dibatalkan sebelum batas waktu, atau ditolak psikolog.
+ *   returned: dibatalkan sebelum batas waktu, dibatalkan selagi menunggu persetujuan psikolog,
+ *             atau ditolak psikolog.
  *
  * Varian *Safe tidak pernah melempar: jalur pemanggilnya (batal, tolak) sudah terjadi, dan
  * pembukuan kuota yang gagal disusul rekonsiliasi per jam.
@@ -19,9 +20,11 @@ import {
   isPackageAppointment,
   resolveSession,
 } from '@/repositories/package-purchases.repo';
+import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
 import { isBeforeCancelCutoff } from './policy';
 
-export type SettleEvent = 'cancelled' | 'rejected' | 'checked_out';
+/** 'cancelled_unactivated': janji batal sebelum pembeliannya lunas; sesi itu tidak pernah memakai kuota. */
+export type SettleEvent = 'cancelled' | 'cancelled_unactivated' | 'rejected' | 'checked_out';
 export type SettledStatus = 'consumed' | 'returned';
 
 export async function settlePackageSession(
@@ -34,8 +37,12 @@ export async function settlePackageSession(
 
   let next: SettledStatus;
   if (event === 'checked_out') next = 'consumed';
-  else if (event === 'rejected') next = 'returned';
-  else {
+  else if (event === 'rejected' || event === 'cancelled_unactivated') next = 'returned';
+  else if ((await findApproval(appointmentId))?.state === APPROVAL_STATE.AWAITING) {
+    // Ditahan untuk persetujuan psikolog dan belum pernah terkonfirmasi: sesinya tidak pernah
+    // terjadi, sama seperti ditolak. Pemanggil harus menyelesaikan SEBELUM menutup persetujuannya.
+    next = 'returned';
+  } else {
     const row = await findSessionById(appointmentId);
     const before =
       !!row?.slotDate &&

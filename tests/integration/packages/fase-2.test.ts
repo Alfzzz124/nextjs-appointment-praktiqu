@@ -10,7 +10,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
-import { acquireReconcileLease, releaseReconcileLease, listActivePurchasesNeedingConfirmation, markConfirmationSent, activatePurchase, insertPurchase, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase } from '@/repositories/package-purchases.repo';
+import { acquireReconcileLease, releaseReconcileLease, listActivePurchasesNeedingConfirmation, markConfirmationSent, activatePurchase, insertPurchase, listScheduledSessions, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase } from '@/repositories/package-purchases.repo';
 import { getRevenueChart, getStatistics } from '@/services/billing/dashboard.service';
 import { claimIdempotencyKey, completeIdempotencyKeyForPurchase } from '@/services/public/booking-idempotency.service';
 
@@ -20,6 +20,8 @@ const C = BigInt(BASE + 2);
 
 async function wipe() {
   assertTestDb();
+  await prisma.sessionApproval.deleteMany({ where: { doctorWpUserId: D } });
+  await prisma.$executeRawUnsafe('DELETE FROM wp_kc_appointments WHERE doctor_id = ?', Number(D));
   await prisma.paymentOrder.deleteMany({ where: { wcOrderId: { gte: BASE, lt: END } } });
   await prisma.packagePurchase.deleteMany({ where: { doctorId: { gte: BigInt(BASE), lt: BigInt(END) } } });
   await prisma.servicePackage.deleteMany({ where: { doctorId: { gte: BigInt(BASE), lt: BigInt(END) } } });
@@ -99,6 +101,8 @@ describe('kunci kuota', () => {
 describe('listScheduledSessionsOfCancelledPurchases', () => {
   it('hanya sesi scheduled milik pembelian cancelled', async () => {
     const p = await purchaseWith([{ quantity: 2, allocatedAmount: '750000', allocatedLast: '750000' }]);
+    await appointment(BASE + 71, 0);
+    await appointment(BASE + 72, 0);
     const a = await recordSession({ purchaseItemId: p.items[0].id, appointmentId: BASE + 71, origin: 'checkout', openStatuses: ['pending_payment'] });
     const b = await recordSession({ purchaseItemId: p.items[0].id, appointmentId: BASE + 72, origin: 'checkout', openStatuses: ['pending_payment'] });
     expect(a.ok && b.ok).toBe(true);
@@ -109,6 +113,48 @@ describe('listScheduledSessionsOfCancelledPurchases', () => {
     expect(await cancelPendingPurchase(p.id, 'unpaid', new Date())).toBe(true);
     const rows = (await listScheduledSessionsOfCancelledPurchases(1000)).filter((r) => r.purchaseId === p.id);
     expect(rows).toEqual([{ appointmentId: BigInt(BASE + 71), purchaseItemId: p.items[0].id, purchaseId: p.id }]);
+  });
+});
+
+async function appointment(id: number, status: number) {
+  await prisma.$executeRawUnsafe(
+    `INSERT INTO wp_kc_appointments
+       (id, clinic_id, doctor_id, patient_id, appointment_start_date, appointment_start_time,
+        appointment_end_date, appointment_end_time, appointment_timezone, visit_type, status, created_at)
+     VALUES (?, ?, ?, ?, '2026-12-20', '09:00:00', '2026-12-20', '10:00:00', 'Asia/Jakarta', 'in_clinic', ?, NOW())`,
+    id, Number(C), Number(D), BASE + 20, status,
+  );
+}
+
+describe('jendela rekonsiliasi hanya berisi janji yang butuh tindakan', () => {
+  it('listScheduledSessions melewati BOOKED/CHECK_IN dan pembelian cancelled; sapuan melewati janji ditahan dan berjalan', async () => {
+    const p = await purchaseWith([{ quantity: 6, allocatedAmount: '250000', allocatedLast: '250000' }]);
+    const statuses: Record<number, number> = { 301: 1, 302: 4, 303: 0, 304: 3, 305: 2, 306: 2 };
+    const made: Record<number, string> = {};
+    for (const [off, st] of Object.entries(statuses)) {
+      const id = BASE + Number(off);
+      await appointment(id, st);
+      const r = await recordSession({ purchaseItemId: p.items[0].id, appointmentId: id, origin: 'checkout', openStatuses: ['pending_payment'] });
+      expect(r.ok).toBe(true);
+      if (r.ok) made[Number(off)] = r.session.id;
+    }
+    const mine = async () =>
+      (await listScheduledSessions(100000)).filter((r) => r.purchaseItem.purchaseId === p.id).map((r) => Number(r.appointmentId) - BASE).sort();
+    // BOOKED (301) dan CHECK_IN (302) bukan urusan rekonsiliasi; CANCELLED/CHECK_OUT/PENDING ya.
+    expect(await mine()).toEqual([303, 304, 305, 306]);
+
+    // Pembelian cancelled keluar dari daftar utama dan masuk sapuan.
+    await prisma.sessionApproval.create({
+      data: { appointmentId: BigInt(BASE + 305), doctorWpUserId: D, clinicId: C, state: 'AWAITING', requestedAt: new Date() },
+    });
+    expect(await cancelPendingPurchase(p.id, 'unpaid', new Date())).toBe(true);
+    expect(await mine()).toEqual([]);
+    const swept = (await listScheduledSessionsOfCancelledPurchases(100000))
+      .filter((r) => r.purchaseId === p.id)
+      .map((r) => Number(r.appointmentId) - BASE)
+      .sort();
+    // CHECK_IN (302), CHECK_OUT (304), dan PENDING yang ditahan (305) tidak ikut.
+    expect(swept).toEqual([301, 303, 306]);
   });
 });
 

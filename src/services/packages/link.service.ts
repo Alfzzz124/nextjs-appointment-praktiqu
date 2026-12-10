@@ -183,20 +183,27 @@ export async function scheduleFromLink(
   } catch (err) {
     try {
       await cancelPackageAppointment(created.id, null, now);
-    } catch {
-      // galat asli lebih penting; rekonsiliasi per jam menangkap janji tanpa baris kuota
+    } catch (cancelErr) {
+      // Galat asli yang dilempar. Rekonsiliasi per jam TIDAK menangkap janji tanpa baris kuota
+      // (ia hanya berjalan dari baris kuota), jadi janji yatim ini harus terlihat di log.
+      await logging.error('package: janji yatim (tanpa baris kuota) gagal dibatalkan, perlu dibersihkan manual', cancelErr, {
+        resource: 'session',
+        resourceId: String(created.id),
+        metadata: { appointmentId: created.id, purchaseId: p.id },
+      });
     }
     throw err;
   }
   if (!rec.ok) {
     // Tab lain mengambil kuota terakhir di antara pemeriksaan dan transaksi: lepas janji ini.
-    // Gagal melepas tidak boleh mengubah 409 jadi 500; rekonsiliasi per jam menangkap sisanya.
+    // Gagal melepas tidak boleh mengubah 409 jadi 500. Rekonsiliasi per jam tidak menangkap janji tanpa
+    // baris kuota, jadi kegagalannya dicatat (level error, dengan id janji) untuk dibersihkan manual.
     try {
       await cancelPackageAppointment(created.id, null, now);
     } catch (err) {
-      await logging.error('package: melepas janji setelah kuota habis gagal', err, {
-        resource: 'package_purchase',
-        resourceId: p.id,
+      await logging.error('package: melepas janji setelah kuota habis gagal; janji yatim perlu dibersihkan manual', err, {
+        resource: 'session',
+        resourceId: String(created.id),
         metadata: { appointmentId: created.id, purchaseId: p.id },
       });
     }

@@ -75,7 +75,7 @@ eval "$(node -e 'const u=new URL(require("fs").readFileSync(".env.test.local","u
 docker exec -i -e MYSQL_PWD="$DBP" praktiqu-mysql mysql -u"$DBU" wordpress-praktiqu-test < prisma/manual/2026-12-09-paket-sesi-fase-2.sql
 ```
 
-Kalau SQL ini diterapkan untuk kedua kalinya, ia gagal dengan "Duplicate column". Itu aman diabaikan.
+Kalau SQL ini diterapkan untuk kedua kalinya, ia berhenti di galat "Duplicate column" pertama dan `ALTER` sesudahnya tidak jalan. Periksa tiap kolom (`SHOW COLUMNS`) dan jalankan hanya `ALTER` yang kolomnya belum ada.
 
 **BE, gerbang:** `npx tsc --noEmit` harus 0 error (baseline 0), dan `npm run openapi:check` harus up to date.
 
@@ -3015,7 +3015,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 -- Terapkan manual per lingkungan, SEBELUM backend fase 2 live:
 --   mysql -u <user> -p <database> < prisma/manual/2026-12-09-paket-sesi-fase-2.sql
 --
--- Tidak idempoten di MySQL 8: menjalankannya kedua kali gagal dengan "Duplicate column", dan itu aman.
+-- Tidak idempoten di MySQL 8: klien mysql berhenti di galat "Duplicate column" pertama, sehingga ALTER
+-- berikutnya tidak jalan. Periksa tiap kolom dan jalankan hanya ALTER yang kolomnya belum ada.
 
 ALTER TABLE `booking_idempotency_keys`
   ADD COLUMN `packagePurchaseId` varchar(191) NULL;
@@ -6931,7 +6932,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ## Rilis fase 2 (urutan wajib)
 
-1. **SQL fase 2 di produksi** (Hostinger, `ssh praktiqu-hostinger`; matikan Cloudflare WARP dulu): `mysql … < prisma/manual/2026-12-09-paket-sesi-fase-2.sql`, lalu `SHOW COLUMNS FROM booking_idempotency_keys LIKE 'packagePurchaseId';` harus satu baris.
+1. **SQL fase 2 di produksi** (Hostinger, `ssh praktiqu-hostinger`; matikan Cloudflare WARP dulu): `mysql … < prisma/manual/2026-12-09-paket-sesi-fase-2.sql`, lalu periksa KEDUA kolom, masing-masing harus satu baris:
+   - `SHOW COLUMNS FROM booking_idempotency_keys LIKE 'packagePurchaseId';`
+   - `SHOW COLUMNS FROM package_purchases LIKE 'confirmationSentAt';`
+
+   Kedua kolom WAJIB ada sebelum build BE fase 2 live (kode membacanya). Klien `mysql` berhenti di galat pertama, jadi kalau skrip dijalankan ulang dan gagal "Duplicate column" pada `ALTER` pertama, `ALTER` sesudahnya TIDAK ikut berjalan. Jangan abaikan galatnya: periksa tiap kolom dengan `SHOW COLUMNS` di atas, lalu jalankan hanya `ALTER` untuk kolom yang belum ada.
 2. **Plugin 1.10.0** di WP `api-appointment.praktiqu.com`, lalu periksa versinya di halaman Plugins WP. Plugin harus lebih dulu: tanpa meta paket, webhook pembayaran paket tidak pernah dikirim.
 3. **Merge BE** (cabang `feat/paket-sesi-fase-2`), lalu pastikan build Hostinger benar-benar jalan (memori `hostinger-auto-deploy-skipped-merges`). Periksa dengan:
    - `GET /api/v1/public/professionals/34/packages` → 200;

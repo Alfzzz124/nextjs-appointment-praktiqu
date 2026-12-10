@@ -18,6 +18,7 @@ import {
 import { prisma } from '@/lib/db';
 import { hashScheduleToken, scheduleTokenFor } from '@/lib/public/package-token';
 import { sessionAmount } from '@/services/packages/allocation';
+import { APPOINTMENT_STATUS } from '@/repositories/wp/appointments.repo';
 
 export const PURCHASE_STATUS = {
   PENDING_PAYMENT: 'pending_payment',
@@ -177,36 +178,59 @@ export async function resolveSession(sessionId: string, status: 'consumed' | 're
   return count === 1;
 }
 
+/**
+ * Sesi scheduled yang janjinya butuh tindakan rekonsiliasi (CANCELLED, CHECK_OUT, atau PENDING).
+ * Sesi BOOKED/CHECK_IN berumur panjang tidak ikut, supaya tidak memenuhi jendela `limit`
+ * selamanya. Sesi pembelian cancelled ditangani sapuan khusus; janji yang hilang di KiviCare
+ * tidak ikut (inner join). Join hanya antar tabel aplikasi dan ke wp_kc_appointments lewat id
+ * numerik (tidak ada perbandingan teks, jadi tidak ada galat collation).
+ */
 export async function listScheduledSessions(limit: number): Promise<ScheduledSessionRow[]> {
+  const ids = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT s.id AS id
+      FROM package_purchase_sessions s
+      JOIN package_purchase_items i ON i.id = s.purchaseItemId
+      JOIN package_purchases p ON p.id = i.purchaseId
+      JOIN wp_kc_appointments a ON a.id = s.appointmentId
+     WHERE s.status = ${SESSION_QUOTA_STATUS.SCHEDULED}
+       AND p.status <> ${PURCHASE_STATUS.CANCELLED}
+       AND a.status IN (${APPOINTMENT_STATUS.CANCELLED}, ${APPOINTMENT_STATUS.CHECK_OUT}, ${APPOINTMENT_STATUS.PENDING})
+     ORDER BY s.createdAt ASC
+     LIMIT ${limit}`;
+  if (ids.length === 0) return [];
   return (await prisma.packagePurchaseSession.findMany({
-    // Sesi pembelian cancelled ditangani sapuan khusus; disaring di SQL supaya tidak memakan jendela.
-    where: { status: SESSION_QUOTA_STATUS.SCHEDULED, purchaseItem: { purchase: { status: { not: PURCHASE_STATUS.CANCELLED } } } },
+    where: { id: { in: ids.map((r) => r.id) } },
     include: { purchaseItem: { select: { purchaseId: true, purchase: { select: { status: true } } } } },
     orderBy: { createdAt: 'asc' },
-    take: limit,
   })) as ScheduledSessionRow[];
 }
 
 /**
  * Sesi yang masih scheduled padahal pembeliannya sudah cancelled: pembatalan janji PENDING-nya
- * gagal saat pelepasan. Dipakai rekonsiliasi per jam untuk mencoba lagi.
+ * gagal saat pelepasan. Dipakai rekonsiliasi per jam untuk mencoba lagi. Janji yang sapuan pasti
+ * lewati (CHECK_IN/CHECK_OUT, atau PENDING yang ditahan untuk persetujuan, atau hilang di
+ * KiviCare) disaring di SQL supaya tidak memegang jendela `limit`.
  */
 export async function listScheduledSessionsOfCancelledPurchases(
   limit = 100,
 ): Promise<Array<{ appointmentId: bigint; purchaseItemId: string; purchaseId: string }>> {
-  const rows = await prisma.packagePurchaseSession.findMany({
-    where: {
-      status: SESSION_QUOTA_STATUS.SCHEDULED,
-      purchaseItem: { purchase: { status: PURCHASE_STATUS.CANCELLED } },
-    },
-    select: { appointmentId: true, purchaseItemId: true, purchaseItem: { select: { purchaseId: true } } },
-    orderBy: { createdAt: 'asc' },
-    take: limit,
-  });
+  const rows = await prisma.$queryRaw<Array<{ appointmentId: bigint; purchaseItemId: string; purchaseId: string }>>`
+    SELECT s.appointmentId AS appointmentId, s.purchaseItemId AS purchaseItemId, i.purchaseId AS purchaseId
+      FROM package_purchase_sessions s
+      JOIN package_purchase_items i ON i.id = s.purchaseItemId
+      JOIN package_purchases p ON p.id = i.purchaseId
+      JOIN wp_kc_appointments a ON a.id = s.appointmentId
+      LEFT JOIN session_approvals sa ON sa.appointmentId = s.appointmentId
+     WHERE s.status = ${SESSION_QUOTA_STATUS.SCHEDULED}
+       AND p.status = ${PURCHASE_STATUS.CANCELLED}
+       AND a.status IN (${APPOINTMENT_STATUS.CANCELLED}, ${APPOINTMENT_STATUS.BOOKED}, ${APPOINTMENT_STATUS.PENDING})
+       AND NOT (a.status = ${APPOINTMENT_STATUS.PENDING} AND COALESCE(sa.state, '') IN ('AWAITING', 'APPROVED'))
+     ORDER BY s.createdAt ASC
+     LIMIT ${limit}`;
   return rows.map((r) => ({
-    appointmentId: r.appointmentId,
+    appointmentId: BigInt(r.appointmentId),
     purchaseItemId: r.purchaseItemId,
-    purchaseId: r.purchaseItem.purchaseId,
+    purchaseId: r.purchaseId,
   }));
 }
 

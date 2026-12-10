@@ -118,7 +118,14 @@ describe('scheduleFromLink', () => {
     appts.cancelPackageAppointment.mockRejectedValue(new Error('plugin mati'));
     await expect(scheduleFromLink(TOKEN, input, NOW)).rejects.toMatchObject({ _tag: 'conflict', code: 'quota_exhausted' });
     expect(appts.cancelPackageAppointment).toHaveBeenCalledWith(950, null, NOW);
-    expect(log.logging.error).toHaveBeenCalledWith(expect.any(String), expect.any(Error), expect.objectContaining({ resource: 'package_purchase' }));
+    expect(log.logging.error).toHaveBeenCalledWith(expect.any(String), expect.any(Error), expect.objectContaining({ resource: 'session', resourceId: '950' }));
+  });
+
+  it('recordSession melempar + pembatalan janji gagal: galat asli diteruskan, janji yatim dicatat level error', async () => {
+    repo.recordSession.mockRejectedValue(new Error('deadlock'));
+    appts.cancelPackageAppointment.mockRejectedValue(new Error('plugin mati'));
+    await expect(scheduleFromLink(TOKEN, input, NOW)).rejects.toThrow('deadlock');
+    expect(log.logging.error).toHaveBeenCalledWith(expect.any(String), expect.any(Error), expect.objectContaining({ resource: 'session', resourceId: '950' }));
   });
 
   it('konfirmasi gagal setelah tercatat: tetap berhasil, galat dicatat', async () => {

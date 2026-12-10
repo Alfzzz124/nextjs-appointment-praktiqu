@@ -91,6 +91,30 @@ describe('cancelPurchaseIfUnpaid', () => {
   });
 });
 
+describe('releaseSessions: janji BOOKED dan berjalan', () => {
+  it('BOOKED tanpa persetujuan (mis. staf menandai lunas): dibatalkan lalu kuota kembali', async () => {
+    sessions.listSessionsByIds.mockResolvedValue([{ id: 901, status: 'BOOKED' }]);
+    await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW);
+    expect(appts.cancelPackageAppointment).toHaveBeenCalledWith(901, null, NOW);
+    expect(repo.resolveSession).toHaveBeenCalledWith('s1', 'returned', NOW);
+  });
+  it('BOOKED dengan catatan persetujuan: dibiarkan dengan peringatan', async () => {
+    sessions.listSessionsByIds.mockResolvedValue([{ id: 901, status: 'BOOKED' }]);
+    store.findApprovals.mockResolvedValue(new Map([[901, { state: 'APPROVED' }]]));
+    await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW);
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+    expect(repo.resolveSession).not.toHaveBeenCalled();
+    expect(log.logging.warn).toHaveBeenCalled();
+  });
+  it('CHECK_IN: tidak dibatalkan dan kuota tidak dikembalikan', async () => {
+    sessions.listSessionsByIds.mockResolvedValue([{ id: 901, status: 'CHECK_IN' }]);
+    await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW);
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+    expect(repo.resolveSession).not.toHaveBeenCalled();
+    expect(log.logging.warn).toHaveBeenCalled();
+  });
+});
+
 describe('cancelPurchaseIfUnpaid: kegagalan dan janji ditahan', () => {
   const twoScheduled = () => ({
     id: PUR, status: 'pending_payment',

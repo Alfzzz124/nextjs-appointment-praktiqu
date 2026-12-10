@@ -48,20 +48,25 @@ export async function schedulePackageUnpaidCancel(purchaseId: string, now: Date 
   }
 }
 
-/** Batalkan janji PENDING tanpa catatan persetujuan, lalu kembalikan semua sesi scheduled. */
+/**
+ * Batalkan janji PENDING atau BOOKED (mis. staf menandainya lunas) yang tidak ditahan untuk
+ * persetujuan, lalu kembalikan sesinya; sama dengan sapuan pembelian batal di rekonsiliasi.
+ * Janji yang ditahan atau sudah CHECK_IN/CHECK_OUT dibiarkan scheduled (janji hidup tidak
+ * boleh kehilangan kuotanya).
+ */
 export async function releaseSessions(purchase: PurchaseRow, now: Date): Promise<void> {
   const scheduled = purchase.items.flatMap((i) => i.sessions.filter((s) => s.status === SESSION_QUOTA_STATUS.SCHEDULED));
   if (scheduled.length === 0) return;
   const ids = scheduled.map((s) => Number(s.appointmentId));
   const rows = new Map((await listSessionsByIds(ids)).map((r) => [r.id, r]));
-  // Janji paket yang dibayar dan menunggu psikolog tidak ada pada pembelian yang belum lunas;
+  // Janji paket yang menunggu psikolog tidak ada pada pembelian yang belum lunas;
   // pemeriksaan ini tetap dijaga, sama seperti unpaid-booking.ts.
   const approvals = await findApprovals(ids);
   const failed: number[] = [];
   for (const s of scheduled) {
     const id = Number(s.appointmentId);
     const row = rows.get(id);
-    if (row && row.status === SESSION_STATUS.PENDING) {
+    if (row && (row.status === SESSION_STATUS.PENDING || row.status === SESSION_STATUS.BOOKED)) {
       if (approvals.has(id)) {
         // Janji masih hidup: kuotanya tidak boleh kembali. Sesi dibiarkan scheduled.
         await logging.warn('package: janji ditahan persetujuan, tidak dilepas bersama pembelian', {
@@ -81,6 +86,14 @@ export async function releaseSessions(purchase: PurchaseRow, now: Date): Promise
         failed.push(id);
         continue;
       }
+    } else if (row && row.status !== SESSION_STATUS.CANCELLED) {
+      // CHECK_IN / CHECK_OUT: sesinya benar-benar berjalan; kuotanya tidak dikembalikan.
+      await logging.warn('package: janji pembelian batal sudah berjalan, tidak dilepas', {
+        resource: 'session',
+        resourceId: String(id),
+        metadata: { status: row.status },
+      });
+      continue;
     }
     await resolveSession(s.id, SESSION_QUOTA_STATUS.RETURNED, now);
   }

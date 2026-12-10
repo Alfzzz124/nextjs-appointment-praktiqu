@@ -76,12 +76,18 @@ describe('applyPaidSideEffectsPackage', () => {
     expect(jobsClient.jobs.cancel).toHaveBeenCalledWith({ hook: 'praktiqu_payment_auto_cancel', args: { wcOrderId: 4001 } });
     expect(appts.confirmPackageAppointment).toHaveBeenCalledTimes(1);
     expect(appts.confirmPackageAppointment.mock.calls[0][0]).toMatchObject({ id: 901 });
-    expect(hooks.settlePackageSessionSafe).toHaveBeenCalledWith(902, 'cancelled', NOW);
+    expect(hooks.settlePackageSessionSafe).toHaveBeenCalledWith(902, 'cancelled_unactivated', NOW);
     expect(email.sendEmail).toHaveBeenCalledTimes(1);
     const sent = email.sendEmail.mock.calls[0][0] as { to: string; text: string; template: string };
     expect(sent.to).toBe('ada@contoh.test');
     expect(sent.template).toBe('package_confirmation');
     expect(sent.text).toContain(`https://appointment.praktiqu.test/paket/${scheduleTokenFor(PUR)}`);
+  });
+
+  it('replay setelah aktif: janji batal memakai aturan batas waktu biasa', async () => {
+    repo.findPurchase.mockResolvedValue(purchase('active', new Date()));
+    await applyPaidSideEffectsPackage(ORDER, {}, NOW);
+    expect(hooks.settlePackageSessionSafe).toHaveBeenCalledWith(902, 'cancelled', NOW);
   });
 
   it('pembayaran pertama: konfirmasi ditandai terkirim setelah email', async () => {

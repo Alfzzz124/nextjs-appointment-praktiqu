@@ -4,7 +4,8 @@
 -- Terapkan manual per lingkungan, SEBELUM backend fase 2 live:
 --   mysql -u <user> -p <database> < prisma/manual/2026-12-09-paket-sesi-fase-2.sql
 --
--- Tidak idempoten di MySQL 8: menjalankannya kedua kali gagal dengan "Duplicate column", dan itu aman.
+-- Tidak idempoten di MySQL 8: klien mysql berhenti di galat "Duplicate column" pertama, sehingga ALTER
+-- berikutnya tidak jalan. Periksa tiap kolom dan jalankan hanya ALTER yang kolomnya belum ada.
 
 ALTER TABLE `booking_idempotency_keys`
   ADD COLUMN `packagePurchaseId` varchar(191) NULL;

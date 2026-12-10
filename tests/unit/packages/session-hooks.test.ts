@@ -18,6 +18,11 @@ vi.mock('@/repositories/wp/sessions.repo', async (orig) => ({
   ...(await orig<typeof import('@/repositories/wp/sessions.repo')>()),
   findSessionById: (...a: unknown[]) => sessions.findSessionById(...a),
 }));
+const approvals = vi.hoisted(() => ({ findApproval: vi.fn() }));
+vi.mock('@/services/approval/store', async (orig) => ({
+  ...(await orig<typeof import('@/services/approval/store')>()),
+  findApproval: (...a: unknown[]) => approvals.findApproval(...a),
+}));
 const log = vi.hoisted(() => ({ logging: { audit: vi.fn(), error: vi.fn(), warn: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
 
@@ -30,6 +35,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   repo.resolveSession.mockResolvedValue(true);
   sessions.findSessionById.mockResolvedValue(row);
+  approvals.findApproval.mockResolvedValue(null);
 });
 
 describe('settlePackageSession', () => {
@@ -55,6 +61,24 @@ describe('settlePackageSession', () => {
   it('dibatalkan dalam 24 jam → consumed', async () => {
     repo.findSessionByAppointment.mockResolvedValue(link());
     expect(await settlePackageSession(7, 'cancelled', new Date('2026-12-09T11:00:00+07:00'))).toBe('consumed');
+  });
+  it('ditahan menunggu persetujuan (AWAITING) lalu dibatalkan T-2h → returned', async () => {
+    repo.findSessionByAppointment.mockResolvedValue(link());
+    approvals.findApproval.mockResolvedValue({ state: 'AWAITING' });
+    expect(await settlePackageSession(7, 'cancelled', new Date('2026-12-10T08:00:00+07:00'))).toBe('returned');
+  });
+  it('tidak ditahan (BOOKED, tanpa persetujuan) dibatalkan T-2h → tetap consumed', async () => {
+    repo.findSessionByAppointment.mockResolvedValue(link());
+    expect(await settlePackageSession(7, 'cancelled', new Date('2026-12-10T08:00:00+07:00'))).toBe('consumed');
+  });
+  it('persetujuan APPROVED dibatalkan T-2h → consumed (sudah terkonfirmasi)', async () => {
+    repo.findSessionByAppointment.mockResolvedValue(link());
+    approvals.findApproval.mockResolvedValue({ state: 'APPROVED' });
+    expect(await settlePackageSession(7, 'cancelled', new Date('2026-12-10T08:00:00+07:00'))).toBe('consumed');
+  });
+  it('dibatalkan sebelum pembelian aktif, dalam 24 jam → returned', async () => {
+    repo.findSessionByAppointment.mockResolvedValue(link());
+    expect(await settlePackageSession(7, 'cancelled_unactivated', new Date('2026-12-10T08:00:00+07:00'))).toBe('returned');
   });
   it('sesi yang sudah diselesaikan tidak disentuh', async () => {
     repo.findSessionByAppointment.mockResolvedValue(link('consumed'));

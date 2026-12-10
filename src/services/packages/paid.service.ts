@@ -51,7 +51,9 @@ export async function confirmScheduledSessions(purchase: PurchaseRow, order: Pay
   for (const row of rows) {
     try {
       if (row.status === SESSION_STATUS.CANCELLED) {
-        await settlePackageSessionSafe(row.id, 'cancelled', now);
+        // Dibatalkan sebelum pembelian lunas: kuota tidak pernah terpakai, batas 24 jam tidak berlaku.
+        const unactivated = purchase.status === PURCHASE_STATUS.PENDING_PAYMENT;
+        await settlePackageSessionSafe(row.id, unactivated ? 'cancelled_unactivated' : 'cancelled', now);
         continue;
       }
       const outcome = await confirmPackageAppointment(row, order, now);
