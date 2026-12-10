@@ -867,3 +867,22 @@ describe('rejectAwaiting untuk sesi paket', () => {
     expect(sent.text).not.toContain('dikembalikan oleh');
   });
 });
+
+describe('settleExternal untuk sesi paket', () => {
+  it('dibatalkan di luar aplikasi: kuota diselesaikan SEBELUM persetujuan ditutup', async () => {
+    paketHooks.isPackageAppointmentSafe.mockResolvedValueOnce(true);
+    const order: string[] = [];
+    paketHooks.settlePackageSessionSafe.mockImplementationOnce(async () => { order.push('settle'); return null; });
+    store.claimDecision.mockImplementationOnce(async () => { order.push('close'); return false; });
+
+    await settleExternal(7, SESSION_STATUS.CANCELLED, NOW);
+
+    expect(paketHooks.settlePackageSessionSafe).toHaveBeenCalledWith(7, 'cancelled', NOW);
+    expect(order).toEqual(['settle', 'close']);
+  });
+  it('bukan sesi paket: tidak menyentuh kuota', async () => {
+    paketHooks.settlePackageSessionSafe.mockClear();
+    await settleExternal(7, SESSION_STATUS.CANCELLED, NOW);
+    expect(paketHooks.settlePackageSessionSafe).not.toHaveBeenCalled();
+  });
+});

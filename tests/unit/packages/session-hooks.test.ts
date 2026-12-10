@@ -76,6 +76,10 @@ describe('settlePackageSession', () => {
     approvals.findApproval.mockResolvedValue({ state: 'APPROVED' });
     expect(await settlePackageSession(7, 'cancelled', new Date('2026-12-10T08:00:00+07:00'))).toBe('consumed');
   });
+  it('pembelian masih pending_payment, dibatalkan T-2h (jalur staf/publik/rekonsiliasi) → returned', async () => {
+    repo.findSessionByAppointment.mockResolvedValue({ ...link(), purchaseItem: { purchaseId: 'pur1', purchase: { id: 'pur1', status: 'pending_payment' } } });
+    expect(await settlePackageSession(7, 'cancelled', new Date('2026-12-10T08:00:00+07:00'))).toBe('returned');
+  });
   it('dibatalkan sebelum pembelian aktif, dalam 24 jam → returned', async () => {
     repo.findSessionByAppointment.mockResolvedValue(link());
     expect(await settlePackageSession(7, 'cancelled_unactivated', new Date('2026-12-10T08:00:00+07:00'))).toBe('returned');

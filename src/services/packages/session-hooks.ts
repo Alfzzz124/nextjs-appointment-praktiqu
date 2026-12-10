@@ -15,6 +15,7 @@ import { DEFAULT_TIMEZONE } from '@/lib/time';
 import { logging } from '@/lib/logging';
 import { findSessionById } from '@/repositories/wp/sessions.repo';
 import {
+  PURCHASE_STATUS,
   SESSION_QUOTA_STATUS,
   findSessionByAppointment,
   isPackageAppointment,
@@ -23,7 +24,10 @@ import {
 import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
 import { isBeforeCancelCutoff } from './policy';
 
-/** 'cancelled_unactivated': janji batal sebelum pembeliannya lunas; sesi itu tidak pernah memakai kuota. */
+/**
+ * 'cancelled_unactivated': dipakai jalur yang baru saja mengaktifkan pembelian (confirmScheduledSessions):
+ * saat itu baris pembelian sudah active, jadi status pending_payment tidak lagi terbaca dari DB.
+ */
 export type SettleEvent = 'cancelled' | 'cancelled_unactivated' | 'rejected' | 'checked_out';
 export type SettledStatus = 'consumed' | 'returned';
 
@@ -38,7 +42,10 @@ export async function settlePackageSession(
   let next: SettledStatus;
   if (event === 'checked_out') next = 'consumed';
   else if (event === 'rejected' || event === 'cancelled_unactivated') next = 'returned';
-  else if ((await findApproval(appointmentId))?.state === APPROVAL_STATE.AWAITING) {
+  else if (link.purchaseItem.purchase.status === PURCHASE_STATUS.PENDING_PAYMENT) {
+    // Pembelian belum pernah lunas: sesi ini tidak pernah memakai kuota, berapa pun jaraknya ke jam mulai.
+    next = 'returned';
+  } else if ((await findApproval(appointmentId))?.state === APPROVAL_STATE.AWAITING) {
     // Ditahan untuk persetujuan psikolog dan belum pernah terkonfirmasi: sesinya tidak pernah
     // terjadi, sama seperti ditolak. Pemanggil harus menyelesaikan SEBELUM menutup persetujuannya.
     next = 'returned';

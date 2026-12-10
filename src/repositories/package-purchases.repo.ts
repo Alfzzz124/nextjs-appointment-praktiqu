@@ -192,9 +192,11 @@ export async function listScheduledSessions(limit: number): Promise<ScheduledSes
       JOIN package_purchase_items i ON i.id = s.purchaseItemId
       JOIN package_purchases p ON p.id = i.purchaseId
       JOIN wp_kc_appointments a ON a.id = s.appointmentId
+      LEFT JOIN session_approvals sa ON sa.appointmentId = s.appointmentId
      WHERE s.status = ${SESSION_QUOTA_STATUS.SCHEDULED}
        AND p.status <> ${PURCHASE_STATUS.CANCELLED}
        AND a.status IN (${APPOINTMENT_STATUS.CANCELLED}, ${APPOINTMENT_STATUS.CHECK_OUT}, ${APPOINTMENT_STATUS.PENDING})
+       AND NOT (a.status = ${APPOINTMENT_STATUS.PENDING} AND COALESCE(sa.state, '') = 'AWAITING')
      ORDER BY s.createdAt ASC
      LIMIT ${limit}`;
   if (ids.length === 0) return [];
@@ -203,6 +205,17 @@ export async function listScheduledSessions(limit: number): Promise<ScheduledSes
     include: { purchaseItem: { select: { purchaseId: true, purchase: { select: { status: true } } } } },
     orderBy: { createdAt: 'asc' },
   })) as ScheduledSessionRow[];
+}
+
+/** Sesi scheduled yang baris janjinya hilang di KiviCare (tidak ikut daftar di atas). Dihitung paling banyak `limit`. */
+export async function countScheduledSessionsWithoutAppointment(limit = 1000): Promise<number> {
+  const rows = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT s.id AS id
+      FROM package_purchase_sessions s
+      LEFT JOIN wp_kc_appointments a ON a.id = s.appointmentId
+     WHERE s.status = ${SESSION_QUOTA_STATUS.SCHEDULED} AND a.id IS NULL
+     LIMIT ${limit}`;
+  return rows.length;
 }
 
 /**

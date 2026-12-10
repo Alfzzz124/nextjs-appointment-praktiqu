@@ -22,6 +22,7 @@ import {
   listActivePurchasesNeedingConfirmation,
   releaseReconcileLease,
   findPaidOrderForPurchase,
+  countScheduledSessionsWithoutAppointment,
   listScheduledSessions,
   listScheduledSessionsOfCancelledPurchases,
   listStaleUnpaidPurchaseIds,
@@ -48,6 +49,8 @@ export type ReconcileResult = {
   confirmationsRetried: number;
   /** Sesi di main loop yang janjinya hilang di KiviCare. */
   skipped: number;
+  /** Sesi scheduled yang janjinya hilang di KiviCare (tidak masuk jendela rekonsiliasi). */
+  orphaned: number;
   failed: number;
   /** Terisi bila lari ini tidak jalan karena lari lain masih memegang kunci. */
   lockedOut?: true;
@@ -143,7 +146,7 @@ export async function reconcilePackageSessions(now: Date = new Date()): Promise<
 }
 
 const emptyResult = (): ReconcileResult => ({
-  checked: 0, returned: 0, consumed: 0, confirmed: 0, cancelledSwept: 0, unpaidCancelled: 0, confirmationsRetried: 0, skipped: 0, failed: 0,
+  checked: 0, returned: 0, consumed: 0, confirmed: 0, cancelledSwept: 0, unpaidCancelled: 0, confirmationsRetried: 0, skipped: 0, orphaned: 0, failed: 0,
 });
 
 async function runReconcile(now: Date): Promise<ReconcileResult> {
@@ -156,12 +159,24 @@ async function runReconcile(now: Date): Promise<ReconcileResult> {
     unpaidCancelled: 0,
     confirmationsRetried: 0,
     skipped: 0,
+    orphaned: 0,
     failed: 0,
   };
 
   // Sesi milik pembelian cancelled ditangani sapuan khusus di bawah: aturan batas waktu bisa
   // menghitungnya consumed, padahal pembelian yang batal tidak pernah memakai kuota.
   // (Disaring di SQL oleh listScheduledSessions.)
+  try {
+    result.orphaned = await countScheduledSessionsWithoutAppointment();
+    if (result.orphaned > 0) {
+      await logging.warn('package: sesi paket tanpa janji di KiviCare — dilewati rekonsiliasi', {
+        resource: 'package_purchase',
+        metadata: { orphaned: result.orphaned },
+      });
+    }
+  } catch (err) {
+    await logging.error('package: menghitung sesi tanpa janji gagal', err, { resource: 'package_purchase' });
+  }
   const scheduled = await listScheduledSessions(BATCH);
   const rows = new Map(
     (scheduled.length > 0 ? await listSessionsByIds(scheduled.map((s) => Number(s.appointmentId))) : []).map((r) => [r.id, r]),

@@ -8,6 +8,7 @@ import { NextRequest } from 'next/server';
 
 const repo = vi.hoisted(() => ({
   listScheduledSessions: vi.fn(),
+  countScheduledSessionsWithoutAppointment: vi.fn(),
   listStaleUnpaidPurchaseIds: vi.fn(),
   findPaidOrderForPurchase: vi.fn(),
   listScheduledSessionsOfCancelledPurchases: vi.fn(),
@@ -48,6 +49,7 @@ const ses = (appointmentId: number, purchaseStatus = 'active') => ({
 beforeEach(() => {
   vi.clearAllMocks();
   delete process.env.PUBLIC_BOOKING_UNPAID_TTL_MINUTES;
+  repo.countScheduledSessionsWithoutAppointment.mockResolvedValue(0);
   repo.listScheduledSessions.mockResolvedValue([ses(901), ses(902), ses(903), ses(904, 'pending_payment')]);
   sessions.listSessionsByIds.mockResolvedValue([
     { id: 901, status: 'CANCELLED' }, { id: 902, status: 'CHECK_OUT' }, { id: 903, status: 'PENDING' }, { id: 904, status: 'PENDING' },
@@ -77,7 +79,7 @@ describe('reconcilePackageSessions', () => {
     expect(appts.confirmPackageAppointment.mock.calls[0][0]).toMatchObject({ id: 903 });
     expect(repo.listStaleUnpaidPurchaseIds).toHaveBeenCalledWith(new Date(NOW.getTime() - 75 * 60_000), 100);
     expect(unpaid.cancelPurchaseIfUnpaid).toHaveBeenCalledWith('clbasi00000000000000000001', 'unpaid', NOW);
-    expect(r).toEqual({ checked: 4, returned: 1, consumed: 1, confirmed: 1, cancelledSwept: 0, unpaidCancelled: 1, confirmationsRetried: 0, skipped: 0, failed: 0 });
+    expect(r).toEqual({ checked: 4, returned: 1, consumed: 1, confirmed: 1, cancelledSwept: 0, unpaidCancelled: 1, confirmationsRetried: 0, skipped: 0, orphaned: 0, failed: 0 });
   });
 
   it('satu kegagalan tidak menghentikan sapuan', async () => {
@@ -150,6 +152,12 @@ describe('sapuan sesi scheduled milik pembelian cancelled', () => {
 });
 
 describe('sesi tanpa janji, ulang konfirmasi, kunci lari', () => {
+  it('sesi tanpa janji di KiviCare dihitung, dicatat, dan dilaporkan sebagai orphaned', async () => {
+    repo.countScheduledSessionsWithoutAppointment.mockResolvedValue(3);
+    const r = await reconcilePackageSessions(NOW);
+    expect(r.orphaned).toBe(3);
+    expect(log.logging.warn).toHaveBeenCalledWith(expect.stringContaining('tanpa janji'), expect.objectContaining({ metadata: { orphaned: 3 } }));
+  });
   it('sesi main-loop tanpa janji di KiviCare: peringatan + dihitung skipped', async () => {
     repo.listScheduledSessions.mockResolvedValue([ses(901)]);
     sessions.listSessionsByIds.mockResolvedValue([]);

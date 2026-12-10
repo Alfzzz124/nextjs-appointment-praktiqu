@@ -668,8 +668,12 @@ export async function closeOnCancel(
  */
 export async function settleExternal(appointmentId: number, status: SessionStatus, now: Date = new Date()): Promise<void> {
   if (status === SESSION_STATUS.CANCELLED) {
-    if (await isPackageAppointmentSafe(appointmentId)) await closeOnCancel(appointmentId, null, now, false);
-    else await closeOnCancel(appointmentId, null, now);
+    if (await isPackageAppointmentSafe(appointmentId)) {
+      // Selesaikan kuota SEBELUM menutup persetujuan: sesi yang masih AWAITING tidak pernah
+      // terkonfirmasi dan harus returned; setelah ditutup, keadaan itu tak terbaca lagi.
+      await settlePackageSessionSafe(appointmentId, 'cancelled', now);
+      await closeOnCancel(appointmentId, null, now, false);
+    } else await closeOnCancel(appointmentId, null, now);
     return;
   }
   const closed = await store.claimDecision(appointmentId, {

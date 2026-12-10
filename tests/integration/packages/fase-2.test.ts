@@ -10,7 +10,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
-import { acquireReconcileLease, releaseReconcileLease, listActivePurchasesNeedingConfirmation, markConfirmationSent, activatePurchase, insertPurchase, listScheduledSessions, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase } from '@/repositories/package-purchases.repo';
+import { acquireReconcileLease, releaseReconcileLease, listActivePurchasesNeedingConfirmation, markConfirmationSent, activatePurchase, insertPurchase, countScheduledSessionsWithoutAppointment, listScheduledSessions, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase } from '@/repositories/package-purchases.repo';
 import { getRevenueChart, getStatistics } from '@/services/billing/dashboard.service';
 import { claimIdempotencyKey, completeIdempotencyKeyForPurchase } from '@/services/public/booking-idempotency.service';
 
@@ -141,12 +141,17 @@ describe('jendela rekonsiliasi hanya berisi janji yang butuh tindakan', () => {
     const mine = async () =>
       (await listScheduledSessions(100000)).filter((r) => r.purchaseItem.purchaseId === p.id).map((r) => Number(r.appointmentId) - BASE).sort();
     // BOOKED (301) dan CHECK_IN (302) bukan urusan rekonsiliasi; CANCELLED/CHECK_OUT/PENDING ya.
-    expect(await mine()).toEqual([303, 304, 305, 306]);
-
-    // Pembelian cancelled keluar dari daftar utama dan masuk sapuan.
+    // 305 (PENDING ditahan AWAITING) tidak ikut; APPROVED tetap ikut.
     await prisma.sessionApproval.create({
       data: { appointmentId: BigInt(BASE + 305), doctorWpUserId: D, clinicId: C, state: 'AWAITING', requestedAt: new Date() },
     });
+    await prisma.sessionApproval.create({
+      data: { appointmentId: BigInt(BASE + 306), doctorWpUserId: D, clinicId: C, state: 'APPROVED', requestedAt: new Date() },
+    });
+    expect(await mine()).toEqual([303, 304, 306]);
+
+    // Pembelian cancelled keluar dari daftar utama dan masuk sapuan.
+    await prisma.sessionApproval.deleteMany({ where: { appointmentId: BigInt(BASE + 306) } });
     expect(await cancelPendingPurchase(p.id, 'unpaid', new Date())).toBe(true);
     expect(await mine()).toEqual([]);
     const swept = (await listScheduledSessionsOfCancelledPurchases(100000))
@@ -155,6 +160,15 @@ describe('jendela rekonsiliasi hanya berisi janji yang butuh tindakan', () => {
       .sort();
     // CHECK_IN (302), CHECK_OUT (304), dan PENDING yang ditahan (305) tidak ikut.
     expect(swept).toEqual([301, 303, 306]);
+  });
+});
+
+describe('countScheduledSessionsWithoutAppointment', () => {
+  it('menghitung sesi scheduled yang janjinya tidak ada di KiviCare', async () => {
+    const p = await purchaseWith([{ quantity: 1, allocatedAmount: '100000', allocatedLast: '100000' }]);
+    const before = await countScheduledSessionsWithoutAppointment(100000);
+    await recordSession({ purchaseItemId: p.items[0].id, appointmentId: BASE + 391, origin: 'checkout', openStatuses: ['pending_payment'] });
+    expect(await countScheduledSessionsWithoutAppointment(100000)).toBe(before + 1);
   });
 });
 
