@@ -66,6 +66,11 @@ const KNOWN: Record<string, Known> = {
     approvalAware: false,
     why: 'calls bulkCancelSessions, which closes approval records itself',
   },
+  'src/services/packages/appointments.ts': {
+    writes: 2,
+    approvalAware: true,
+    why: 'paket sesi: pembatalan janji paket (tanpa refund) dan konfirmasi sesi lunas (persetujuan atau BOOKED)',
+  },
   'src/repositories/wp/sessions.repo.ts': { writes: 2, approvalAware: false, why: 'defines setSessionStatusDirect (raw UPDATE)' },
   'src/repositories/wp/appointments.write.ts': {
     writes: 3,

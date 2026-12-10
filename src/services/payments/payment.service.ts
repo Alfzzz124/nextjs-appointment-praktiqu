@@ -132,7 +132,7 @@ export function verifyPaymentWebhookSignature(rawBody: string, signature: string
 import { prisma } from '@/lib/db';
 import type { PaymentOrder } from '@prisma/client';
 
-export type PaymentSource = 'public' | 'session';
+export type PaymentSource = 'public' | 'session' | 'package';
 export type PaymentStatus = 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled';
 
 export class AmountMismatchError extends Error {}
@@ -143,6 +143,7 @@ export interface CreatePaymentOrderInput {
   appointmentId?: string | null;
   billId?: string | null;
   encounterId?: string | null;
+  packagePurchaseId?: string | null;
   wcOrderId: number;
   expectedAmount: number;
   gateway?: PaymentMethod;
@@ -158,6 +159,8 @@ export async function createPaymentOrder(input: CreatePaymentOrderInput): Promis
       appointmentId: input.appointmentId ?? null,
       billId: input.billId ?? null,
       encounterId: input.encounterId ?? null,
+      // Hanya ditulis untuk order paket: bentuk baris booking/tagihan tetap persis seperti dulu.
+      ...(input.packagePurchaseId ? { packagePurchaseId: input.packagePurchaseId } : {}),
       wcOrderId: input.wcOrderId,
       expectedAmount: input.expectedAmount,
       status: 'pending',
@@ -293,7 +296,7 @@ import { listServicesForDoctor } from '@/repositories/wp/services.repo';
 import { SESSION_STATUS, findSessionById } from '@/repositories/wp/sessions.repo';
 import { getPublicAppUrl } from '@/lib/public-url';
 import { syncSessionReminders } from '@/services/session/reminder-schedule';
-import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
+import { APPROVAL_STATE, findApproval, findWpUserContact } from '@/services/approval/store';
 import {
   completeApproval,
   holdForApproval,
@@ -303,6 +306,12 @@ import {
 } from '@/services/approval/service';
 import { resolveClinicPayment } from '@/services/payments/clinic-payment.service';
 import { recordPaidAfterCancel } from '@/services/payments/paid-after-cancel';
+import { scheduleTokenFor, signPackagePaymentToken } from '@/lib/public/package-token';
+import { findPurchase } from '@/repositories/package-purchases.repo';
+import { formatUsd } from '@/repositories/wp/usd-price-marker';
+import { applyPaidSideEffectsPackage } from '@/services/packages/paid.service';
+import { cancelPurchaseIfUnpaid } from '@/services/packages/unpaid';
+import { isPackageAppointment } from '@/repositories/package-purchases.repo';
 import {
   amountToCents,
   gateUsdPayment,
@@ -314,6 +323,7 @@ import {
 import {
   ChargeMismatchError,
   DiscountNotSupportedError,
+  PaidByPackageError,
   PaymentMethodNotAllowedError,
   PaypalRateMissingError,
   ServiceNotOfferedError,
@@ -708,10 +718,16 @@ export async function applyPaidSideEffectsSession(order: PaymentOrder): Promise<
 async function ensurePaidSideEffectsApplied(order: PaymentOrder): Promise<void> {
   if (order.status !== 'paid') return;
   if (order.source === 'public') await applyPaidSideEffectsPublic(order);
+  else if (order.source === 'package') await applyPaidSideEffectsPackage(order);
   else await applyPaidSideEffectsSession(order);
 }
 
 export async function cancelIfStillPending(order: PaymentOrder): Promise<void> {
+  if (order.source === 'package') {
+    // Pembelian paket yang order-nya gagal/kedaluwarsa dilepas seluruhnya (spec 2026-12-08 §3).
+    if (order.packagePurchaseId) await cancelPurchaseIfUnpaid(order.packagePurchaseId, 'payment_failed');
+    return;
+  }
   if (order.source === 'public' && order.appointmentId) {
     const appt = await findSessionById(Number(order.appointmentId));
     // Only an unpaid, unconfirmed booking is released. A BOOKED appointment means the
@@ -763,6 +779,7 @@ async function reconcileIfStale(order: PaymentOrder): Promise<PaymentOrder> {
     }
     if (!updated) return order;
     if (updated.source === 'public') await applyPaidSideEffectsPublic(updated, { justPaid: true });
+    else if (updated.source === 'package') await applyPaidSideEffectsPackage(updated, { justPaid: true });
     else await applyPaidSideEffectsSession(updated);
     return updated;
   }
@@ -810,6 +827,12 @@ export async function ensureSessionPayment(
   scope: BillScope | null = null,
 ): Promise<{ checkoutUrl: string | null; status: PaymentStatus; expectedAmount: number; chargedAmount: number; chargedCurrency: string }> {
   const bill = await getBill(Number(billId), scope);
+
+  // Paket sesi (spec 2026-12-08 §5): galat pencarian sengaja merambat (500), jangan gagal-terbuka ke order WooCommerce. Janji yang memakai kuota paket sudah lunas lewat pembeliannya.
+  const packageAppointment = bill.patientEncounter.appointmentId;
+  if (packageAppointment !== null && (await isPackageAppointment(packageAppointment))) {
+    throw new PaidByPackageError(`Bill ${billId} belongs to package appointment ${packageAppointment}`);
+  }
 
   const existing = await getPaymentOrderByBill(billId);
   if (existing) {
@@ -870,5 +893,101 @@ export async function ensureSessionPayment(
     expectedAmount,
     chargedAmount: wcOrder.chargedAmount ?? expectedAmount,
     chargedCurrency: wcOrder.chargedCurrency,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Paket sesi (spec 2026-12-08 §3)                                     */
+/* ------------------------------------------------------------------ */
+
+export class PurchaseNotFoundError extends Error {}
+export class PurchaseNotPendingError extends Error {}
+
+export async function getPaymentOrderByPurchase(purchaseId: string): Promise<PaymentOrder | null> {
+  return prisma.paymentOrder.findFirst({ where: { packagePurchaseId: purchaseId }, orderBy: { createdAt: 'desc' } });
+}
+
+/**
+ * Satu order WooCommerce untuk satu pembelian paket: satu baris bernama paket, tanpa pajak.
+ * Pemilihan metode dan dolar sama dengan initiatePublicPayment: pembelian USD ditagih tepat
+ * harga dolarnya; rupiahnya diturunkan dari kurs saat ini.
+ */
+export async function initiatePackagePayment(
+  purchaseId: string,
+  method: PaymentMethod = 'xendit',
+): Promise<{ checkoutUrl: string; chargedAmount: number; chargedCurrency: string }> {
+  const purchase = await findPurchase(purchaseId);
+  if (!purchase) throw new PurchaseNotFoundError();
+  if (purchase.status !== 'pending_payment') throw new PurchaseNotPendingError();
+
+  const existing = await getPaymentOrderByPurchase(purchaseId);
+  if (existing && (existing.status === 'pending' || existing.status === 'paid')) throw new PaymentAlreadyInitiatedError();
+
+  const clinicId = Number(purchase.clinicId);
+  const priceUsd = purchase.currency === 'USD' && purchase.priceUsd !== null ? formatUsd(purchase.priceUsd) : null;
+  const settings = method !== 'xendit' || priceUsd !== null ? await resolveClinicPayment(clinicId) : null;
+  const price =
+    priceUsd !== null && settings?.rate != null ? idrFromUsd(new Prisma.Decimal(priceUsd), settings.rate) : purchase.price;
+  const items: PaymentLineItem[] = [{ name: purchase.packageName, price, ...(priceUsd ? { priceUsd } : {}) }];
+  const taxes: PaymentTaxLine[] = [];
+  const usd: UsdCharge | null = method === 'xendit' || settings === null ? null : gateUsdCharge(items, taxes, settings);
+
+  const contact = await findWpUserContact(Number(purchase.patientId));
+  const token = signPackagePaymentToken(purchaseId);
+  const wcOrder = await createWcOrder({
+    source: 'package',
+    packagePurchaseId: purchaseId,
+    customerName: contact?.name || 'Klien',
+    customerEmail: contact?.email ?? '',
+    items,
+    taxes,
+    returnUrl: `${getPublicAppUrl()}/book/paket/success?pt=${token}`,
+    cancelUrl: `${getPublicAppUrl()}/book/paket/cancel?pt=${token}`,
+    method,
+    ...(usd ? { charge: usd.charge } : {}),
+  });
+  if (usd) await assertChargedAsQuoted(wcOrder, usd.quote);
+
+  await createPaymentOrder({
+    source: 'package',
+    packagePurchaseId: purchaseId,
+    wcOrderId: wcOrder.orderId,
+    expectedAmount: usd ? usd.quote.expectedIdr : price,
+    gateway: method,
+    chargedAmount: wcOrder.chargedAmount,
+    chargedCurrency: wcOrder.chargedCurrency,
+    fxRate: usd ? Number(usd.quote.effectiveFxRate) : wcOrder.fxRate,
+  });
+  await jobs.enqueue({
+    hook: 'praktiqu_payment_auto_cancel',
+    runAt: new Date(Date.now() + AUTO_CANCEL_MS),
+    args: { wcOrderId: wcOrder.orderId },
+  });
+
+  return {
+    checkoutUrl: wcOrder.checkoutUrl,
+    chargedAmount: wcOrder.chargedAmount ?? price,
+    chargedCurrency: wcOrder.chargedCurrency,
+  };
+}
+
+export interface PackagePaymentStatusView extends PaymentStatusView {
+  purchaseStatus: string;
+  /** Token tautan /paket/<token>, hanya setelah pembelian aktif (dipakai halaman kembali FE). */
+  scheduleToken: string | null;
+}
+
+export async function checkPackagePaymentStatus(purchaseId: string): Promise<PackagePaymentStatusView> {
+  const order = await getPaymentOrderByPurchase(purchaseId);
+  if (!order) throw new UnknownOrderError('No payment found for this package purchase');
+  const reconciled = await reconcileIfStale(order);
+  const purchase = await findPurchase(purchaseId);
+  const open = !!purchase && ['active', 'completed', 'expired'].includes(purchase.status);
+  return {
+    status: reconciled.status as PaymentStatus,
+    expectedAmount: reconciled.expectedAmount,
+    ...chargedView(reconciled),
+    purchaseStatus: purchase?.status ?? 'cancelled',
+    scheduleToken: open ? scheduleTokenFor(purchaseId) : null,
   };
 }

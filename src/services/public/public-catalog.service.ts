@@ -32,6 +32,7 @@ import { dayOfWeekFor, generateSlots } from '@/services/professional/availabilit
 import { collectBlockedRanges } from '@/services/booking/blocked-ranges.service';
 import { buildDaySlots, eachDate, toMinutes } from '@/services/booking/slot-math';
 import {
+  MAX_ADVANCE_DAYS,
   MIN_BOOKING_NOTICE_MINUTES,
   addDaysTo,
   isTooSoon,
@@ -568,12 +569,36 @@ export async function getPublicSlotsForRange(opts: {
   if (!resolved) return null;
   const { doctor, mapping } = resolved;
 
+  return slotsForRange({
+    doctor,
+    professionalId: opts.professionalId,
+    clinicId: BigInt(mapping.clinicId),
+    durationMinutes: mapping.durationMinutes ?? null,
+    from: opts.from,
+    to: opts.to,
+    now: opts.now ?? new Date(),
+  });
+}
+
+/**
+ * Inti getPublicSlotsForRange: satu psikolog, satu klinik, satu durasi. Diekspor untuk paket
+ * sesi (spec 2026-12-08 §3), yang layanannya boleh tidak publik sehingga tidak bisa lewat
+ * resolvePublicServiceMapping. Aturannya tetap satu: jadwal, libur, janji, Google, jeda,
+ * dan isTooSoon.
+ */
+export async function slotsForRange(opts: {
+  doctor: WpDoctor;
+  professionalId: number;
+  clinicId: bigint;
+  durationMinutes: number | null;
+  from: string;
+  to: string;
+  now: Date;
+}): Promise<PublicDaySlots[]> {
   const doctorId = BigInt(opts.professionalId);
-  const clinicId = BigInt(mapping.clinicId);
-  const now = opts.now ?? new Date();
 
   const [sessions, blockedByDate, crossBreaks] = await Promise.all([
-    listClinicSessions({ clinicId, doctorId }),
+    listClinicSessions({ clinicId: opts.clinicId, doctorId }),
     // One collector owns off days, bookings and Google Calendar busy blocks, so
     // this page and the staff calendar cannot disagree. The timezone is the
     // professional's own: Google answers in UTC instants, and everything else
@@ -582,7 +607,7 @@ export async function getPublicSlotsForRange(opts: {
       doctorId: opts.professionalId,
       from: opts.from,
       to: opts.to,
-      timeZone: doctor.timezone ?? undefined,
+      timeZone: opts.doctor.timezone ?? undefined,
     }),
     // Same rule as generateSlots: only a psychologist who approves each booking gets
     // long services that run on through their breaks.
@@ -607,18 +632,19 @@ export async function getPublicSlotsForRange(opts: {
     const slots = buildDaySlots({
       windows,
       blocked,
-      durationMinutes: mapping.durationMinutes ?? undefined,
+      durationMinutes: opts.durationMinutes ?? undefined,
       crossBreaks,
     });
 
     return {
       date,
       slots: slots
-        .filter((s) => !isTooSoon(date, s.startTime, now, MIN_BOOKING_NOTICE_MINUTES))
+        .filter((s) => !isTooSoon(date, s.startTime, opts.now, MIN_BOOKING_NOTICE_MINUTES))
         .map((s) => ({ date, startTime: s.startTime, endTime: s.endTime })),
     };
   });
 }
+
 
 export interface PublicProfessionalSummary {
   id: number;
@@ -685,7 +711,7 @@ export function getPublicBookingConfig(): PublicBookingConfig {
   return {
     slotHoldTtlMs: SLOT_HOLD_TTL_MS,
     minBookingNoticeMinutes: MIN_BOOKING_NOTICE_MINUTES,
-    maxAdvanceDays: 60,
+    maxAdvanceDays: MAX_ADVANCE_DAYS,
   };
 }
 

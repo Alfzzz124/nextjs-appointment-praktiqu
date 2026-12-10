@@ -17,6 +17,21 @@ function billScope(scope: DashboardScope | null): { sql: string; args: unknown[]
   return { sql: 'b.clinic_id = ?', args: [scope.clinicId], joinEnc: false };
 }
 
+/**
+ * Paket sesi (spec 2026-12-08 §5): tagihan untuk janji yang memakai kuota paket sudah lunas
+ * lewat pembeliannya, senilai `amount` sesinya — bukan harga layanan normal. Untuk pembelian
+ * USD nilainya dikonversi ke rupiah secara proporsional terhadap harga rupiah pembelian.
+ */
+const PACKAGE_JOIN = `LEFT JOIN package_purchase_sessions pps ON pps.appointmentId = b.appointment_id
+       LEFT JOIN package_purchase_items ppi ON ppi.id = pps.purchaseItemId
+       LEFT JOIN package_purchases pp ON pp.id = ppi.purchaseId`;
+const PACKAGE_IDR = `ROUND(CASE WHEN pp.currency = 'USD' AND pp.priceUsd > 0 THEN pps.amount * pp.price / pp.priceUsd ELSE pps.amount END)`;
+// Sesi paket dihitung lunas hanya bila sesinya masih terpakai/terjadwal dan pembeliannya sudah dibayar.
+// Baris pps yang tidak memenuhi syarat bernilai 0 dan tidak jatuh ke payment_status tagihan (anti hitung ganda).
+const PACKAGE_PAID = `(pps.status IN ('scheduled','consumed') AND pp.status IN ('active','completed','expired'))`;
+const REVENUE = `CASE WHEN pps.id IS NOT NULL THEN (CASE WHEN ${PACKAGE_PAID} THEN ${PACKAGE_IDR} ELSE 0 END) WHEN b.payment_status = 'paid' THEN CAST(b.actual_amount AS DECIMAL(15,2)) ELSE 0 END`;
+const BILLED = `CASE WHEN pps.id IS NOT NULL THEN ${PACKAGE_IDR} ELSE CAST(b.actual_amount AS DECIMAL(15,2)) END`;
+
 export async function getStatistics(p: DashboardParams, scope: DashboardScope | null) {
   const a = apptScope(scope);
   const dateA: string[] = []; const dateArgsA: unknown[] = [];
@@ -34,16 +49,16 @@ export async function getStatistics(p: DashboardParams, scope: DashboardScope | 
   if (p.dateFrom) { dateB.push('b.created_at >= ?'); dateArgsB.push(p.dateFrom + ' 00:00:00'); }
   if (p.dateTo) { dateB.push('b.created_at <= ?'); dateArgsB.push(p.dateTo + ' 23:59:59'); }
   const billWhere = [b.sql, ...dateB].join(' AND ');
-  const billJoin = b.joinEnc ? 'LEFT JOIN wp_kc_patient_encounters e ON b.encounter_id = e.id' : '';
+  const billJoin = `${b.joinEnc ? 'LEFT JOIN wp_kc_patient_encounters e ON b.encounter_id = e.id' : ''} ${PACKAGE_JOIN}`;
   // `revenue` is money actually received — paid bills only. It used to sum every bill,
   // unpaid included, while the Reports page counted paid only, so the two disagreed and
   // the dashboard overstated takings; the Laravel FE had to relabel the card "Total
   // Tagihan" (2026-09-25 audit, DD-8/API-14). The all-bills figure is kept as `billed`.
   const billRows = await prisma.$queryRawUnsafe<any[]>(
     `SELECT COUNT(*) AS bills,
-            SUM(CASE WHEN b.payment_status = 'paid' THEN 1 ELSE 0 END) AS paid_bills,
-            COALESCE(SUM(CASE WHEN b.payment_status = 'paid' THEN CAST(b.actual_amount AS DECIMAL(15,2)) ELSE 0 END), 0) AS revenue,
-            COALESCE(SUM(CAST(b.actual_amount AS DECIMAL(15,2))), 0) AS billed
+            SUM(CASE WHEN pps.id IS NOT NULL THEN (CASE WHEN ${PACKAGE_PAID} THEN 1 ELSE 0 END) WHEN b.payment_status = 'paid' THEN 1 ELSE 0 END) AS paid_bills,
+            COALESCE(SUM(${REVENUE}), 0) AS revenue,
+            COALESCE(SUM(${BILLED}), 0) AS billed
      FROM wp_kc_bills b ${billJoin} WHERE ${billWhere}`, ...b.args, ...dateArgsB);
 
   return {
@@ -90,7 +105,7 @@ export async function getUpcomingSessions(p: DashboardParams, scope: DashboardSc
 
 export async function getRevenueChart(p: DashboardParams, scope: DashboardScope | null) {
   const b = billScope(scope);
-  const join = b.joinEnc ? 'LEFT JOIN wp_kc_patient_encounters e ON b.encounter_id = e.id' : '';
+  const join = `${b.joinEnc ? 'LEFT JOIN wp_kc_patient_encounters e ON b.encounter_id = e.id' : ''} ${PACKAGE_JOIN}`;
   const fmt = p.period === 'day' ? '%Y-%m-%d' : '%Y-%m';
   const dates: string[] = []; const dargs: unknown[] = [];
   if (p.dateFrom) { dates.push('b.created_at >= ?'); dargs.push(p.dateFrom + ' 00:00:00'); }
@@ -99,8 +114,8 @@ export async function getRevenueChart(p: DashboardParams, scope: DashboardScope 
   const rows = await prisma.$queryRawUnsafe<any[]>(
     // Paid only, like getStatistics().revenue; `billed` carries the all-bills line.
     `SELECT DATE_FORMAT(b.created_at, '${fmt}') AS bucket,
-            COALESCE(SUM(CASE WHEN b.payment_status = 'paid' THEN CAST(b.actual_amount AS DECIMAL(15,2)) ELSE 0 END), 0) AS revenue,
-            COALESCE(SUM(CAST(b.actual_amount AS DECIMAL(15,2))), 0) AS billed
+            COALESCE(SUM(${REVENUE}), 0) AS revenue,
+            COALESCE(SUM(${BILLED}), 0) AS billed
      FROM wp_kc_bills b ${join} WHERE ${where} GROUP BY bucket ORDER BY bucket ASC`, ...b.args, ...dargs);
   return { chart: rows.map((r) => ({ bucket: r.bucket, revenue: Number(r.revenue), billed: Number(r.billed) })) };
 }

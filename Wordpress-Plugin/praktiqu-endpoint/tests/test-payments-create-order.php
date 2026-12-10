@@ -484,6 +484,18 @@ $result = run($xendit, null);
 check('xendit without charge still works in IDR', [is_array($result) ? $result['chargedCurrency'] : error_of($result), last_order()?->product_lines], ['IDR', [['Konsultasi', '200000']]]);
 $GLOBALS['__gateway']->id = 'ppcp-gateway';
 
+echo "\ncreate_order stores the package purchase meta (1.10.0, paket sesi)\n";
+$paket = input(['method' => 'xendit', 'source' => 'package', 'packagePurchaseId' => 'clpembelian000000000000001']);
+unset($paket['charge'], $paket['appointmentId']);
+$GLOBALS['__gateway']->id = 'xendit_invoice';
+$result = run($paket, null);
+$order  = last_order();
+check('package order succeeds', is_array($result) ? 'ok' : error_of($result), 'ok');
+check('writes praktiqu_package_purchase_id', $order?->meta['praktiqu_package_purchase_id'] ?? null, 'clpembelian000000000000001');
+check('writes praktiqu_source package', $order?->meta['praktiqu_source'] ?? null, 'package');
+check('writes no appointment meta', array_key_exists('praktiqu_appointment_id', $order?->meta ?? []), false);
+$GLOBALS['__gateway']->id = 'ppcp-gateway';
+
 echo "\n";
 if ($failures > 0) {
     echo "{$failures} FAILURE(S)\n";

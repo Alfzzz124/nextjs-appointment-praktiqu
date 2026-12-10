@@ -27,6 +27,7 @@ import { getPublicAppUrl } from '@/lib/public-url';
 import { findClinicById } from '@/repositories/wp/clinics.repo';
 import { findSessionById, type SessionRow } from '@/repositories/wp/sessions.repo';
 import { closeOnCancel } from '@/services/approval/service';
+import { isPackageAppointmentSafe } from '@/services/packages/session-hooks';
 import {
   APPROVAL_STATE,
   cancelApproved,
@@ -56,6 +57,13 @@ export async function flagRefundOnCancel(
   by: Canceller,
   now: Date = new Date(),
 ): Promise<boolean> {
+  // Sesi paket (spec 2026-12-08 §4): uangnya melekat pada pembelian, bukan pada janji ini.
+  // Permintaan persetujuan yang masih menunggu ditutup TANPA refund, dan tidak ada yang
+  // disurati. Batal setelah batas waktu menghabiskan kuota, bukan uang.
+  if (await isPackageAppointmentSafe(appointmentId)) {
+    await closeOnCancel(appointmentId, by.userId, now, false);
+    return false;
+  }
   const owed = await markOwed(appointmentId, by, now);
   if (!owed) return false;
 

@@ -37,6 +37,8 @@ export class DiscountNotSupportedError extends Error {}
  * polling for an order that does not exist.
  */
 export class ServiceNotOfferedError extends Error {}
+/** Janji paket sesi: sudah lunas lewat pembelian paket (spec 2026-12-08 §5). */
+export class PaidByPackageError extends Error {}
 
 function wpErrorProblem(err: WpEndpointError): ProblemDetails {
   // Fire-and-forget: logging.write swallows its own failures and never rejects.
@@ -95,6 +97,9 @@ export function paymentErrorProblem(err: unknown): ProblemDetails | null {
       'service_not_offered',
       'Layanan pada janji temu ini sudah diubah atau tidak tersedia lagi, jadi tagihannya belum bisa dibuat. Silakan hubungi klinik.',
     );
+  }
+  if (err instanceof PaidByPackageError) {
+    return conflict('paid_by_package', 'Sesi ini sudah lunas lewat paket, jadi tagihannya tidak dibayar terpisah.');
   }
   if (err instanceof WpEndpointError) return wpErrorProblem(err);
   return null;

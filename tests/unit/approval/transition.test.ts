@@ -516,3 +516,9 @@ describe('what a client sees', () => {
     expect(s.approval).toEqual(STAFF_VIEW);
   });
 });
+
+// Paket sesi (fase 2): jalur ini kini bertanya "sesi paket?" — di tes ini selalu bukan.
+vi.mock('@/services/packages/session-hooks', () => ({
+  isPackageAppointmentSafe: async () => false,
+  settlePackageSessionSafe: async () => null,
+}));

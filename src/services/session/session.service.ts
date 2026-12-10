@@ -51,6 +51,7 @@ import { withMeetingUrls } from './meeting-url';
 import { APPROVAL_STATE, findApproval, findApprovals } from '@/services/approval/store';
 import { closeOpenOrdersOnCancel } from '@/services/payments/close-orders-on-cancel';
 import { flagRefundOnCancel, type Canceller } from '@/services/payments/refund-on-cancel';
+import { settlePackageSessionSafe } from '@/services/packages/session-hooks';
 import {
   approveAwaiting,
   completeApproval,
@@ -643,6 +644,10 @@ export async function transitionSession(args: TransitionArgs): Promise<SessionWi
   // lewat sini saat disetujui, jadi ia tidak butuh kail sendiri.
   await syncSessionReminders(updated);
 
+  // Paket sesi: kuota kembali atau terpakai menurut batas waktu (spec 2026-12-08 §4).
+  if (target === SESSION_STATUS.CANCELLED) await settlePackageSessionSafe(sessionId, 'cancelled');
+  if (target === SESSION_STATUS.CHECK_OUT) await settlePackageSessionSafe(sessionId, 'checked_out');
+
   // A paid booking cancelled — waiting for its psychologist, approved, or never needing
   // approval: the money is in, so it joins the refund list and the clinic admin is told.
   if (target === SESSION_STATUS.CANCELLED) {
@@ -826,6 +831,7 @@ export async function bulkCancelSessions(ids: number[], by: Canceller | null = n
       // Counted, not thrown — the returned number is the caller's signal.
       continue;
     }
+    await settlePackageSessionSafe(id, 'cancelled');
     // A paid booking now has money to return. A failure here is logged, not thrown: the
     // cancellation itself already happened.
     await flagRefundOnCancel(id, by ?? { userId: null, wpUserId: null, role: 'SYSTEM' }).catch((err) =>

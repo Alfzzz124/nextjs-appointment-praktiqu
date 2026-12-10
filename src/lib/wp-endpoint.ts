@@ -22,7 +22,9 @@ export interface PaymentOrderTax {
 export type PaymentMethod = 'xendit' | 'paypal' | 'card';
 
 export interface CreateWcOrderInput {
-  source: 'public' | 'session';
+  source: 'public' | 'session' | 'package';
+  /** Paket sesi (plugin 1.10.0): disimpan sebagai meta praktiqu_package_purchase_id. */
+  packagePurchaseId?: string;
   appointmentId?: string;
   billId?: string;
   encounterId?: string;

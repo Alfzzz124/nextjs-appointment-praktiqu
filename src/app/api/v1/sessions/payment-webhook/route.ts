@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { applyPaidSideEffectsPackage } from '@/services/packages/paid.service';
 import { logging } from '@/lib/logging';
 import {
   verifyPaymentWebhookSignature,
@@ -75,6 +76,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         // `claimed` is non-null only for the delivery that turned the order paid; the
         // side effects need that to tell a payment after cancellation from a replay.
         if (current.source === 'public') await applyPaidSideEffectsPublic(current, { justPaid: claimed !== null });
+        else if (current.source === 'package') await applyPaidSideEffectsPackage(current, { justPaid: claimed !== null });
         else await applyPaidSideEffectsSession(current);
       }
     } else if (event === 'payment.failed') {

@@ -50,6 +50,7 @@ import { findApproval } from '@/services/approval/store';
 import { meetingUrlsFor } from '@/services/session/meeting-url';
 
 import { PATIENT_LANGUAGES } from '@/lib/patient-language';
+import { settlePackageSessionSafe } from '@/services/packages/session-hooks';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** The booking widget posts `HH:MM`; `HH:MM:SS` is accepted for API callers. */
@@ -242,8 +243,8 @@ function splitName(full: string): { firstName: string; lastName: string } {
  * second patient record. Either way the patient ends up mapped to the clinic, which is
  * what makes them visible to that clinic's staff.
  */
-async function resolvePatient(
-  input: CreatePublicAppointmentInput,
+export async function resolvePatient(
+  input: Pick<CreatePublicAppointmentInput, 'clientEmail' | 'clientName' | 'clientMobile' | 'locale'>,
   clinicId: number,
 ): Promise<number> {
   const existing = await findPatientByEmail(input.clientEmail);
@@ -687,6 +688,7 @@ export async function cancelPublicAppointment(id: number): Promise<PublicAppoint
   // Through the plugin: cancelling drives the cancellation email, telemed teardown and
   // Pro's followup cancellation. It also writes status 0 — CANCELLED, not 1.
   await cancelAppointment(id);
+  await settlePackageSessionSafe(id, 'cancelled');
   // A paid booking — waiting for its psychologist or already booked: the client withdrew
   // and the money is in, so it joins the refund list for the clinic to settle (decided
   // 2026-12-07: the clinic admin decides per case, closing it with a note if not refunded).

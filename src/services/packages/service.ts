@@ -118,7 +118,7 @@ function toView(row: repo.PackageRow, byId: Map<string, ClinicServiceRow>): Pack
 }
 
 /** Satu pembacaan mapping untuk semua paket di halaman, bukan satu per item. */
-async function toViews(rows: repo.PackageRow[]): Promise<PackageView[]> {
+export async function toViews(rows: repo.PackageRow[]): Promise<PackageView[]> {
   const ids = [...new Set(rows.flatMap((r) => r.items.map((i) => i.mappingId.toString())))].map((s) => BigInt(s));
   const mappings = await findMappingsByIds(ids);
   const byId = new Map(mappings.map((m) => [m.id.toString(), m]));

@@ -32,6 +32,7 @@ import {
   type SessionStatus,
 } from '@/repositories/wp/sessions.repo';
 import { resolveKcActor } from '@/services/billing/kc-actor';
+import { isPackageAppointmentSafe, settlePackageSessionSafe } from '@/services/packages/session-hooks';
 import type { BuiltEmail } from '@/services/session/reminder-email';
 import { findPatientLanguage } from '@/repositories/wp/patient-language.repo';
 import { sessionStartsAtUtc, syncSessionReminders } from '@/services/session/reminder-schedule';
@@ -286,6 +287,8 @@ export interface HoldInput {
   paymentOrderId: string | null;
   actorId?: string | null;
   now?: Date;
+  /** Sesi paket sesi: email klien tidak menjanjikan refund (spec 2026-12-08 §4). */
+  paket?: boolean;
 }
 
 /**
@@ -334,7 +337,7 @@ export async function holdForApproval(input: HoldInput): Promise<boolean> {
   if (facts) {
     await mail(
       row.clientEmail,
-      buildClientAwaitingEmail(facts, await findPatientLanguage(row.clientId)),
+      buildClientAwaitingEmail(facts, await findPatientLanguage(row.clientId), { paket: input.paket === true }),
       'approval_client_awaiting',
     );
     await mail(
@@ -395,13 +398,18 @@ async function settleConflict(appointmentId: number, approvedBy: string | null, 
 
   await jobs.cancel({ hook: APPROVAL_REMINDER_HOOK, args: approvalReminderArgs(appointmentId) });
   if (current?.status === SESSION_STATUS.CANCELLED) {
-    if (await store.cancelApproved(appointmentId, now)) {
+    // Sesi paket: uangnya melekat pada pembelian, jadi tidak ada refund untuk janji ini.
+    const paket = await isPackageAppointmentSafe(appointmentId);
+    const cancelled = paket
+      ? await store.cancelApproved(appointmentId, now, null, false)
+      : await store.cancelApproved(appointmentId, now);
+    if (cancelled) {
       await logging.audit('session.approval_cancelled', {
         userId: null,
         resource: 'session',
         resourceId: String(appointmentId),
         action: 'session.approval_cancelled',
-        metadata: { refundStatus: store.REFUND_STATUS.NEEDED, raced: true, approvedBy },
+        metadata: { refundStatus: paket ? store.REFUND_STATUS.NONE : store.REFUND_STATUS.NEEDED, raced: true, approvedBy },
       });
     }
     return 'cancelled';
@@ -573,12 +581,17 @@ export async function rejectAwaiting(input: DecideInput & { reason: string }): P
   const now = input.now ?? new Date();
   const { actor, row, reason } = input;
 
-  const claimed = await store.claimDecision(row.id, {
+  // Sesi paket (spec 2026-12-08 §4): penolakan mengembalikan kuota, bukan uang.
+  const paket = await isPackageAppointmentSafe(row.id);
+  const decision: store.Decision = {
     state: store.APPROVAL_STATE.REJECTED,
     decidedBy: actor.id,
     decidedAt: now,
     rejectReason: reason,
-  });
+  };
+  const claimed = paket
+    ? await store.claimDecision(row.id, decision, { refundOwed: false })
+    : await store.claimDecision(row.id, decision);
   if (!claimed) throw await alreadyDecided(row.id);
 
   try {
@@ -594,12 +607,13 @@ export async function rejectAwaiting(input: DecideInput & { reason: string }): P
   }
 
   await jobs.cancel({ hook: APPROVAL_REMINDER_HOOK, args: approvalReminderArgs(row.id) });
+  if (paket) await settlePackageSessionSafe(row.id, 'rejected', now);
   await auditDecision(input, 'REJECTED', reason);
-  await mailRejection(row);
+  await mailRejection(row, paket);
 }
 
 /** The client's rejection mail. It names the clinic to ask about the refund, never the reason. */
-async function mailRejection(row: SessionRow): Promise<void> {
+async function mailRejection(row: SessionRow, paket = false): Promise<void> {
   const facts = await mailFacts(row);
   if (!facts) return;
   const clinic = await findClinicById(BigInt(row.clinicId));
@@ -614,6 +628,7 @@ async function mailRejection(row: SessionRow): Promise<void> {
         clinicPhone: clinic?.telephone ?? null,
       },
       language,
+      { paket },
     ),
     'approval_client_rejected',
   );
@@ -624,12 +639,16 @@ async function mailRejection(row: SessionRow): Promise<void> {
  * own link). The money is in, so it joins the refund list. False when there was no
  * AWAITING record to close.
  */
-export async function closeOnCancel(appointmentId: number, actorId: string | null, now: Date = new Date()): Promise<boolean> {
-  const closed = await store.claimDecision(appointmentId, {
-    state: store.APPROVAL_STATE.CANCELLED,
-    decidedBy: actorId,
-    decidedAt: now,
-  });
+export async function closeOnCancel(
+  appointmentId: number,
+  actorId: string | null,
+  now: Date = new Date(),
+  refundOwed = true,
+): Promise<boolean> {
+  const decision: store.Decision = { state: store.APPROVAL_STATE.CANCELLED, decidedBy: actorId, decidedAt: now };
+  const closed = refundOwed
+    ? await store.claimDecision(appointmentId, decision)
+    : await store.claimDecision(appointmentId, decision, { refundOwed: false });
   if (!closed) return false;
 
   await jobs.cancel({ hook: APPROVAL_REMINDER_HOOK, args: approvalReminderArgs(appointmentId) });
@@ -638,7 +657,7 @@ export async function closeOnCancel(appointmentId: number, actorId: string | nul
     resource: 'session',
     resourceId: String(appointmentId),
     action: 'session.approval_cancelled',
-    metadata: { refundStatus: store.REFUND_STATUS.NEEDED },
+    metadata: { refundStatus: refundOwed ? store.REFUND_STATUS.NEEDED : store.REFUND_STATUS.NONE },
   });
   return true;
 }
@@ -649,7 +668,12 @@ export async function closeOnCancel(appointmentId: number, actorId: string | nul
  */
 export async function settleExternal(appointmentId: number, status: SessionStatus, now: Date = new Date()): Promise<void> {
   if (status === SESSION_STATUS.CANCELLED) {
-    await closeOnCancel(appointmentId, null, now);
+    if (await isPackageAppointmentSafe(appointmentId)) {
+      // Selesaikan kuota SEBELUM menutup persetujuan: sesi yang masih AWAITING tidak pernah
+      // terkonfirmasi dan harus returned; setelah ditutup, keadaan itu tak terbaca lagi.
+      await settlePackageSessionSafe(appointmentId, 'cancelled', now);
+      await closeOnCancel(appointmentId, null, now, false);
+    } else await closeOnCancel(appointmentId, null, now);
     return;
   }
   const closed = await store.claimDecision(appointmentId, {
@@ -684,6 +708,7 @@ export async function finishRejection(approval: store.ApprovalRecord): Promise<b
     from: SESSION_STATUS.PENDING,
   });
   if (!moved) return false;
+  await settlePackageSessionSafe(approval.appointmentId, 'rejected');
   await jobs.cancel({ hook: APPROVAL_REMINDER_HOOK, args: approvalReminderArgs(approval.appointmentId) });
   await logging.audit('session.status_changed', {
     userId: approval.decidedBy,
@@ -713,7 +738,7 @@ export async function notifyFinishedRejection(approval: store.ApprovalRecord, ro
     action: 'session.approval_decided',
     metadata: { decision: 'REJECTED', reason: approval.rejectReason, professionalId: row.professionalId, recovered: true },
   });
-  await mailRejection(row);
+  await mailRejection(row, await isPackageAppointmentSafe(row.id));
 }
 
 /* ------------------------------------------------------------------ */

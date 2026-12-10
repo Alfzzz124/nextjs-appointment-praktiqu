@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { prisma } from '@/lib/db';
 import type { Actor } from '@/lib/auth';
 import { bulkCancelSessions, exportSessions } from '@/services/session/session.service';
@@ -57,3 +57,9 @@ describe('exportSessions', () => {
     expect(Array.isArray(rows)).toBe(true);
   });
 });
+
+// Paket sesi (fase 2): jalur ini kini bertanya "sesi paket?" — di tes ini selalu bukan.
+vi.mock('@/services/packages/session-hooks', () => ({
+  isPackageAppointmentSafe: async () => false,
+  settlePackageSessionSafe: async () => null,
+}));

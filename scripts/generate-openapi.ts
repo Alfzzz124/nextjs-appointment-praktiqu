@@ -28,6 +28,7 @@ import {
 } from '@asteasolutions/zod-to-openapi';
 import { z } from 'zod';
 import yaml from 'js-yaml';
+import { PATIENT_LANGUAGES } from '../src/lib/patient-language';
 
 extendZodWithOpenApi(z);
 
@@ -66,6 +67,19 @@ import {
   packageListResponseSchema,
   deletePackageResponseSchema,
 } from '../src/services/packages/validation';
+import {
+  createPurchaseSchema,
+  linkSessionSchema,
+  linkSlotsResponseSchema,
+  packagePaymentBodySchema,
+  packagePaymentResponseSchema,
+  packagePaymentStatusResponseSchema,
+  packageSlotsResponseSchema,
+  publicPackageListResponseSchema,
+  purchaseCreatedResponseSchema,
+  purchaseResponseSchema,
+  reconcileResponseSchema,
+} from '../src/services/packages/public-validation';
 
 const SPEC_PATH = resolve(process.cwd(), 'docs/api/openapi.yaml');
 const CHECK_ONLY = process.argv.includes('--check');
@@ -82,6 +96,11 @@ const OWNED_PREFIXES = [
   '/api/v1/services',
   '/api/v1/service-categories',
   '/api/v1/service-packages',
+  // Paket sesi fase 2 — milik generator sejak lahir.
+  '/api/v1/public/professionals/{id}/packages',
+  '/api/v1/public/packages',
+  '/api/v1/public/package-purchases',
+  '/api/v1/internal/package-sessions',
 ];
 
 const registry = new OpenAPIRegistry();
@@ -1013,6 +1032,137 @@ registry.registerPath({
     404: problem,
     409: problem,
   },
+});
+
+const purchaseIdParam = z.string().openapi({ param: { name: 'id', in: 'path' }, example: 'clpembelian000000000000001' });
+const scheduleTokenParam = z.string().openapi({ param: { name: 'token', in: 'path' }, example: 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE' });
+const rangeQuery = { from: z.string().openapi({ example: '2026-12-10' }), to: z.string().openapi({ example: '2026-12-23' }) };
+const json = (schema: z.ZodTypeAny, description: string) => ({ description, content: { 'application/json': { schema } } });
+
+// `locale` runtime memakai `.catch(undefined)` (nilai asing dibuang); zod-to-openapi tidak mengenal ZodCatch.
+const createPurchaseDocSchema = createPurchaseSchema.extend({ locale: z.enum(PATIENT_LANGUAGES).optional() });
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/v1/public/professionals/{id}/packages',
+  tags: ['public-packages'],
+  summary: 'Public session packages of a professional',
+  description:
+    'Paket aktif dan publik. Paket disembunyikan kalau salah satu layanannya nonaktif atau sudah dihapus. Layanan ' +
+    'tidak publik boleh menjadi isi paket. `usd` dan `paymentMethods` dihitung sama seperti layanan (tanpa pajak).',
+  request: { params: z.object({ id: clientIdParam }), query: z.object({ clinicId: z.coerce.number().int().positive().optional() }) },
+  responses: { 200: json(publicPackageListResponseSchema, 'Packages'), 400: problem, 404: problem },
+});
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/v1/public/packages/{id}/slots',
+  tags: ['public-packages'],
+  summary: 'Bookable slots for one package item, before purchase',
+  description: 'Aturan slot sama dengan booking publik, dipotong di `lastDate` (60 hari atau masa berlaku, yang lebih awal). Rentang ≤ 31 hari.',
+  request: { params: z.object({ id: purchaseIdParam }), query: z.object({ packageItemId: z.string(), ...rangeQuery }) },
+  responses: { 200: json(packageSlotsResponseSchema, 'Slots'), 400: problem, 404: problem },
+});
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/v1/public/package-purchases',
+  tags: ['public-packages'],
+  summary: 'Buy a session package',
+  description:
+    '`Idempotency-Key` opsional (replay mengembalikan pembelian yang sama, 200). Jadwal opsional per sesi; janji ' +
+    'dibuat PENDING dan dilepas kalau tidak dibayar dalam TTL booking publik. 409 `slot_taken`/`booking_too_soon` dan ' +
+    '422 `beyond_validity` menyertakan `packageItemId`, `date`, `startTime`.',
+  request: {
+    headers: z.object({ 'Idempotency-Key': z.string().optional() }),
+    body: { content: { 'application/json': { schema: createPurchaseDocSchema } }, required: true },
+  },
+  responses: {
+    200: json(purchaseCreatedResponseSchema, 'Replayed purchase'),
+    201: json(purchaseCreatedResponseSchema, 'Created purchase'),
+    404: problem,
+    409: problem,
+    422: problem,
+    429: problem,
+    503: problem,
+  },
+});
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/v1/public/package-purchases/{id}/payment',
+  tags: ['public-packages'],
+  summary: 'Open checkout for a package purchase',
+  description: 'Satu order WooCommerce, satu baris bernama paket, `source = package`. `token` = token pembayaran dari jawaban pembelian.',
+  request: {
+    params: z.object({ id: purchaseIdParam }),
+    body: { content: { 'application/json': { schema: packagePaymentBodySchema } }, required: true },
+  },
+  responses: { 201: json(packagePaymentResponseSchema, 'Checkout'), 400: problem, 403: problem, 404: problem, 409: problem, 502: problem, 503: problem },
+});
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/v1/public/package-purchases/{id}/payment-status',
+  tags: ['public-packages'],
+  summary: 'Payment status of a package purchase',
+  description: 'Token pembayaran di header `X-Package-Token`. `scheduleToken` hanya terisi setelah pembelian aktif.',
+  request: { params: z.object({ id: purchaseIdParam }), headers: z.object({ 'X-Package-Token': z.string() }) },
+  responses: { 200: json(packagePaymentStatusResponseSchema, 'Status'), 400: problem, 404: problem },
+});
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/v1/public/package-purchases/by-token/{token}',
+  tags: ['public-packages'],
+  summary: 'A package purchase by its schedule link',
+  description: 'Tanpa login. Token tidak dikenal, pembelian batal, atau belum dibayar → 404. expired/completed bisa dibaca.',
+  request: { params: z.object({ token: scheduleTokenParam }) },
+  responses: { 200: json(purchaseResponseSchema, 'Purchase'), 404: problem, 429: problem },
+});
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/v1/public/package-purchases/by-token/{token}/slots',
+  tags: ['public-packages'],
+  summary: 'Bookable slots for one purchased item',
+  request: { params: z.object({ token: scheduleTokenParam }), query: z.object({ purchaseItemId: z.string(), ...rangeQuery }) },
+  responses: { 200: json(linkSlotsResponseSchema, 'Slots'), 400: problem, 404: problem, 429: problem },
+});
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/v1/public/package-purchases/by-token/{token}/sessions',
+  tags: ['public-packages'],
+  summary: 'Schedule a session from the package quota',
+  description: 'Hanya untuk pembelian `active`. Kuota habis (termasuk dua tab bersamaan) → 409 `quota_exhausted`.',
+  request: {
+    params: z.object({ token: scheduleTokenParam }),
+    body: { content: { 'application/json': { schema: linkSessionSchema } }, required: true },
+  },
+  responses: { 201: json(purchaseResponseSchema, 'Purchase'), 404: problem, 409: problem, 422: problem, 429: problem, 503: problem },
+});
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/v1/public/package-purchases/by-token/{token}/sessions/{appointmentId}/cancel',
+  tags: ['public-packages'],
+  summary: 'Cancel a package session before the 24-hour cutoff',
+  description: 'Sebelum jam mulai − 24 jam: janji dibatalkan dan kuota kembali. Sesudahnya → 409 `past_cancel_cutoff`.',
+  request: {
+    params: z.object({ token: scheduleTokenParam, appointmentId: z.coerce.number().int().positive().openapi({ param: { name: 'appointmentId', in: 'path' }, example: 950 }) }),
+  },
+  responses: { 200: json(purchaseResponseSchema, 'Purchase'), 404: problem, 409: problem, 429: problem },
+});
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/v1/internal/package-sessions/reconcile',
+  tags: ['internal'],
+  summary: 'Hourly reconciliation of package session quota (cron)',
+  description: 'Header `x-cron-secret` = CRON_SECRET. Tanpa CRON_SECRET → 503 (gagal tertutup).',
+  request: { headers: z.object({ 'x-cron-secret': z.string() }) },
+  responses: { 200: json(reconcileResponseSchema, 'Summary'), 401: problem, 500: problem, 503: problem },
 });
 
 type Spec = {
