@@ -238,6 +238,7 @@ describe('POST /api/v1/auth/change-password', () => {
     // WP auth fails (wrong password)
     (wpAuthenticate as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: false,
+      error: { code: 'invalid_credentials' },
     });
 
     const res = await changePasswordPost(

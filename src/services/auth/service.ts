@@ -202,10 +202,15 @@ export async function login(input: LoginInput): Promise<LoginResult> {
 
   const wp = await wpAuthenticate(email, input.password);
   if (!wp.ok) {
-    const post = worstVerdict(
-      getRateLimiter().recordFailure(key),
-      getSubjectLimiter().recordFailure(subject),
-    );
+    // Only an answer about the account counts toward the lockout. A WordPress
+    // that was slow or unreachable says nothing about the password, and counting
+    // it got staff rate-limited on top of the outage while they retried.
+    const post = isWpInfraFailure(wp.error.code)
+      ? ({ kind: 'allow' } as const)
+      : worstVerdict(
+          getRateLimiter().recordFailure(key),
+          getSubjectLimiter().recordFailure(subject),
+        );
     await audit.loginFailure(
       {
         attemptedEmail: email,
@@ -635,6 +640,8 @@ export async function changePassword(input: ChangePasswordInput): Promise<Issued
 
   // Verify current password against WP
   const verify = await wpAuthenticate(user.email, input.currentPassword);
+  // A slow or unreachable WordPress is not a wrong current password.
+  if (!verify.ok && isWpInfraFailure(verify.error.code)) throw new WpUnavailableError();
   if (!verify.ok || verify.user.wpUserId !== user.wpUserId) {
     throw new InvalidCredentialsError();
   }
@@ -937,11 +944,18 @@ function wpErrorToAuditReason(code: WpAuthError['code']): LoginFailureMeta['reas
       return 'inactive';
     case 'network_error':
       return 'network_error';
+    case 'timeout':
+      return 'wp_timeout';
     case 'service_unavailable':
       return 'service_unavailable';
     case 'invalid_credentials':
       return 'invalid_credentials';
   }
+}
+
+/** Failures on WordPress's side, as opposed to an answer about the account. */
+function isWpInfraFailure(code: WpAuthError['code']): boolean {
+  return code === 'network_error' || code === 'timeout' || code === 'service_unavailable';
 }
 
 function rateLimitToError(v: RateLimitVerdict): AuthError {

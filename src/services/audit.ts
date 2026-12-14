@@ -59,6 +59,8 @@ export interface LoginFailureMeta {
     | 'locked'
     | 'wp_reported'
     | 'network_error'
+    /** WordPress did not answer within the login deadline (slow host, not down). */
+    | 'wp_timeout'
     | 'service_unavailable'
     | 'rate_limited';
 }
