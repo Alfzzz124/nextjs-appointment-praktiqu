@@ -37,7 +37,7 @@ vi.mock('@/services/audit', () => ({
   AuditEventType: { LOGIN_FAILURE: 'LOGIN_FAILURE', LOGIN_SUCCESS: 'LOGIN_SUCCESS' },
 }));
 
-import { login, _resetRateLimiterForTests } from '@/services/auth/service';
+import { login, changePassword, _resetRateLimiterForTests } from '@/services/auth/service';
 
 const attempt = (email = 'staff@example.com') => ({
   email,
@@ -94,4 +94,58 @@ describe('login() failure auditing', () => {
     expect(loginFailure.mock.calls.length).toBe(beforeBlocked + 1);
     expect(loginFailure.mock.calls.at(-1)![0]).toMatchObject({ reason: 'rate_limited' });
   });
+  it('records a WordPress that answered too slowly as wp_timeout', async () => {
+    // 2026-12-14: the weekly report could not tell a slow, overloaded host from
+    // a refused connection — both were audited as network_error.
+    wpAuthenticate.mockResolvedValue({ ok: false, error: { code: 'timeout' } });
+
+    await expect(login(attempt())).rejects.toMatchObject({ code: 'service_unavailable', status: 503 });
+
+    expect(loginFailure.mock.calls[0][0]).toMatchObject({ reason: 'wp_timeout' });
+  });
+
+  it.each(['timeout', 'network_error', 'service_unavailable'] as const)(
+    'does not count a WordPress %s toward the login lockout',
+    async (code) => {
+      // A failure on our side says nothing about the password. Counting it meant
+      // a staff member retrying through a slow spell got rate-limited on top.
+      wpAuthenticate.mockResolvedValue({ ok: false, error: { code } });
+
+      for (let i = 0; i < 12; i++) {
+        await expect(login(attempt())).rejects.toMatchObject({ code: 'service_unavailable' });
+      }
+
+      expect(wpAuthenticate).toHaveBeenCalledTimes(12);
+      expect(loginFailure.mock.calls.map((c) => c[0].reason)).not.toContain('rate_limited');
+    },
+  );
+});
+
+describe('changePassword() when WordPress is slow', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _resetRateLimiterForTests();
+  });
+
+  it.each(['timeout', 'network_error', 'service_unavailable'] as const)(
+    'answers 503, not "wrong current password", on a WordPress %s',
+    async (code) => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        email: 'staff@example.com',
+        wpUserId: 34n,
+      });
+      wpAuthenticate.mockResolvedValue({ ok: false, error: { code } });
+
+      await expect(
+        changePassword({
+          userId: 'u1',
+          currentPassword: 'old-password',
+          newPassword: 'N3w-Strong-Password!',
+          ip: '203.0.113.7',
+          userAgent: 'vitest',
+        }),
+      ).rejects.toMatchObject({ code: 'service_unavailable', status: 503 });
+    },
+  );
 });
