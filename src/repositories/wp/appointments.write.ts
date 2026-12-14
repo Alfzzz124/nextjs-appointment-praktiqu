@@ -218,6 +218,14 @@ export async function rescheduleAppointment(
     },
   });
 
+  // Jamnya pindah: acara di Google Calendar psikolog harus ikut pindah. Tanpa ini
+  // baris sinkronnya tetap "sudah sinkron" dan acaranya diam di jam lama sampai
+  // pemeriksaan ulang rekonsiliasi (6 jam) — terbukti di produksi 2026-12-14,
+  // janji 3436. Status tidak disertakan: memindah jadwal tidak mengubahnya, dan
+  // `expected.status` adalah status yang dibaca pemanggil, bukan yang ada sekarang.
+  // Hanya setelah plugin berhasil; penolakan (409) melempar sebelum sampai sini.
+  await recordCalendarIntent({ appointmentId });
+
   return {
     id: res.id,
     startDate: res.start_date,
