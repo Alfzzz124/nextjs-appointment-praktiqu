@@ -1,7 +1,7 @@
 <?php
 /**
- * Assertions for the SIP/SIK (registration number) rules in Doctors::create() and
- * Doctors::update(). Plain PHP — no PHPUnit, no real WordPress — runs in a bare
+ * Assertions for Doctors::create() and Doctors::update(): the SIP/SIK (registration
+ * number) rules, and the kc_doctor_save payload KiviCare's listeners depend on. Plain PHP — no PHPUnit, no real WordPress — runs in a bare
  * `php:8.4-cli` container, same as the other files in this directory.
  *
  * SIP/SIK is optional: a professional may be created without one and get it later,
@@ -162,6 +162,7 @@ namespace {
 
     function do_action(string $hook, ...$args): void
     {
+        $GLOBALS['actions'][] = [$hook, $args[0] ?? null];
     }
 
     final class FakeWpdb
@@ -206,6 +207,18 @@ namespace {
             501 => ['praktiqu_registration_number' => 'PSI-12345-2024'],
             502 => [],
         ];
+        $GLOBALS['actions'] = [];
+    }
+
+    /** The payload a hook was fired with, or null. */
+    function fired(string $hook): ?array
+    {
+        foreach ($GLOBALS['actions'] as [$name, $payload]) {
+            if ($name === $hook) {
+                return $payload;
+            }
+        }
+        return null;
     }
 
     require_once __DIR__ . '/../includes/class-praktiqu-endpoint-doctors.php';
@@ -289,6 +302,21 @@ namespace {
     reset_world();
     check('another holder still refused', update(502, ['registration_number' => 'PSI-12345-2024']), [409, 'praktiqu_registration_taken']);
     check('own number re-saved is fine', update(501, ['registration_number' => 'PSI-12345-2024'])[0], 200);
+
+    // KiviCare's own DoctorController fires kc_doctor_save with BOTH `id` and `user_id`,
+    // and its listeners read `id`: KCDoctorNotificationListener (the welcome email with
+    // the password, and the new-user mail to the site admin) and KCDoctorControllerFilters.
+    // With only `user_id` they saw an empty id and returned without sending anything.
+    echo "\nkc_doctor_save payload\n";
+    reset_world();
+    [, $body] = create($base + ['clinic_id' => 46]);
+    $payload = fired('kc_doctor_save');
+    check('kc_doctor_save fired', is_array($payload), true);
+    check('carries id (what KiviCare listeners read)', $payload['id'] ?? null, $body['user_id']);
+    check('still carries user_id', $payload['user_id'] ?? null, $body['user_id']);
+    check('carries the generated password', $payload['temp_password'] ?? null, 'Rahasia#1234');
+    check('carries clinic_id like KiviCare', $payload['clinic_id'] ?? null, 46);
+    check('kc_doctor_register gets the same payload', fired('kc_doctor_register'), $payload);
 
     echo "\n";
     if ($failures > 0) {
