@@ -4,7 +4,7 @@ Tags: authentication, rest-api, jwt, sso
 Requires at least: 6.0
 Tested up to: 6.5
 Requires PHP: 7.4
-Stable tag: 1.10.1
+Stable tag: 1.10.2
 License: Proprietary
 License URI: https://praktiqu.local/license
 
@@ -54,6 +54,13 @@ All endpoints live under the `/wp-json/praktiqu/v1/` namespace and require the `
 * Webhooks are signed with HMAC-SHA256 over the JSON body; receivers must verify the signature in `X-PraktiQU-Webhook-Signature`.
 
 == Changelog ==
+
+= 1.10.2 =
+* A professional created through POST /doctors now gets KiviCare's welcome email
+  with their password, and the site admin gets the new-user notice. The
+  kc_doctor_save payload lacked `id` (it only had `user_id`); KiviCare's listeners
+  read `id` and silently sent nothing. The payload also carries `clinic_id`, as
+  KiviCare's own does.
 
 = 1.10.1 =
 * SIP/SIK (registration_number) is optional on POST /doctors. Empty or absent
