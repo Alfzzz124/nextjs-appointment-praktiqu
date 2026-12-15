@@ -37,14 +37,14 @@ perubahan profil. Alat crop foto. Menghapus berkas foto lama dari media library.
 |---|---|---|
 | Psikolog | Settings → kartu baru "Profil Saya" | `GET/POST /dashboard/profil` |
 | Super admin | Tabel Professionals → tombol "Profil" per baris | `GET/POST /dashboard/professionals/{id}/profil` |
-| Lainnya | — | 404 |
+| Lainnya | — | dialihkan ke dashboard-nya sendiri (middleware `staff:<peran>`) |
 
 - Halaman berdiri sendiri (controller + view sendiri, `ProfilPsikologController`),
   seperti `KlinikController::edit`, bukan modal di `dashboard.blade.php`.
 - `/dashboard/profil` selalu memakai `professionalId` dari sesi psikolog; tidak
   menerima id dari URL, jadi psikolog tidak bisa menyasar psikolog lain dari FE.
-- Route di dalam grup `staff:any` + `klinik.halaman` seperti route dashboard lain;
-  controller memeriksa peran dan membalas 404 bila tidak berhak.
+- Route psikolog di grup `staff:psikolog` (di luar `staff:any`, seperti pengaturan
+  kalender), route super admin di grup `staff:super`.
 - BE tetap penjaga terakhir (lihat §3); FE hanya menyembunyikan.
 
 ## 2. Form (satu tombol Simpan)
@@ -66,8 +66,8 @@ perubahan profil. Alat crop foto. Menghapus berkas foto lama dari media library.
 - **Nomor HP**: teks; hanya angka, `+`, spasi, `-`; 8–20 karakter setelah
   dirapikan. Kosong boleh (menghapus nomor).
 - Setelah simpan: kembali ke halaman yang sama dengan pesan sukses; galat per kolom
-  ditampilkan di bawah kolomnya. Cache daftar professionals di FE dibuang
-  (pola `buangCache` yang sudah ada).
+  ditampilkan di bawah kolomnya. FE tidak meng-cache data psikolog,
+  jadi tidak ada cache yang perlu dibuang.
 - Urutan kirim saat Simpan: foto dulu (unggah atau hapus), lalu PATCH data. Bila
   foto gagal, data tidak dikirim dan galatnya ditampilkan di kolom foto.
 
