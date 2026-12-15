@@ -18,6 +18,7 @@ import {
   KIVICARE_ROLES,
   USER_COLUMNS,
   decodeBasicData,
+  labelOf,
   likeTerm,
   metaJoins,
   metaSelects,
@@ -73,6 +74,25 @@ const META_KEYS = [
   PROFESSIONAL_STATUS_META_KEY,
 ] as const;
 
+/** A specialty as KiviCare stores it: `{ id, label }`, or a bare label from older writes. */
+export type SpecialtyItem = { id: number | null; label: string };
+
+export function specialtyItemsOf(value: unknown): SpecialtyItem[] {
+  if (!Array.isArray(value)) return [];
+  const out: SpecialtyItem[] = [];
+  for (const entry of value) {
+    const label = labelOf(entry);
+    if (label === null) continue;
+    let id: number | null = null;
+    if (entry !== null && typeof entry === 'object') {
+      const n = Number((entry as Record<string, unknown>).id);
+      if (Number.isInteger(n) && n > 0) id = n;
+    }
+    out.push({ id, label });
+  }
+  return out;
+}
+
 export type WpDoctor = {
   id: bigint;
   email: string;
@@ -100,6 +120,7 @@ export type WpDoctor = {
   postalCode: string | null;
   qualifications: string[];
   specialties: string[];
+  specialtyItems: SpecialtyItem[];
   yearsOfExperience: string | null;
 };
 
@@ -184,6 +205,7 @@ function toDoctor(row: RawRow): WpDoctor {
     // KiviCare writes `''` rather than `[]` when these are unset.
     qualifications: strArray(basic.qualifications),
     specialties: strArray(basic.specialties),
+    specialtyItems: specialtyItemsOf(basic.specialties),
     yearsOfExperience: str(basic.no_of_experience),
   };
 }
