@@ -184,7 +184,7 @@ export function ProfessionalForm({ initial, readOnlyFields = false, onSubmit }: 
       {/* Registration Number (SIP/SIK) */}
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="registrationNumber">
-          Registration Number (SIP/SIK) <span className="text-red-500">*</span>
+          Registration Number (SIP/SIK) <span className="text-gray-400 font-normal">(optional)</span>
         </label>
         {readOnlyFields && initial?.registrationNumber ? (
           <div className="relative">
@@ -205,7 +205,6 @@ export function ProfessionalForm({ initial, readOnlyFields = false, onSubmit }: 
             id="registrationNumber"
             name="registrationNumber"
             type="text"
-            required
             defaultValue={initial?.registrationNumber}
             placeholder="PSI-12345-2024"
             pattern="^[A-Z]{2,3}-\d{5}-\d{4}$"

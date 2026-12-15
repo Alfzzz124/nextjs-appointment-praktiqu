@@ -4,7 +4,7 @@ Tags: authentication, rest-api, jwt, sso
 Requires at least: 6.0
 Tested up to: 6.5
 Requires PHP: 7.4
-Stable tag: 1.10.0
+Stable tag: 1.10.1
 License: Proprietary
 License URI: https://praktiqu.local/license
 
@@ -54,6 +54,12 @@ All endpoints live under the `/wp-json/praktiqu/v1/` namespace and require the `
 * Webhooks are signed with HMAC-SHA256 over the JSON body; receivers must verify the signature in `X-PraktiQU-Webhook-Signature`.
 
 == Changelog ==
+
+= 1.10.1 =
+* SIP/SIK (registration_number) is optional on POST /doctors. Empty or absent
+  creates the professional without one and writes no meta row. On PUT, an empty
+  registration_number deletes it. A non-empty number is still checked for
+  uniqueness.
 
 = 1.10.0 =
 * Session packages: a WooCommerce order for a package purchase carries the meta

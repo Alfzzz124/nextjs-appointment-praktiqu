@@ -21,6 +21,17 @@ export const registrationNumberSchema = z.string().regex(
   'Registration number must match format: AAA-NNNNN-YYYY (e.g., PSI-12345-2024)',
 );
 
+/**
+ * SIP/SIK is optional: not every professional has one when their account is made, and
+ * it can be added later. A blank string or null means "none" and parses to undefined,
+ * so a form that sends an empty field is treated the same as one that omits it. A
+ * non-blank value must still match the format.
+ */
+export const optionalRegistrationNumberSchema = z.preprocess(
+  (v) => (v === null || (typeof v === 'string' && v.trim() === '') ? undefined : v),
+  registrationNumberSchema.optional(),
+);
+
 /** Indonesian phone number format */
 const PHONE_REGEX = /^(\+62|62|0)[0-9]{8,13}$/;
 
@@ -129,7 +140,7 @@ export const createProfessionalInputSchema = z.object({
   fullName: z.string().min(2, 'Full name must be at least 2 characters').max(200),
   email: z.string().email('Invalid email address'),
   professionalType: professionalTypeEnum,
-  registrationNumber: registrationNumberSchema,
+  registrationNumber: optionalRegistrationNumberSchema,
   biography: z.string().max(2000).optional(),
   specialties: z.array(z.string().max(100)).max(20).optional(),
   contactInfo: contactInfoSchema.optional(),
