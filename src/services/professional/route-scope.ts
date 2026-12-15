@@ -77,6 +77,16 @@ export function canView(scope: ProfessionalScope, actorRole: Actor['role']): boo
 }
 
 /**
+ * Profile-only writes (photo; the FE profile page): SUPER_ADMIN for anyone, a
+ * professional for themselves. Narrower than `canEdit` on purpose — clinic staff do
+ * not manage a professional's public profile (spec 2026-12-15).
+ */
+export function canEditOwnProfile(scope: ProfessionalScope, actorRole: Actor['role']): boolean {
+  if (actorRole === 'SUPER_ADMIN') return true;
+  return actorRole === 'PROFESSIONAL' && scope.isSelf;
+}
+
+/**
  * May the actor edit this professional?
  *
  * A professional may edit their own profile, but only a restricted field set — the

@@ -332,7 +332,7 @@ export async function putClinicPaymentSettings(clinicId: number, body: ClinicPay
 
 /* ---------------------------------------------------------------- media --- */
 
-export type UploadContext = 'medical-report' | 'custom-field';
+export type UploadContext = 'medical-report' | 'custom-field' | 'profile-photo';
 
 export interface UploadMediaInput {
   filename: string;
