@@ -301,6 +301,9 @@ final class Doctors
         if ($ids === []) {
             return [];
         }
+        if (count($ids) > 20) {
+            return $invalid('At most 20 specialties.');
+        }
 
         global $wpdb;
         $table = $wpdb->prefix . 'kc_static_data';
@@ -333,6 +336,19 @@ final class Doctors
                 'id'    => sanitize_text_field((string) ($item['id'] ?? '')),
                 'label' => sanitize_text_field((string) $item['label']),
             ];
+        }
+        if (is_array($item)) {
+            // e.g. KiviCare qualifications {degree, university, year, file}: keep the
+            // keys, sanitize scalars, keep nulls, drop nested arrays.
+            $out = [];
+            foreach ($item as $k => $v) {
+                if ($v === null) {
+                    $out[$k] = null;
+                } elseif (is_scalar($v)) {
+                    $out[$k] = sanitize_text_field((string) $v);
+                }
+            }
+            return $out;
         }
         return sanitize_text_field((string) $item);
     }

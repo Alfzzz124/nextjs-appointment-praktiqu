@@ -83,6 +83,7 @@ namespace {
         /** Models only the specialization lookup: type + status=1 + id IN (...). */
         public function get_results(string $query, $output = null): array
         {
+            $GLOBALS['last_query'] = $query;
             if (preg_match('/id IN \(([0-9, ]+)\)/', $query, $m) !== 1) {
                 return [];
             }
@@ -165,6 +166,23 @@ namespace {
         check("{$label}: basic_data untouched", $GLOBALS['meta'][501]['basic_data'], $before);
         check("{$label}: user row untouched", $GLOBALS['updated_users'], []);
     }
+
+    reset_world();
+    $before = $GLOBALS['meta'][501]['basic_data'];
+    check('21 ids refused', update(['specialty_ids' => range(100, 120)]), [400, 'praktiqu_invalid_specialty']);
+    check('21 ids: basic_data untouched', $GLOBALS['meta'][501]['basic_data'], $before);
+    reset_world();
+    check('20 ids pass the cap (then fail as unknown)', update(['specialty_ids' => range(100, 119)]), [400, 'praktiqu_invalid_specialty']);
+
+    reset_world();
+    update(['specialty_ids' => [27]]);
+    check('SQL filters type', str_contains($GLOBALS['last_query'], "type = 'specialization'"), true);
+    check('SQL filters status', str_contains($GLOBALS['last_query'], 'status = 1'), true);
+
+    echo "\nqualifications\n";
+    reset_world();
+    update(['qualifications' => [['degree' => 'S2 <b>Profesi</b>', 'university' => 'UI', 'year' => '2006', 'file' => null, 'nested' => ['x']], 'S1']]);
+    check('object items keep keys, sanitized', basic()['qualifications'], [['degree' => 'S2 Profesi', 'university' => 'UI', 'year' => '2006', 'file' => null], 'S1']);
 
     echo "\ncontact_number\n";
     reset_world();
