@@ -323,7 +323,7 @@ final class REST_Controller
                 'context' => [
                     'required' => false,
                     'type'     => 'string',
-                    'enum'     => ['medical-report', 'custom-field'],
+                    'enum'     => ['medical-report', 'custom-field', 'profile-photo'],
                     'default'  => 'custom-field',
                 ],
             ],

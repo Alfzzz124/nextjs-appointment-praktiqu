@@ -42,6 +42,7 @@ export type CreateDoctorInput = {
  */
 export type UpdateDoctorInput = Partial<Omit<CreateDoctorInput, 'password'>> & {
   status?: ProfessionalStatus;
+  specialtyIds?: number[];
 };
 
 export type WrittenDoctor = {
@@ -82,6 +83,7 @@ function toRequestBody(input: CreateDoctorInput | UpdateDoctorInput): Record<str
     ['postalCode', 'postal_code'],
     ['qualifications', 'qualifications'],
     ['specialties', 'specialties'],
+    ['specialtyIds', 'specialty_ids'],
     ['yearsOfExperience', 'experience'],
     ['description', 'description'],
     ['timezone', 'timezone'],

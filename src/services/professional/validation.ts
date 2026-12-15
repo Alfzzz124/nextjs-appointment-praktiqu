@@ -40,6 +40,23 @@ export const phoneSchema = z.string().regex(
   'Phone must be a valid Indonesian phone number (e.g., 08123456789 or +628123456789)',
 );
 
+/** Phone as typed in the profile form: digits, +, spaces, dashes; '' clears it. */
+const CONTACT_NUMBER_REGEX = /^\+?[0-9][0-9 \-]{6,18}[0-9]$/;
+
+export const contactNumberSchema = z
+  .string()
+  .trim()
+  .refine(
+    (v) => v === '' || CONTACT_NUMBER_REGEX.test(v),
+    'Nomor HP hanya boleh angka, +, spasi, dan -, 8–20 karakter',
+  );
+
+/** Specialty ids from KiviCare's list. Duplicates collapse; order is kept. */
+export const specialtyIdsSchema = z
+  .array(z.number().int().positive())
+  .max(20, 'Maksimal 20 spesialisasi')
+  .transform((ids) => [...new Set(ids)]);
+
 // ============================================
 // Contact Info
 // ============================================

@@ -23,7 +23,21 @@ final class Media
     private const SUBDIR_BY_CONTEXT = [
         'medical-report' => '/kivicare-reports',
         'custom-field'   => '/kivicare-uploads',
+        // Public: a profile photo is shown on the booking page. kivicare-reports is
+        // `Deny from all`.
+        'profile-photo'  => '/kivicare-uploads',
     ];
+
+    /** Contexts that accept only these MIME types. Others accept whatever WP allows. */
+    private const MIMES_BY_CONTEXT = [
+        'profile-photo' => ['image/jpeg', 'image/png', 'image/webp'],
+    ];
+
+    public static function mime_allowed(string $context, string $mime): bool
+    {
+        $allowed = self::MIMES_BY_CONTEXT[$context] ?? null;
+        return $allowed === null || in_array($mime, $allowed, true);
+    }
 
     private const DEFAULT_CONTEXT = 'custom-field';
 
@@ -68,6 +82,18 @@ final class Media
 
         $context = (string) ($request->get_param('context') ?? self::DEFAULT_CONTEXT);
         $subdir  = self::SUBDIR_BY_CONTEXT[$context] ?? self::SUBDIR_BY_CONTEXT[self::DEFAULT_CONTEXT];
+
+        if (isset(self::MIMES_BY_CONTEXT[$context])) {
+            // Real type from the bytes and the name, not the client's Content-Type.
+            $check = wp_check_filetype_and_ext((string) $file['tmp_name'], (string) ($file['name'] ?? ''));
+            if (!self::mime_allowed($context, (string) ($check['type'] ?? ''))) {
+                return new \WP_Error(
+                    'praktiqu_unsupported_type',
+                    'Only JPG, PNG or WebP images are accepted for a profile photo.',
+                    ['status' => 400]
+                );
+            }
+        }
 
         require_once ABSPATH . 'wp-admin/includes/file.php';
         require_once ABSPATH . 'wp-admin/includes/media.php';

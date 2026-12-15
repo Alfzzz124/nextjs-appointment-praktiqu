@@ -22,8 +22,11 @@ import {
   listDoctors,
   type ProfessionalStatus,
   type ProfessionalType,
+  type SpecialtyItem,
   type WpDoctor,
 } from '@/repositories/wp/doctors.repo';
+import { listSpecializations } from '@/repositories/wp/static-data.repo';
+import { findDoctorPhotoUrl } from '@/repositories/wp/doctor-photos.repo';
 import { createDoctor, updateDoctor } from '@/repositories/wp/doctors.write';
 import { WpEndpointError } from '@/lib/wp-endpoint';
 import {
@@ -34,6 +37,8 @@ import {
   checkUniqueRegistrationNumber,
   buildFieldErrors,
   optionalRegistrationNumberSchema,
+  contactNumberSchema,
+  specialtyIdsSchema,
 } from './validation';
 import { professionalAudit, statusChangeAudit } from '@/lib/audit';
 
@@ -85,6 +90,10 @@ export interface ProfessionalDetail extends Professional {
    * clinic a newly created professional actually landed in.
    */
   clinicIds: number[];
+  /** Public URL of the profile photo, or null. */
+  photoUrl: string | null;
+  /** Specialties with their KiviCare ids (null for a label-only legacy entry). */
+  specialtyItems: SpecialtyItem[];
 }
 
 export type ServiceError =
@@ -206,8 +215,16 @@ export async function getProfessional(id: number): Promise<ProfessionalDetail | 
   const doctor = await findDoctorById(BigInt(id));
   if (!doctor) return null;
 
-  const clinicIds = await listDoctorClinicIds(doctor.id);
-  return { ...toProfessional(doctor), clinicIds: clinicIds.map(Number) };
+  const [clinicIds, photoUrl] = await Promise.all([
+    listDoctorClinicIds(doctor.id),
+    findDoctorPhotoUrl(doctor.id),
+  ]);
+  return {
+    ...toProfessional(doctor),
+    clinicIds: clinicIds.map(Number),
+    photoUrl,
+    specialtyItems: doctor.specialtyItems ?? [],
+  };
 }
 
 /**
@@ -268,7 +285,7 @@ export async function listProfessionals(
 /* ------------------------------------------------------------------ */
 
 /** Fields a professional may change on their own profile (US2). */
-const SELF_EDITABLE = new Set(['biography', 'specialties', 'contactNumber']);
+const SELF_EDITABLE = new Set(['biography', 'specialties', 'specialtyIds', 'contactNumber']);
 
 export async function updateProfessional(
   id: number,
@@ -313,6 +330,37 @@ export async function updateProfessional(
       }
     }
   }
+  const fieldError = (field: string, issues: z.ZodIssue[]) => ({
+    _tag: 'validation' as const,
+    errors: buildFieldErrors(issues.map((i) => ({ ...i, path: [field, ...i.path] }))),
+  });
+
+  if (typeof input.biography === 'string' && input.biography.length > 2000) {
+    throw { _tag: 'validation' as const, errors: { biography: ['Bio maksimal 2000 karakter'] } };
+  }
+
+  let contactNumber: string | undefined;
+  if (input.contactNumber !== undefined) {
+    const parsedPhone = contactNumberSchema.safeParse(input.contactNumber ?? '');
+    if (!parsedPhone.success) throw fieldError('contactNumber', parsedPhone.error.issues);
+    contactNumber = parsedPhone.data;
+  }
+
+  let specialtyIds: number[] | undefined;
+  if (input.specialtyIds !== undefined) {
+    const parsedIds = specialtyIdsSchema.safeParse(input.specialtyIds);
+    if (!parsedIds.success) throw fieldError('specialtyIds', parsedIds.error.issues);
+    const active = new Set((await listSpecializations()).map((s) => Number(s.id)));
+    const unknown = parsedIds.data.filter((sid) => !active.has(sid));
+    if (unknown.length > 0) {
+      throw {
+        _tag: 'validation' as const,
+        errors: { specialtyIds: [`Spesialisasi tidak dikenal atau nonaktif: ${unknown.join(', ')}`] },
+      };
+    }
+    specialtyIds = parsedIds.data;
+  }
+
   if (typeof input.email === 'string') {
     try {
       await checkUniqueEmail(input.email, id);
@@ -339,7 +387,8 @@ export async function updateProfessional(
   }
   if (Array.isArray(input.specialties)) payload.specialties = input.specialties as string[];
   if (Array.isArray(input.qualifications)) payload.qualifications = input.qualifications as string[];
-  if (typeof input.contactNumber === 'string') payload.contactNumber = input.contactNumber;
+  if (contactNumber !== undefined) payload.contactNumber = contactNumber;
+  if (specialtyIds !== undefined) payload.specialtyIds = specialtyIds;
   if (typeof input.timezone === 'string') payload.timezone = input.timezone;
   if (typeof input.clinicId === 'number') payload.clinicId = input.clinicId;
 
