@@ -1,0 +1,192 @@
+<?php
+/**
+ * Doctors::update() profile writes: specialty_ids resolved into KiviCare's {id,label}
+ * objects, and profile_image = 0 removing the photo. Plain PHP, runs in php:8.4-cli
+ * like the other files here.
+ */
+
+declare(strict_types=1);
+
+namespace {
+    use PraktiQU\Endpoint\Doctors;
+
+    define('ABSPATH', __DIR__ . '/');
+    define('ARRAY_A', 'ARRAY_A');
+
+    final class WP_Error
+    {
+        public function __construct(public string $code = '', public string $message = '', public mixed $data = null)
+        {
+        }
+
+        public function get_error_code(): string
+        {
+            return $this->code;
+        }
+
+        public function get_error_data(): mixed
+        {
+            return $this->data;
+        }
+    }
+
+    final class WP_REST_Request
+    {
+    }
+
+    final class WP_User
+    {
+        public string $first_name = '';
+        public string $last_name = '';
+        public string $user_email = '';
+        public string $user_login = '';
+        /** @var string[] */
+        public array $roles = [];
+
+        public function __construct(public int $ID)
+        {
+            $row = $GLOBALS['users'][$ID] ?? [];
+            $this->first_name = $row['first_name'] ?? '';
+            $this->last_name = $row['last_name'] ?? '';
+            $this->user_email = $row['user_email'] ?? '';
+            $this->user_login = $row['user_login'] ?? '';
+            $this->roles = $row['roles'] ?? [];
+        }
+    }
+
+    function is_wp_error($thing): bool { return $thing instanceof WP_Error; }
+    function sanitize_email(string $email): string { return trim($email); }
+    function is_email(string $email): bool { return filter_var($email, FILTER_VALIDATE_EMAIL) !== false; }
+    function sanitize_text_field(string $text): string { return trim(strip_tags($text)); }
+    function sanitize_textarea_field(string $text): string { return trim(strip_tags($text)); }
+    function email_exists(string $email) { return false; }
+    function wp_update_user(array $data) { $GLOBALS['updated_users'][] = $data; return $data['ID']; }
+    function get_user_by(string $field, $value) { return isset($GLOBALS['users'][(int) $value]) ? new WP_User((int) $value) : false; }
+    function get_user_meta(int $user_id, string $key, bool $single = false) { return $GLOBALS['meta'][$user_id][$key] ?? ''; }
+    function update_user_meta(int $user_id, string $key, $value): void { $GLOBALS['meta'][$user_id][$key] = $value; }
+    function delete_user_meta(int $user_id, string $key): void { unset($GLOBALS['meta'][$user_id][$key]); }
+    function wp_json_encode($value, int $flags = 0) { return json_encode($value, $flags); }
+    function wp_get_attachment_url(int $id): string { return ''; }
+    function current_time(string $type): string { return '2026-12-15 00:00:00'; }
+    function do_action(string $hook, ...$args): void {}
+
+    final class FakeWpdb
+    {
+        public string $prefix = 'wp_';
+        public string $usermeta = 'wp_usermeta';
+
+        public function prepare(string $query, ...$args): string
+        {
+            return vsprintf(str_replace(['%s', '%d'], ["'%s'", '%d'], $query), $args);
+        }
+
+        /** Models only the specialization lookup: type + status=1 + id IN (...). */
+        public function get_results(string $query, $output = null): array
+        {
+            if (preg_match('/id IN \(([0-9, ]+)\)/', $query, $m) !== 1) {
+                return [];
+            }
+            $ids = array_map('intval', explode(',', $m[1]));
+            $out = [];
+            foreach ($GLOBALS['static'] as $row) {
+                if ($row['type'] === 'specialization' && $row['status'] === 1 && in_array($row['id'], $ids, true)) {
+                    $out[] = ['id' => (string) $row['id'], 'label' => $row['label']];
+                }
+            }
+            return $out;
+        }
+
+        public function get_var(string $query) { return null; }
+        public function insert(string $table, array $row, array $format = []): int { return 1; }
+    }
+
+    function reset_world(): void
+    {
+        global $wpdb;
+        $wpdb = new FakeWpdb();
+        $GLOBALS['users'] = [501 => ['user_email' => 'psi@contoh.id', 'first_name' => 'Psi', 'roles' => ['kiviCare_doctor']]];
+        $GLOBALS['meta'] = [501 => [
+            'basic_data' => json_encode(['mobile_number' => '+62 811', 'specialties' => [['id' => '9', 'label' => 'Lama']]]),
+            'doctor_profile_image' => 77,
+        ]];
+        $GLOBALS['static'] = [
+            ['id' => 27, 'type' => 'specialization', 'status' => 1, 'label' => 'Psikolog'],
+            ['id' => 30, 'type' => 'specialization', 'status' => 1, 'label' => 'Psikoterapis'],
+            ['id' => 31, 'type' => 'specialization', 'status' => 0, 'label' => 'Nonaktif'],
+            ['id' => 40, 'type' => 'blood_group', 'status' => 1, 'label' => 'A+'],
+        ];
+        $GLOBALS['updated_users'] = [];
+    }
+
+    require_once __DIR__ . '/../includes/class-praktiqu-endpoint-doctors.php';
+
+    $failures = 0;
+
+    function check(string $label, $actual, $expected): void
+    {
+        global $failures;
+        if ($actual === $expected) {
+            echo "  ok   {$label}\n";
+            return;
+        }
+        $failures++;
+        echo "  FAIL {$label}\n       expected: " . var_export($expected, true) . "\n       actual:   " . var_export($actual, true) . "\n";
+    }
+
+    function update(array $params): array
+    {
+        $r = (new Doctors())->update(501, $params, new WP_REST_Request());
+        return $r instanceof WP_Error ? [$r->get_error_data()['status'] ?? null, $r->get_error_code()] : [200, $r];
+    }
+
+    function basic(): array
+    {
+        return json_decode((string) $GLOBALS['meta'][501]['basic_data'], true);
+    }
+
+    echo "specialty_ids\n";
+    reset_world();
+    check('resolved', update(['specialty_ids' => [30, 27]])[0], 200);
+    check('written as KiviCare objects, in request order', basic()['specialties'], [['id' => '30', 'label' => 'Psikoterapis'], ['id' => '27', 'label' => 'Psikolog']]);
+    check('other basic_data keys kept', basic()['mobile_number'], '+62 811');
+
+    reset_world();
+    update(['specialty_ids' => [27, '27']]);
+    check('duplicates collapse', basic()['specialties'], [['id' => '27', 'label' => 'Psikolog']]);
+
+    reset_world();
+    update(['specialty_ids' => []]);
+    check('empty clears', basic()['specialties'], []);
+
+    foreach (['unknown' => [999], 'inactive' => [31], 'other type' => [40], 'not a number' => ['abc'], 'zero' => [0], 'not a list' => '27'] as $label => $ids) {
+        reset_world();
+        $before = $GLOBALS['meta'][501]['basic_data'];
+        check("{$label} refused", update(['specialty_ids' => $ids, 'first_name' => 'Baru']), [400, 'praktiqu_invalid_specialty']);
+        check("{$label}: basic_data untouched", $GLOBALS['meta'][501]['basic_data'], $before);
+        check("{$label}: user row untouched", $GLOBALS['updated_users'], []);
+    }
+
+    echo "\ncontact_number\n";
+    reset_world();
+    update(['contact_number' => '+62 812-3456-7890']);
+    check('written to mobile_number', basic()['mobile_number'], '+62 812-3456-7890');
+    check('specialties kept', basic()['specialties'], [['id' => '9', 'label' => 'Lama']]);
+
+    echo "\nprofile_image\n";
+    reset_world();
+    update(['profile_image' => 0]);
+    check('0 deletes the meta', array_key_exists('doctor_profile_image', $GLOBALS['meta'][501]), false);
+    reset_world();
+    update(['profile_image' => 88]);
+    check('id sets it', $GLOBALS['meta'][501]['doctor_profile_image'], 88);
+    reset_world();
+    update(['first_name' => 'X']);
+    check('absent leaves it', $GLOBALS['meta'][501]['doctor_profile_image'], 77);
+
+    echo "\n";
+    if ($failures > 0) {
+        echo "{$failures} FAILURE(S)\n";
+        exit(1);
+    }
+    echo "ALL PASS\n";
+}

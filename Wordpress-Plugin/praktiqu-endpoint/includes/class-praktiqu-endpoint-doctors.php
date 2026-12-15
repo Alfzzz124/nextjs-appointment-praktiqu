@@ -202,6 +202,18 @@ final class Doctors
             $params['professional_status'] = $status;
         }
 
+        // Specialties chosen from KiviCare's list arrive as ids and are stored the way
+        // KiviCare stores them: [{id, label}]. Strings here render as nothing in WP
+        // Admin. Resolved before any write so a bad id changes nothing.
+        if (array_key_exists('specialty_ids', $params)) {
+            $resolved = $this->resolve_specialties($params['specialty_ids']);
+            if (is_wp_error($resolved)) {
+                return $resolved;
+            }
+            $params['specialties'] = $resolved;
+            unset($params['specialty_ids']);
+        }
+
         foreach (['first_name', 'last_name'] as $key) {
             if (isset($params[$key])) {
                 $update[$key] = sanitize_text_field((string) $params[$key]);
@@ -266,6 +278,66 @@ final class Doctors
     }
 
     /**
+     * Ids from wp_kc_static_data (type specialization, active) → KiviCare's objects.
+     *
+     * @return list<array{id:string,label:string}>|\WP_Error
+     */
+    private function resolve_specialties(mixed $raw): array|\WP_Error
+    {
+        $invalid = static fn (string $why) => new \WP_Error('praktiqu_invalid_specialty', $why, ['status' => 400]);
+        if (!is_array($raw)) {
+            return $invalid('specialty_ids must be a list of ids.');
+        }
+
+        $ids = [];
+        foreach ($raw as $value) {
+            $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($id === false) {
+                return $invalid('specialty_ids must be positive integers.');
+            }
+            $ids[$id] = true;
+        }
+        $ids = array_keys($ids);
+        if ($ids === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $table = $wpdb->prefix . 'kc_static_data';
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, label FROM {$table} WHERE type = 'specialization' AND status = 1 AND id IN ({$placeholders})",
+            ...$ids
+        ), ARRAY_A);
+
+        $labels = [];
+        foreach ((array) $rows as $row) {
+            $labels[(int) $row['id']] = (string) $row['label'];
+        }
+
+        $out = [];
+        foreach ($ids as $id) {
+            if (!isset($labels[$id])) {
+                return $invalid("Unknown or inactive specialty id {$id}.");
+            }
+            $out[] = ['id' => (string) $id, 'label' => $labels[$id]];
+        }
+        return $out;
+    }
+
+    /** A list item is a plain string or KiviCare's {id, label} object. */
+    private static function sanitize_list_item(mixed $item): mixed
+    {
+        if (is_array($item) && isset($item['label'])) {
+            return [
+                'id'    => sanitize_text_field((string) ($item['id'] ?? '')),
+                'label' => sanitize_text_field((string) $item['label']),
+            ];
+        }
+        return sanitize_text_field((string) $item);
+    }
+
+    /**
      * Merge profile fields into `basic_data`.
      *
      * On update we merge, so a partial request cannot blank fields the caller never
@@ -307,7 +379,7 @@ final class Doctors
 
             $value = $params[$source];
             $basic[$key] = in_array($key, ['qualifications', 'specialties'], true)
-                ? array_values(array_map('sanitize_text_field', (array) $value))
+                ? array_values(array_map(static fn ($item) => self::sanitize_list_item($item), (array) $value))
                 : sanitize_text_field((string) $value);
         }
 
@@ -319,8 +391,15 @@ final class Doctors
         if (!empty($params['timezone'])) {
             update_user_meta($user_id, 'timezone', sanitize_text_field((string) $params['timezone']));
         }
-        if (!empty($params['profile_image'])) {
-            update_user_meta($user_id, 'doctor_profile_image', (int) $params['profile_image']);
+        if (array_key_exists('profile_image', $params)) {
+            $image = (int) $params['profile_image'];
+            if ($image > 0) {
+                update_user_meta($user_id, 'doctor_profile_image', $image);
+            } elseif ($merge) {
+                // 0 on update removes the photo; the attachment itself stays in the
+                // media library, which KiviCare may still reference.
+                delete_user_meta($user_id, 'doctor_profile_image');
+            }
         }
     }
 
