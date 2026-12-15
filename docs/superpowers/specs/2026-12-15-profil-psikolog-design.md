@@ -155,8 +155,12 @@ seperti sekarang. `BookingApi` memetakan `photoUrl` → `foto`. Gambar gagal dim
 
 ## 7. Rilis
 
-Plugin 1.11.0 → BE → FE. Tanpa plugin, `specialty_ids` diabaikan WordPress dan
-`profile-photo` jatuh ke konteks default. Tanpa BE, halaman FE menampilkan galat dari
+Plugin 1.11.0 → BE → FE. Tanpa plugin 1.11.0:
+`specialty_ids` diabaikan WordPress sementara pengguna tetap melihat "Profil disimpan";
+penghapusan foto (`profile_image: 0`) diabaikan; dan unggah foto ditolak dengan 400
+karena enum konteks belum memuat `profile-photo`. Jadi plugin 1.11.0 harus aktif
+SEBELUM PR BE di-merge, sebab BE auto-deploy saat merge. Di produksi,
+`WORDPRESS_UPLOADS_URL` harus menunjuk ke URL uploads publik ber-https. Tanpa BE, halaman FE menampilkan galat dari
 endpoint yang belum ada. Tidak ada perubahan skema DB.
 
 ## Risiko
