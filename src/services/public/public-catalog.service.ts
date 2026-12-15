@@ -13,6 +13,7 @@
  */
 import { SLOT_HOLD_TTL_MS } from '@/services/booking/slot-hold.service';
 import { professionalsRequiringApproval, requiresApproval } from '@/services/approval/settings';
+import { findDoctorPhotoUrl, findDoctorPhotoUrls } from '@/repositories/wp/doctor-photos.repo';
 import { verifyAppointmentIdToken } from '@/lib/public/appointment-token';
 import { getPublicAppointmentById } from '@/services/public/public-booking.service';
 import { findClinicById, listClinics, type WpClinic } from '@/repositories/wp/clinics.repo';
@@ -123,6 +124,8 @@ export interface PublicProfessional {
    * spec 2026-10-19). The booking page tells the client before they pay.
    */
   requiresApproval: boolean;
+  /** Public URL of the profile photo; null shows initials. */
+  photoUrl: string | null;
 }
 
 /** How far ahead `nextAvailable` looks before giving up. */
@@ -186,9 +189,17 @@ export async function listPublicProfessionals(
   // One query for the whole directory, like the clinic sessions above.
   const needApproval = await professionalsRequiringApproval(doctors.map((d) => Number(d.id)));
 
+  const photos = await findDoctorPhotoUrls(doctors.map((d) => d.id));
+
   const today = new Date();
   return doctors.map((d) =>
-    toPublicProfessional(d, byDoctor.get(d.id.toString()) ?? [], today, needApproval.has(Number(d.id))),
+    toPublicProfessional(
+      d,
+      byDoctor.get(d.id.toString()) ?? [],
+      today,
+      needApproval.has(Number(d.id)),
+      photos.get(d.id.toString()) ?? null,
+    ),
   );
 }
 
@@ -208,6 +219,7 @@ function toPublicProfessional(
   sessions: Array<{ day: string | null; startTime: string | null }>,
   today: Date,
   requiresApproval: boolean,
+  photoUrl: string | null,
 ): PublicProfessional {
   return {
     id: Number(d.id),
@@ -217,6 +229,7 @@ function toPublicProfessional(
     specialties: d.specialties,
     nextAvailable: nextAvailableFor(sessions, today),
     requiresApproval,
+    photoUrl,
   };
 }
 
@@ -236,7 +249,13 @@ export async function getPublicProfessional(
   if (!doctor || doctor.status !== PROFESSIONAL_STATUS.ACTIVE) return null;
 
   const sessions = await listClinicSessions({ doctorId: doctor.id });
-  return toPublicProfessional(doctor, sessions, new Date(), await requiresApproval(Number(doctor.id)));
+  return toPublicProfessional(
+    doctor,
+    sessions,
+    new Date(),
+    await requiresApproval(Number(doctor.id)),
+    await findDoctorPhotoUrl(doctor.id),
+  );
 }
 
 /**
