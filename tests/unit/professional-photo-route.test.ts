@@ -48,8 +48,16 @@ describe('POST /professionals/{id}/photo', () => {
     const res = await POST(upload(JPEG, 'foto.jpg', 'image/jpeg'), params);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ photoUrl: 'https://wp.test/u/kivicare-uploads/f.jpg' });
-    expect(uploadMedia).toHaveBeenCalledWith(expect.objectContaining({ context: 'profile-photo', contentType: 'image/jpeg', filename: 'foto.jpg' }));
+    expect(uploadMedia).toHaveBeenCalledWith(expect.objectContaining({ context: 'profile-photo', contentType: 'image/jpeg', filename: expect.stringMatching(/^profile-1070-\d+\.jpg$/) }));
     expect(updateDoctor).toHaveBeenCalledWith(1070, { profileImageId: 555 });
+  });
+
+  it('accepts a real JPEG with an unusual extension and never forwards the client filename', async () => {
+    const res = await POST(upload(JPEG, 'KTP_Gisella.jfif', 'image/jpeg'), params);
+    expect(res.status).toBe(200);
+    const arg = uploadMedia.mock.calls[0][0];
+    expect(arg.filename).toMatch(/^profile-1070-\d+\.jpg$/);
+    expect(arg.filename).not.toContain('Gisella');
   });
 
   it.each([
