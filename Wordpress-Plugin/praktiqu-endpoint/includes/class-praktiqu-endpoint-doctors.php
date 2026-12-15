@@ -390,6 +390,10 @@ final class Doctors
         $image = (int) get_user_meta($user_id, 'doctor_profile_image', true);
 
         return [
+            // KiviCare's DoctorController sends both `id` and `user_id`, and its listeners
+            // read `id`: without it KCDoctorNotificationListener saw no doctor and sent
+            // neither the welcome email (with the password) nor the site-admin notice.
+            'id'                  => $user_id,
             'user_id'             => $user_id,
             'first_name'          => $user->first_name,
             'last_name'           => $user->last_name,
@@ -409,6 +413,7 @@ final class Doctors
             'specialties'         => $basic['specialties'] ?? [],
             'doctor_image_url'    => $image ? wp_get_attachment_url($image) : '',
             'clinics'             => isset($params['clinic_id']) ? (int) $params['clinic_id'] : null,
+            'clinic_id'           => isset($params['clinic_id']) ? (int) $params['clinic_id'] : null,
             'created_at'          => current_time('mysql'),
             'timezone'            => get_user_meta($user_id, 'timezone', true) ?: null,
             // PraktiQU-only, echoed back so the caller need not re-read.
