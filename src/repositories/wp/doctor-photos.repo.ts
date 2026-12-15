@@ -28,7 +28,8 @@ export async function findDoctorPhotoUrls(doctorIds: bigint[]): Promise<Map<stri
         AND pm.meta_key = '_wp_attached_file'
       WHERE um.meta_key = ?
         AND um.meta_value NOT IN ('', '0')
-        AND um.user_id IN (${doctorIds.map(() => '?').join(',')})`,
+        AND um.user_id IN (${doctorIds.map(() => '?').join(',')})
+      ORDER BY um.umeta_id, pm.meta_id`, // newest row last, so it wins in the loop below
     DOCTOR_PHOTO_META_KEY,
     ...doctorIds,
   );

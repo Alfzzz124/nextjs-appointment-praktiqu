@@ -13,7 +13,10 @@ const WITH_PHOTO = BASE + 1;
 const NO_PHOTO = BASE + 2;
 const ZERO_PHOTO = BASE + 3;
 const DANGLING = BASE + 4;
+const TWO_ROWS = BASE + 5;
 const ATTACHMENT = BASE + 100;
+const OLD_ATTACHMENT = BASE + 101;
+const NEW_ATTACHMENT = BASE + 102;
 
 async function wipe() {
   await prisma.$executeRawUnsafe(`DELETE FROM wp_usermeta WHERE user_id >= ? AND user_id < ?`, BASE, END);
@@ -32,6 +35,19 @@ beforeAll(async () => {
     `INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES (?, '_wp_attached_file', 'kivicare-uploads/foto gisella.jpg')`,
     ATTACHMENT,
   );
+  // Two meta rows for one user (older first): the newer one must win.
+  await prisma.$executeRawUnsafe(
+    `INSERT INTO wp_usermeta (user_id, meta_key, meta_value) VALUES (?, 'doctor_profile_image', ?)`,
+    TWO_ROWS, String(OLD_ATTACHMENT),
+  );
+  await prisma.$executeRawUnsafe(
+    `INSERT INTO wp_usermeta (user_id, meta_key, meta_value) VALUES (?, 'doctor_profile_image', ?)`,
+    TWO_ROWS, String(NEW_ATTACHMENT),
+  );
+  await prisma.$executeRawUnsafe(
+    `INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES (?, '_wp_attached_file', 'kivicare-uploads/old.jpg'), (?, '_wp_attached_file', 'kivicare-uploads/new.jpg')`,
+    OLD_ATTACHMENT, NEW_ATTACHMENT,
+  );
 });
 
 afterAll(async () => {
@@ -49,6 +65,10 @@ describe('findDoctorPhotoUrls', () => {
 
   it('answers an empty map for no ids without querying', async () => {
     expect((await findDoctorPhotoUrls([])).size).toBe(0);
+  });
+
+  it('the newest meta row wins when a user has several', async () => {
+    expect(await findDoctorPhotoUrl(BigInt(TWO_ROWS))).toBe('https://wp.test/wp-content/uploads/kivicare-uploads/new.jpg');
   });
 
   it('single lookup', async () => {
