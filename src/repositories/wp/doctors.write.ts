@@ -17,7 +17,8 @@ export type CreateDoctorInput = {
   /** Omit to have WordPress generate one; the welcome email delivers it. */
   password?: string;
   professionalType: ProfessionalType;
-  registrationNumber: string;
+  /** SIP/SIK. Optional; on update '' deletes it. */
+  registrationNumber?: string;
   contactNumber?: string;
   gender?: string;
   dateOfBirth?: string;

@@ -290,7 +290,8 @@ final class REST_Controller
             'args'                => [
                 'email'               => ['required' => true, 'type' => 'string', 'format' => 'email'],
                 'first_name'          => ['required' => true, 'type' => 'string'],
-                'registration_number' => ['required' => true, 'type' => 'string'],
+                // Optional: SIP/SIK can be added later; empty means none.
+                'registration_number' => ['required' => false, 'type' => 'string'],
                 'professional_type'   => ['required' => true, 'type' => 'string'],
                 'clinic_id'           => ['required' => false, 'type' => 'integer', 'sanitize_callback' => 'absint'],
             ],

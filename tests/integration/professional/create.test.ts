@@ -88,12 +88,14 @@ describe('Create Professional Integration', () => {
     it('should reject missing required fields', () => {
       const incompletePayload = {
         userId: 'clxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
-        // missing fullName, email, professionalType, registrationNumber
+        // missing fullName, email, professionalType (registrationNumber is optional)
       };
 
       const result = createProfessionalInputSchema.safeParse(incompletePayload);
       expect(result.success).toBe(false);
-      expect(result.error.issues.length).toBeGreaterThanOrEqual(4);
+      const paths = result.error.issues.map((i) => i.path[0]);
+      expect(paths).toEqual(expect.arrayContaining(['fullName', 'email', 'professionalType']));
+      expect(paths).not.toContain('registrationNumber');
     });
 
     it('should reject fullName too short', () => {

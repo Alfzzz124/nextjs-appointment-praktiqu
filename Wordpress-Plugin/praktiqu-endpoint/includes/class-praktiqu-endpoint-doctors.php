@@ -72,14 +72,15 @@ final class Doctors
             return new \WP_Error('praktiqu_missing_first_name', 'first_name is required.', ['status' => 400]);
         }
 
+        // SIP/SIK is optional: not every professional has one yet, and it can be added
+        // later. Empty means "none" and writes no meta at all, so an empty value can
+        // never collide with another professional's empty value.
         $registration = sanitize_text_field((string) ($params['registration_number'] ?? ''));
-        if ($registration === '') {
-            return new \WP_Error('praktiqu_missing_registration', 'registration_number is required.', ['status' => 400]);
-        }
+        unset($params['registration_number']);
         // Re-checked here as well as in the caller. wp_usermeta has no unique index on
         // (meta_key, meta_value), so uniqueness is check-then-write either way; doing it
         // at the last possible moment keeps the race window as small as it can be.
-        if ($this->registration_number_taken($registration, 0)) {
+        if ($registration !== '' && $this->registration_number_taken($registration, 0)) {
             return new \WP_Error(
                 'praktiqu_registration_taken',
                 'That registration number is already in use.',
@@ -117,12 +118,15 @@ final class Doctors
         (new \WP_User($user_id))->set_role(self::ROLE);
 
         $this->write_profile_meta($user_id, $params);
-        $this->write_praktiqu_meta($user_id, $params, [
+        $forced = [
             'professional_type'   => $type,
             // A new professional is pending until explicitly activated.
             'professional_status' => 'PENDING_ACTIVATION',
-            'registration_number' => $registration,
-        ]);
+        ];
+        if ($registration !== '') {
+            $forced['registration_number'] = $registration;
+        }
+        $this->write_praktiqu_meta($user_id, $params, $forced);
 
         if (!empty($params['clinic_id'])) {
             $this->map_to_clinic($user_id, (int) $params['clinic_id']);
@@ -165,12 +169,15 @@ final class Doctors
             $update['user_email'] = $email;
         }
 
-        if (isset($params['registration_number'])) {
-            $registration = sanitize_text_field((string) $params['registration_number']);
+        $clear_registration = false;
+        if (array_key_exists('registration_number', $params)) {
+            $registration = sanitize_text_field((string) ($params['registration_number'] ?? ''));
             if ($registration === '') {
-                return new \WP_Error('praktiqu_missing_registration', 'registration_number cannot be empty.', ['status' => 400]);
-            }
-            if ($this->registration_number_taken($registration, $user_id)) {
+                // Empty clears it: SIP/SIK is optional. Deleted rather than stored as ''
+                // (see create()), and kept out of write_praktiqu_meta() below.
+                $clear_registration = true;
+                unset($params['registration_number']);
+            } elseif ($this->registration_number_taken($registration, $user_id)) {
                 return new \WP_Error(
                     'praktiqu_registration_taken',
                     'That registration number is already in use.',
@@ -215,6 +222,9 @@ final class Doctors
 
         $this->write_profile_meta($user_id, $params, true);
         $this->write_praktiqu_meta($user_id, $params);
+        if ($clear_registration) {
+            delete_user_meta($user_id, self::PRAKTIQU_META['registration_number']);
+        }
 
         if (!empty($params['clinic_id'])) {
             $this->map_to_clinic($user_id, (int) $params['clinic_id']);

@@ -33,6 +33,7 @@ import {
   checkUniqueEmail,
   checkUniqueRegistrationNumber,
   buildFieldErrors,
+  optionalRegistrationNumberSchema,
 } from './validation';
 import { professionalAudit, statusChangeAudit } from '@/lib/audit';
 
@@ -158,7 +159,9 @@ export async function createProfessional(
   const data = parsed.data;
 
   try {
-    await checkUniqueRegistrationNumber(data.registrationNumber);
+    if (data.registrationNumber !== undefined) {
+      await checkUniqueRegistrationNumber(data.registrationNumber);
+    }
     await checkUniqueEmail(data.email);
   } catch (err) {
     asValidationError(err);
@@ -288,11 +291,26 @@ export async function updateProfessional(
     }
   }
 
-  if (typeof input.registrationNumber === 'string') {
-    try {
-      await checkUniqueRegistrationNumber(input.registrationNumber, id);
-    } catch (err) {
-      asValidationError(err);
+  // SIP/SIK: a non-blank value must match the format and be unique; blank or null
+  // clears it (it is optional). Absent leaves it alone.
+  let registrationNumber: string | undefined;
+  if ('registrationNumber' in input && input.registrationNumber !== undefined) {
+    const parsedReg = optionalRegistrationNumberSchema.safeParse(input.registrationNumber);
+    if (!parsedReg.success) {
+      throw {
+        _tag: 'validation' as const,
+        errors: buildFieldErrors(
+          parsedReg.error.issues.map((i) => ({ ...i, path: ['registrationNumber', ...i.path] })),
+        ),
+      };
+    }
+    registrationNumber = parsedReg.data ?? '';
+    if (registrationNumber !== '') {
+      try {
+        await checkUniqueRegistrationNumber(registrationNumber, id);
+      } catch (err) {
+        asValidationError(err);
+      }
     }
   }
   if (typeof input.email === 'string') {
@@ -310,7 +328,8 @@ export async function updateProfessional(
     payload.lastName = rest.join(' ');
   }
   if (typeof input.email === 'string') payload.email = input.email;
-  if (typeof input.registrationNumber === 'string') payload.registrationNumber = input.registrationNumber;
+  // '' reaches the plugin, which deletes the number.
+  if (registrationNumber !== undefined) payload.registrationNumber = registrationNumber;
   if (typeof input.professionalType === 'string') {
     payload.professionalType = input.professionalType as ProfessionalType;
   }
