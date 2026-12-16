@@ -59,8 +59,8 @@ export const PATCH = withAuth(async (req: NextRequest, ctx: RouteParams) => {
     return NextResponse.json(forbidden('Cannot update this professional'), { status: 403 });
   }
 
-  // A professional editing their own profile is restricted to biography, specialties
-  // and contact number — the service rejects anything else rather than stripping it.
+  // A professional editing their own profile may not touch the email, clinics, status,
+  // SIP/SIK or type — the service rejects those rather than stripping them.
   const isSelfEdit = actor.role === 'PROFESSIONAL' && scope.isSelf;
 
   let body: unknown;

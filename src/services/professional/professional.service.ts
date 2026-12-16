@@ -40,9 +40,11 @@ import {
   checkUniqueRegistrationNumber,
   buildFieldErrors,
   optionalRegistrationNumberSchema,
-  contactNumberSchema,
+  emailSchema,
   specialtyIdsSchema,
 } from './validation';
+import { parseProfileFields } from './profile-fields';
+import { findClinicClashForRename } from './name-slug';
 import { professionalAudit, statusChangeAudit } from '@/lib/audit';
 
 export { PROFESSIONAL_STATUS };
@@ -326,8 +328,17 @@ export async function listProfessionals(
 /* Update                                                              */
 /* ------------------------------------------------------------------ */
 
-/** Fields a professional may change on their own profile (US2). */
-const SELF_EDITABLE = new Set(['biography', 'specialties', 'specialtyIds', 'contactNumber']);
+/**
+ * Fields a professional may change on their own profile: everything in KiviCare's Edit
+ * Doctor form except the login email, clinics and status, which only a SUPER_ADMIN
+ * changes (spec 2026-12-16 §2). SIP/SIK and type stay read-only for them too.
+ */
+const SELF_EDITABLE = new Set([
+  'biography', 'specialties', 'specialtyIds', 'contactNumber',
+  'firstName', 'lastName', 'gender', 'dateOfBirth', 'yearsOfExperience',
+  'address', 'city', 'country', 'postalCode', 'googleMapUrl',
+  'timezone', 'signature', 'qualifications',
+]);
 
 export async function updateProfessional(
   id: number,
@@ -341,8 +352,8 @@ export async function updateProfessional(
   if (isSelfEdit) {
     const rejected = Object.keys(input).filter((k) => !SELF_EDITABLE.has(k));
     if (rejected.length > 0) {
-      // Rejected rather than silently stripped: registrationNumber and
-      // professionalType are read-only for the professional themselves.
+      // Rejected rather than silently stripped: the email, clinics, status, SIP/SIK and
+      // type are read-only for the professional themselves.
       throw {
         _tag: 'forbidden' as const,
         message: `Not editable on your own profile: ${rejected.join(', ')}`,
@@ -372,52 +383,78 @@ export async function updateProfessional(
       }
     }
   }
-  const fieldError = (field: string, issues: z.ZodIssue[]) => ({
-    _tag: 'validation' as const,
-    errors: buildFieldErrors(issues.map((i) => ({ ...i, path: [field, ...i.path] }))),
-  });
+
+  // Every other field is checked before anything is written, and all errors are
+  // reported together so the profile form can mark each field at once.
+  const errors: Record<string, string[]> = {};
 
   if (typeof input.biography === 'string' && input.biography.length > 2000) {
-    throw { _tag: 'validation' as const, errors: { biography: ['Bio maksimal 2000 karakter'] } };
+    errors.biography = ['Bio maksimal 2000 karakter'];
   }
 
-  let contactNumber: string | undefined;
-  if (input.contactNumber !== undefined) {
-    const parsedPhone = contactNumberSchema.safeParse(input.contactNumber ?? '');
-    if (!parsedPhone.success) throw fieldError('contactNumber', parsedPhone.error.issues);
-    contactNumber = parsedPhone.data;
+  let email: string | undefined;
+  if (input.email !== undefined) {
+    const parsedEmail = emailSchema.safeParse(input.email);
+    if (parsedEmail.success) email = parsedEmail.data;
+    else errors.email = parsedEmail.error.issues.map((i) => i.message);
   }
+
+  const profile = parseProfileFields(input, { timezone: existing.timezone });
+  Object.assign(errors, profile.errors);
 
   let specialtyIds: number[] | undefined;
   if (input.specialtyIds !== undefined) {
     const parsedIds = specialtyIdsSchema.safeParse(input.specialtyIds);
-    if (!parsedIds.success) throw fieldError('specialtyIds', parsedIds.error.issues);
-    const active = new Set((await listSpecializations()).map((s) => Number(s.id)));
-    const unknown = parsedIds.data.filter((sid) => !active.has(sid));
-    if (unknown.length > 0) {
-      throw {
-        _tag: 'validation' as const,
-        errors: { specialtyIds: [`Spesialisasi tidak dikenal atau nonaktif: ${unknown.join(', ')}`] },
-      };
+    if (!parsedIds.success) {
+      Object.assign(
+        errors,
+        buildFieldErrors(parsedIds.error.issues.map((i) => ({ ...i, path: ['specialtyIds', ...i.path] }))),
+      );
+    } else {
+      const active = new Set((await listSpecializations()).map((s) => Number(s.id)));
+      const unknown = parsedIds.data.filter((sid) => !active.has(sid));
+      if (unknown.length > 0) {
+        errors.specialtyIds = [`Spesialisasi tidak dikenal atau nonaktif: ${unknown.join(', ')}`];
+      } else {
+        specialtyIds = parsedIds.data;
+      }
     }
-    specialtyIds = parsedIds.data;
   }
 
-  if (typeof input.email === 'string') {
+  if (Object.keys(errors).length > 0) throw { _tag: 'validation' as const, errors };
+
+  if (email !== undefined) {
     try {
-      await checkUniqueEmail(input.email, id);
+      await checkUniqueEmail(email, id);
     } catch (err) {
       asValidationError(err);
     }
   }
 
-  const payload: Parameters<typeof updateDoctor>[1] = {};
+  // The personal booking link is /{slug of the name}, and the FE resolves /{slug} to a
+  // clinic first: a rename onto a clinic's slug would hand the link to the clinic.
+  if (profile.payload.firstName !== undefined || profile.payload.lastName !== undefined) {
+    const clash = await findClinicClashForRename(existing, {
+      firstName: profile.payload.firstName,
+      lastName: profile.payload.lastName,
+    });
+    if (clash) {
+      throw {
+        _tag: 'validation' as const,
+        errors: {
+          firstName: [`Nama ini sama dengan link klinik "${clash.name}". Pakai nama lain, misalnya dengan gelar.`],
+        },
+      };
+    }
+  }
+
+  const payload: Parameters<typeof updateDoctor>[1] = { ...profile.payload };
   if (typeof input.fullName === 'string') {
     const [first, ...rest] = input.fullName.trim().split(/\s+/);
     payload.firstName = first;
     payload.lastName = rest.join(' ');
   }
-  if (typeof input.email === 'string') payload.email = input.email;
+  if (email !== undefined) payload.email = email;
   // '' reaches the plugin, which deletes the number.
   if (registrationNumber !== undefined) payload.registrationNumber = registrationNumber;
   if (typeof input.professionalType === 'string') {
@@ -428,10 +465,7 @@ export async function updateProfessional(
     payload.description = (input.biography as string | null) ?? '';
   }
   if (Array.isArray(input.specialties)) payload.specialties = input.specialties as string[];
-  if (Array.isArray(input.qualifications)) payload.qualifications = input.qualifications as string[];
-  if (contactNumber !== undefined) payload.contactNumber = contactNumber;
   if (specialtyIds !== undefined) payload.specialtyIds = specialtyIds;
-  if (typeof input.timezone === 'string') payload.timezone = input.timezone;
   if (typeof input.clinicId === 'number') payload.clinicId = input.clinicId;
 
   if (Object.keys(payload).length > 0) {
