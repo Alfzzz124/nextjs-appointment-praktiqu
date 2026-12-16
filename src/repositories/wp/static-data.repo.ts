@@ -6,8 +6,8 @@
  * duplicates the specializations as `specialties` + `_DoctorToSpecialty`, which should
  * not exist — see docs/architecture/shadow-tables-audit.md.
  *
- * Reads only, with one exception: a clinic's own service types (`createClinicServiceType`
- * below), which are plain rows KiviCare itself would write. Every other write goes through
+ * Reads only, with two exceptions: a clinic's own service types (`createClinicServiceType`)
+ * and a new specialization (`createSpecialization`), both plain rows KiviCare itself would write. Every other write goes through
  * the praktiqu-endpoint plugin's REST layer (D1).
  */
 import { Prisma } from '@prisma/client';
@@ -94,6 +94,39 @@ export async function listStaticData(query: {
 
 export function listSpecializations(opts: { includeInactive?: boolean } = {}) {
   return listStaticData({ type: STATIC_DATA_TYPE.SPECIALIZATION, ...opts });
+}
+
+/**
+ * An active specialization whose label equals `label`, ignoring case and surrounding
+ * spaces, so typing "psikolog anak" picks the existing "Psikolog Anak". Lowest id wins.
+ */
+export async function findActiveSpecializationByLabel(label: string): Promise<{ id: bigint; label: string } | null> {
+  const rows = await prisma.$queryRaw<Array<{ id: bigint | number; label: string | null }>>`
+    SELECT id, label FROM wp_kc_static_data
+     WHERE type = ${STATIC_DATA_TYPE.SPECIALIZATION} AND status = 1
+       AND LOWER(TRIM(label)) = LOWER(TRIM(${label}))
+     ORDER BY id ASC
+     LIMIT 1`;
+  return rows.length ? { id: BigInt(rows[0].id), label: (rows[0].label ?? '').trim() } : null;
+}
+
+/**
+ * Insert a specialization as KiviCare's "type and press enter" does: one active row,
+ * `value` a snake_case slug of the label. Written directly, as createClinicServiceType
+ * is (spec 2026-12-16 section 4); the id is read on the same connection (see lastInsertId).
+ */
+export async function createSpecialization(label: string, value: string): Promise<{ id: bigint; label: string }> {
+  const id = await prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(
+      `INSERT INTO wp_kc_static_data (type, label, value, parent_id, status, created_at)
+       VALUES (?, ?, ?, NULL, 1, NOW())`,
+      STATIC_DATA_TYPE.SPECIALIZATION,
+      label,
+      value,
+    );
+    return lastInsertId(tx);
+  });
+  return { id, label };
 }
 
 export function listBloodGroups(opts: { includeInactive?: boolean } = {}) {
