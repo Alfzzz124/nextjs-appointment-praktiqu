@@ -8,6 +8,8 @@ import { assertTestDb } from '../billing/fixtures';
 import { idBlock } from '../helpers/id-blocks';
 import {
   createSpecialization,
+  findInactiveSpecializationByLabel,
+  reactivateSpecialization,
   findActiveSpecializationByLabel,
   listSpecializations,
 } from '@/repositories/wp/static-data.repo';
@@ -67,5 +69,39 @@ describe('createSpecialization', () => {
     expect(rows).toEqual([{ type: 'specialization', value: `psikolog_baru_${TAG}`, status: 1n }]);
     expect((await findActiveSpecializationByLabel(`psikolog baru ${TAG}`))?.id).toBe(created.id);
     expect((await listSpecializations()).some((s) => s.id === created.id)).toBe(true);
+  });
+});
+
+describe('inactive rows', () => {
+  it('finds a retired row by label and reactivates it', async () => {
+    const row = await findInactiveSpecializationByLabel(` psikolog LAMA ${TAG.toUpperCase()}`);
+    expect(row).toEqual({ id: BigInt(RETIRED), label: `Psikolog Lama ${TAG}` });
+    await reactivateSpecialization(row!.id);
+    expect((await findActiveSpecializationByLabel(`Psikolog Lama ${TAG}`))?.id).toBe(BigInt(RETIRED));
+    expect(await findInactiveSpecializationByLabel(`Psikolog Lama ${TAG}`)).toBeNull();
+  });
+});
+
+describe('createSpecialization value collisions', () => {
+  it('gives distinct values to labels that slug the same, and to a repeated fallback', async () => {
+    const valueOf = async (id: bigint) =>
+      (await prisma.$queryRawUnsafe<Array<{ value: string }>>(`SELECT value FROM wp_kc_static_data WHERE id = ?`, id))[0].value;
+    const base = `kembar_${TAG}`;
+    const a = await createSpecialization(`Kembar & Satu ${TAG}`, base);
+    const b = await createSpecialization(`Kembar Satu ${TAG}`, base);
+    const c = await createSpecialization(`Kembar Tiga ${TAG}`, base);
+    expect(await valueOf(a.id)).toBe(base);
+    expect(await valueOf(b.id)).toBe(`${base}_2`);
+    expect(await valueOf(c.id)).toBe(`${base}_3`);
+  });
+
+  it('a fallback value already in use does not collide', async () => {
+    const a = await createSpecialization(`Ψψ satu ${TAG}`, 'spesialisasi');
+    const b = await createSpecialization(`Ψψ dua ${TAG}`, 'spesialisasi');
+    const rows = await prisma.$queryRawUnsafe<Array<{ value: string }>>(
+      `SELECT value FROM wp_kc_static_data WHERE id IN (?, ?)`, a.id, b.id,
+    );
+    expect(rows[0].value).not.toBe(rows[1].value);
+    expect(rows.every((r) => r.value.startsWith('spesialisasi'))).toBe(true);
   });
 });

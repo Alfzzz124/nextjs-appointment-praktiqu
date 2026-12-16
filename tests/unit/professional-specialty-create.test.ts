@@ -4,6 +4,8 @@ import { NextRequest } from 'next/server';
 const auth = vi.hoisted(() => ({ actor: { id: 's1', role: 'SUPER_ADMIN', practiceId: null } as { id: string; role: string; practiceId: null } }));
 const findActiveSpecializationByLabel = vi.hoisted(() => vi.fn());
 const createSpecialization = vi.hoisted(() => vi.fn());
+const findInactiveSpecializationByLabel = vi.hoisted(() => vi.fn());
+const reactivateSpecialization = vi.hoisted(() => vi.fn(async () => undefined));
 const audit = vi.hoisted(() => vi.fn(async () => undefined));
 
 vi.mock('@/lib/auth', async (orig) => ({
@@ -14,6 +16,8 @@ vi.mock('@/repositories/wp/static-data.repo', async (orig) => ({
   ...(await orig<typeof import('@/repositories/wp/static-data.repo')>()),
   findActiveSpecializationByLabel,
   createSpecialization,
+  findInactiveSpecializationByLabel,
+  reactivateSpecialization,
 }));
 vi.mock('@/lib/logging', async (orig) => ({ ...(await orig<typeof import('@/lib/logging')>()), audit }));
 
@@ -35,6 +39,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   auth.actor = { id: 's1', role: 'SUPER_ADMIN', practiceId: null };
   findActiveSpecializationByLabel.mockResolvedValue(null);
+  findInactiveSpecializationByLabel.mockResolvedValue(null);
   createSpecialization.mockImplementation(async (label: string) => ({ id: 9001n, label }));
 });
 
@@ -54,6 +59,16 @@ describe('POST /professionals/specialties', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ id: 27, label: 'Psikolog Anak' });
     expect(createSpecialization).not.toHaveBeenCalled();
+  });
+
+  it('reactivates a retired one with the same label: 200, no insert, audited as a reactivation', async () => {
+    findInactiveSpecializationByLabel.mockResolvedValue({ id: 31n, label: 'Psikolog Lama' });
+    const res = await post({ label: 'psikolog lama' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ id: 31, label: 'Psikolog Lama' });
+    expect(reactivateSpecialization).toHaveBeenCalledWith(31n);
+    expect(createSpecialization).not.toHaveBeenCalled();
+    expect(audit).toHaveBeenCalledWith('specialization.reactivated', expect.objectContaining({ userId: 's1', resourceId: '31' }));
   });
 
   it.each([['A'], ['x'.repeat(61)], ['<b>Psikolog</b>'], [''], [42], [null]])('rejects label %j with 422 on `label`', async (label) => {
