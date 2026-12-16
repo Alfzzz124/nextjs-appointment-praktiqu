@@ -47,9 +47,25 @@ export const phoneSchema = z.string().regex(
  */
 const CONTACT_NUMBER_REGEX = /^\+[1-9][0-9]{0,3} [1-9][0-9]{5,14}$/;
 
+/**
+ * The old profile page always resends the stored number in whatever shape KiviCare or
+ * the registration form saved it ("0815…", "62812…", "+62 812-3456-7890"). Bring those
+ * to "+CC NNN" before validating, so saving from the old page never 422s on an
+ * untouched phone. Anything that stays unrecognisable still fails the regex.
+ */
+export function normalizeContactNumber(input: string): string {
+  const s = input.trim().replace(/[-.()]/g, '');
+  if (s === '') return '';
+  const spaced = /^(\+\d{1,4})\s+(.+)$/.exec(s);
+  if (spaced) return `${spaced[1]} ${spaced[2].replace(/\s+/g, '')}`;
+  const compact = s.replace(/\s+/g, '');
+  const m = /^(?:\+62|62|0)(\d+)$/.exec(compact);
+  return m ? `+62 ${m[1]}` : compact;
+}
+
 export const contactNumberSchema = z
   .string({ invalid_type_error: 'Nomor HP harus teks' })
-  .trim()
+  .transform(normalizeContactNumber)
   .refine(
     (v) => v === '' || CONTACT_NUMBER_REGEX.test(v),
     'Nomor HP harus kode negara lalu nomor tanpa 0 di depan, mis. +62 81234567890',
