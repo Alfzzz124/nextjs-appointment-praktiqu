@@ -421,6 +421,18 @@ export async function updateProfessional(
     }
   }
 
+  // fullName (super admin) is split into first/last and ends up as the written name, so
+  // it gets the same length rules and the same clinic-link check as firstName/lastName.
+  let fullNameParts: { first: string; last: string } | undefined;
+  if (typeof input.fullName === 'string') {
+    const [first = '', ...rest] = input.fullName.trim().split(/\s+/);
+    const last = rest.join(' ');
+    if (first === '') errors.fullName = ['Nama lengkap wajib diisi'];
+    else if (first.length > 60) errors.fullName = ['Nama depan maksimal 60 karakter'];
+    else if (last.length > 120) errors.fullName = ['Nama belakang maksimal 120 karakter'];
+    else fullNameParts = { first, last };
+  }
+
   if (Object.keys(errors).length > 0) throw { _tag: 'validation' as const, errors };
 
   if (email !== undefined) {
@@ -433,11 +445,10 @@ export async function updateProfessional(
 
   // The personal booking link is /{slug of the name}, and the FE resolves /{slug} to a
   // clinic first: a rename onto a clinic's slug would hand the link to the clinic.
-  if (profile.payload.firstName !== undefined || profile.payload.lastName !== undefined) {
-    const clash = await findClinicClashForRename(existing, {
-      firstName: profile.payload.firstName,
-      lastName: profile.payload.lastName,
-    });
+  const finalFirst = fullNameParts?.first ?? profile.payload.firstName;
+  const finalLast = fullNameParts?.last ?? profile.payload.lastName;
+  if (finalFirst !== undefined || finalLast !== undefined) {
+    const clash = await findClinicClashForRename(existing, { firstName: finalFirst, lastName: finalLast });
     if (clash) {
       throw {
         _tag: 'validation' as const,
@@ -449,10 +460,9 @@ export async function updateProfessional(
   }
 
   const payload: Parameters<typeof updateDoctor>[1] = { ...profile.payload };
-  if (typeof input.fullName === 'string') {
-    const [first, ...rest] = input.fullName.trim().split(/\s+/);
-    payload.firstName = first;
-    payload.lastName = rest.join(' ');
+  if (fullNameParts) {
+    payload.firstName = fullNameParts.first;
+    payload.lastName = fullNameParts.last;
   }
   if (email !== undefined) payload.email = email;
   // '' reaches the plugin, which deletes the number.

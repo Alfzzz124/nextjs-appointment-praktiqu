@@ -18,6 +18,7 @@ vi.mock('@/repositories/wp/doctors.repo', async (importOriginal) => ({
   findDoctorById,
   findDoctorByRegistrationNumber,
 }));
+vi.mock('@/repositories/wp/clinics.repo', () => ({ listClinicNames: vi.fn(async () => []) }));
 vi.mock('@/lib/db', () => ({ prisma: { $queryRawUnsafe: vi.fn(async () => []) } }));
 vi.mock('@/lib/audit', () => ({
   professionalAudit: vi.fn(async () => undefined),

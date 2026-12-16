@@ -197,6 +197,26 @@ describe('updateProfessional — a rename must not take a clinic link', () => {
   });
 });
 
+describe('updateProfessional — fullName is checked like first/last name', () => {
+  it("refuses a fullName whose slug is a clinic's", async () => {
+    await expect(updateProfessional(1070, { fullName: 'Klinik Sehat Jiwa' }, 'super')).rejects.toMatchObject({
+      _tag: 'validation', errors: { firstName: [expect.stringContaining('Klinik Sehat Jiwa')] },
+    });
+    expect(updateDoctor).not.toHaveBeenCalled();
+  });
+
+  it('applies the 60/120 length rules to the parts', async () => {
+    await expect(updateProfessional(1070, { fullName: 'x'.repeat(61) }, 'super')).rejects.toMatchObject({ errors: { fullName: [expect.any(String)] } });
+    await expect(updateProfessional(1070, { fullName: 'Ana ' + 'y'.repeat(121) }, 'super')).rejects.toMatchObject({ errors: { fullName: [expect.any(String)] } });
+    expect(updateDoctor).not.toHaveBeenCalled();
+  });
+
+  it('still renames with an ordinary fullName', async () => {
+    await updateProfessional(1070, { fullName: 'Dinni Khaerani Putri' }, 'super');
+    expect(updateDoctor).toHaveBeenCalledWith(1070, { firstName: 'Dinni', lastName: 'Khaerani Putri' });
+  });
+});
+
 describe('getProfessional', () => {
   it('adds photoUrl, specialtyItems, the profile fields and clinic names', async () => {
     const p = await getProfessional(1070);

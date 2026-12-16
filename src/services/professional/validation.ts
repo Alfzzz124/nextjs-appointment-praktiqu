@@ -93,12 +93,21 @@ function isRealDate(v: string): boolean {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
 
+/**
+ * Today's calendar date in Asia/Jakarta (YYYY-MM-DD). The users are in Indonesia, so
+ * "before today" must follow their calendar: the UTC date lags it by 7 hours and would
+ * reject a birth date that is already "yesterday" in Jakarta.
+ */
+function todayJakarta(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+}
+
 /** '' clears it. Compared as text: both sides are YYYY-MM-DD. */
 export const dateOfBirthSchema = z
   .string({ invalid_type_error: 'Tanggal lahir harus teks' })
   .trim()
   .refine(
-    (v) => v === '' || (ISO_DATE.test(v) && isRealDate(v) && v >= '1900-01-01' && v < new Date().toISOString().slice(0, 10)),
+    (v) => v === '' || (ISO_DATE.test(v) && isRealDate(v) && v >= '1900-01-01' && v < todayJakarta()),
     'Tanggal lahir harus tanggal sah antara 1900-01-01 dan kemarin',
   );
 

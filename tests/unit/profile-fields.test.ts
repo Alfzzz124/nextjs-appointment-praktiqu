@@ -47,6 +47,12 @@ describe('parseProfileFields', () => {
     }
   });
 
+  it('dateOfBirth follows the Jakarta calendar, not UTC', () => {
+    vi.setSystemTime(new Date('2026-12-16T20:00:00Z')); // already 2026-12-17 in Jakarta
+    expect(ok({ dateOfBirth: '2026-12-16' })).toEqual({ dateOfBirth: '2026-12-16' });
+    expect(bad({ dateOfBirth: '2026-12-17' })).toHaveProperty('dateOfBirth');
+  });
+
   it('yearsOfExperience: integer 0–70, null clears; sent to the plugin as text', () => {
     expect(ok({ yearsOfExperience: 0 })).toEqual({ yearsOfExperience: '0' });
     expect(ok({ yearsOfExperience: 70 })).toEqual({ yearsOfExperience: '70' });
