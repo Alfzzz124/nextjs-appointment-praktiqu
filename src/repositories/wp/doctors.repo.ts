@@ -93,8 +93,12 @@ export function specialtyItemsOf(value: unknown): SpecialtyItem[] {
   return out;
 }
 
-/** A qualification as KiviCare stores it (`{degree, university, year, file}`), or a bare degree from older writes. */
-export type QualificationItem = { degree: string; university: string; year: number | null };
+/**
+ * A qualification as KiviCare stores it (`{degree, university, year, file}`), or a bare
+ * degree from older writes. `year` stays text ("2010-2014" exists in the data) and `file`
+ * is kept, so the profile modal can write a row back without losing either.
+ */
+export type QualificationItem = { degree: string; university: string; year: string; file: string };
 
 export function qualificationItemsOf(value: unknown): QualificationItem[] {
   if (!Array.isArray(value)) return [];
@@ -102,13 +106,13 @@ export function qualificationItemsOf(value: unknown): QualificationItem[] {
   for (const entry of value) {
     if (entry !== null && typeof entry === 'object') {
       const o = entry as Record<string, unknown>;
-      const degree = str(o.degree);
-      if (degree === null) continue;
-      const year = Number(str(o.year));
-      out.push({ degree, university: str(o.university) ?? '', year: Number.isInteger(year) && year > 0 ? year : null });
+      const degree = str(o.degree) ?? '';
+      const university = str(o.university) ?? '';
+      if (degree === '' && university === '') continue;
+      out.push({ degree, university, year: str(o.year) ?? '', file: o.file === null || o.file === undefined ? '' : String(o.file) });
     } else {
       const degree = str(entry);
-      if (degree !== null) out.push({ degree, university: '', year: null });
+      if (degree !== null) out.push({ degree, university: '', year: '', file: '' });
     }
   }
   return out;

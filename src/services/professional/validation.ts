@@ -191,26 +191,47 @@ export const signatureSchema = z
   .refine((v) => v === '' || v.length <= SIGNATURE_MAX_LENGTH, 'Tanda tangan maksimal 200 KB')
   .refine((v) => v === '' || isPngDataUrl(v), 'Tanda tangan harus gambar PNG');
 
-const qualificationSchema = z.object({
-  degree: z
-    .string({ invalid_type_error: 'Gelar harus teks' })
-    .trim()
-    .min(1, 'Gelar wajib diisi')
-    .max(120, 'Gelar maksimal 120 karakter'),
-  university: z
-    .string({ invalid_type_error: 'Universitas harus teks' })
-    .trim()
-    .max(160, 'Universitas maksimal 160 karakter')
-    .optional()
-    .transform((v) => v ?? ''),
-  year: z
-    .number({ invalid_type_error: 'Tahun harus angka' })
-    .int('Tahun harus bilangan bulat')
-    .nullable()
-    .optional()
-    .refine((y) => y == null || (y >= 1950 && y <= new Date().getUTCFullYear() + 1), 'Tahun antara 1950 dan tahun depan')
-    .transform((y) => y ?? null),
-});
+/** Current calendar year in Asia/Jakarta, like todayJakarta(). */
+function yearJakarta(): number {
+  return Number(todayJakarta().slice(0, 4));
+}
+
+/**
+ * A row as KiviCare keeps it. The modal must never destroy stored data, so a row needs
+ * only a degree OR a university, the year may be free text ("2010-2014") and the
+ * certificate `file` is passed through untouched.
+ */
+const qualificationSchema = z
+  .object({
+    degree: z
+      .string({ invalid_type_error: 'Gelar harus teks' })
+      .trim()
+      .max(120, 'Gelar maksimal 120 karakter')
+      .optional()
+      .transform((v) => v ?? ''),
+    university: z
+      .string({ invalid_type_error: 'Universitas harus teks' })
+      .trim()
+      .max(160, 'Universitas maksimal 160 karakter')
+      .optional()
+      .transform((v) => v ?? ''),
+    year: z
+      .string({ invalid_type_error: 'Tahun harus teks' })
+      .trim()
+      .max(20, 'Tahun maksimal 20 karakter')
+      .refine(
+        (y) => !/^\d{4}$/.test(y) || (Number(y) >= 1950 && Number(y) <= yearJakarta() + 1),
+        'Tahun antara 1950 dan tahun depan',
+      )
+      .optional()
+      .transform((v) => v ?? ''),
+    file: z
+      .string({ invalid_type_error: 'Berkas harus teks' })
+      .max(500, 'Berkas maksimal 500 karakter')
+      .optional()
+      .transform((v) => v ?? ''),
+  })
+  .refine((q) => q.degree !== '' || q.university !== '', { message: 'Isi gelar atau universitas', path: ['degree'] });
 
 export const qualificationsSchema = z
   .array(qualificationSchema, { invalid_type_error: 'Kualifikasi harus daftar' })

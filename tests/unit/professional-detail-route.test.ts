@@ -40,7 +40,7 @@ const doctor = {
   professionalType: 'PSIKOLOG_KLINIS', registrationNumber: null, status: 'ACTIVE',
   mobileNumber: '+62 81514736123', gender: 'female', dateOfBirth: '1990-05-01', address: 'Jl. Merdeka 1',
   city: 'Bandung', country: 'Indonesia', postalCode: '40111', googleMapUrl: 'https://maps.app.goo.gl/x',
-  qualifications: ['S2 Profesi'], qualificationItems: [{ degree: 'S2 Profesi', university: 'UI', year: 2006 }],
+  qualifications: ['S2 Profesi'], qualificationItems: [{ degree: 'S2 Profesi', university: 'UI', year: '2006', file: '12' }],
   specialties: ['Psikolog'], specialtyItems: [{ id: 27, label: 'Psikolog' }], yearsOfExperience: '10',
 };
 
@@ -66,7 +66,7 @@ describe('GET /professionals/{id} — profile fields', () => {
       address: 'Jl. Merdeka 1', city: 'Bandung', country: 'Indonesia', postalCode: '40111',
       googleMapUrl: 'https://maps.app.goo.gl/x', yearsOfExperience: '10', timezone: 'Asia/Jakarta',
       contactNumber: '+62 81514736123',
-      qualificationItems: [{ degree: 'S2 Profesi', university: 'UI', year: 2006 }],
+      qualificationItems: [{ degree: 'S2 Profesi', university: 'UI', year: '2006', file: '12' }],
       clinicIds: [46, 47],
       clinics: [{ id: 46, name: 'Klinik Sehat' }, { id: 47, name: 'Klinik 47' }],
     });

@@ -94,7 +94,7 @@ describe('updateProfessional — profile fields', () => {
       firstName: ' Gisella ', lastName: 'Tani Pratiwi', gender: 'female', dateOfBirth: '1990-05-01',
       yearsOfExperience: 10, address: 'Jl. Merdeka 1', city: 'Bandung', country: 'Indonesia', postalCode: '40111',
       googleMapUrl: 'https://maps.app.goo.gl/x', timezone: 'Asia/Jakarta', signature: PNG,
-      qualifications: [{ degree: 'S2 Profesi', university: 'UI', year: 2006 }],
+      qualifications: [{ degree: 'S2 Profesi', university: 'UI', year: '2006', file: '' }],
     }, 'actor', true);
     expect(updateDoctor).toHaveBeenCalledWith(1070, {
       firstName: 'Gisella', lastName: 'Tani Pratiwi', gender: 'female', dateOfBirth: '1990-05-01',
@@ -102,6 +102,37 @@ describe('updateProfessional — profile fields', () => {
       googleMapUrl: 'https://maps.app.goo.gl/x', timezone: 'Asia/Jakarta', signature: PNG,
       qualifications: [{ degree: 'S2 Profesi', university: 'UI', year: '2006', file: '' }],
     });
+  });
+
+  it('a stored row with a file round-trips with the file intact', async () => {
+    const row = { degree: 'S2 Profesi', university: 'UI', year: '2010-2014', file: '4567' };
+    await updateProfessional(1070, { qualifications: [row] }, 'actor', true);
+    expect(updateDoctor).toHaveBeenCalledWith(1070, { qualifications: [row] });
+  });
+
+  it('accepts a university-only row; degree and file default to empty', async () => {
+    await updateProfessional(1070, { qualifications: [{ university: ' UI ' }] }, 'actor', true);
+    expect(updateDoctor).toHaveBeenCalledWith(1070, { qualifications: [{ degree: '', university: 'UI', year: '', file: '' }] });
+  });
+
+  it.each([['2010-2014'], ['2010'], [''], ['x'.repeat(20)]])('accepts the year %j', async (year) => {
+    await updateProfessional(1070, { qualifications: [{ degree: 'S1', year }] }, 'actor', true);
+    expect(updateDoctor).toHaveBeenCalledWith(1070, { qualifications: [{ degree: 'S1', university: '', year, file: '' }] });
+  });
+
+  it.each([
+    ['year 1800', [{ degree: 'S1', year: '1800' }]],
+    ['year next-next year', [{ degree: 'S1', year: '2999' }]],
+    ['year over 20 chars', [{ degree: 'S1', year: 'x'.repeat(21) }]],
+    ['no degree and no university', [{ degree: ' ', university: '', year: '2010' }]],
+    ['degree over 120', [{ degree: 'x'.repeat(121) }]],
+    ['university over 160', [{ university: 'x'.repeat(161) }]],
+    ['file over 500', [{ degree: 'S1', file: 'x'.repeat(501) }]],
+    ['numeric year', [{ degree: 'S1', year: 2010 }]],
+    ['more than 10 rows', Array.from({ length: 11 }, () => ({ degree: 'S1' }))],
+  ])('rejects %s', async (_label, qualifications) => {
+    await expect(updateProfessional(1070, { qualifications }, 'actor', true)).rejects.toMatchObject({ _tag: 'validation' });
+    expect(updateDoctor).not.toHaveBeenCalled();
   });
 
   it('clears with empty values', async () => {

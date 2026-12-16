@@ -46,9 +46,9 @@ const RULES: Record<string, Rule> = {
   contactNumber: { schema: contactNumberSchema, write: (v, o) => { o.contactNumber = v; } },
   qualifications: {
     schema: qualificationsSchema,
-    write: (v: Array<{ degree: string; university: string; year: number | null }>, o) => {
-      // KiviCare's row shape; the certificate file is not managed here (spec: file "").
-      o.qualifications = v.map((q) => ({ degree: q.degree, university: q.university, year: q.year === null ? '' : String(q.year), file: '' }));
+    write: (v: Array<{ degree: string; university: string; year: string; file: string }>, o) => {
+      // KiviCare's row shape. The plugin keeps every key, so `file` survives the round trip.
+      o.qualifications = v.map((q) => ({ degree: q.degree, university: q.university, year: q.year, file: q.file }));
     },
   },
 };

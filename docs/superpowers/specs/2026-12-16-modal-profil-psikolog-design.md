@@ -145,7 +145,7 @@ tidak menafsirkan `@` di dalam JS sebagai direktif. Monolit 6.500 baris tidak di
 - `GET /api/v1/professionals/{id}` menambah: `clinics: [{id, name}]` (untuk chip klinik; psikolog
   tidak bisa memanggil endpoint klinik yang khusus super admin), `firstName`, `lastName`, `gender`,
   `dateOfBirth`, `address`, `city`, `country`, `postalCode`, `googleMapUrl`,
-  `qualificationItems: [{degree, university, year}]`, dan `signature` — **`signature`
+  `qualificationItems: [{degree, university, year (teks), file}]`, dan `signature` — **`signature`
   hanya untuk SUPER_ADMIN atau psikolog itu sendiri** (admin klinik yang boleh melihat
   profil tidak menerimanya; tanda tangan dipakai di dokumen medis).
 - `PATCH /api/v1/professionals/{id}` menerima kolom baru dengan validasi:
@@ -161,7 +161,7 @@ tidak menafsirkan `@` di dalam JS sebagai direktif. Monolit 6.500 baris tidak di
 | `googleMapUrl` | URL `https://` ≤ 500; `''` menghapus |
 | `timezone` | nama IANA yang dikenal `Intl.supportedValuesOf('timeZone')`; `''` menghapus |
 | `signature` | `data:image/png;base64,…`, isi base64 sah, ≤ 200 KB; `''` menghapus |
-| `qualifications` | maks 10 `{degree (1–120, wajib), university (0–160), year (1950–tahun ini+1, opsional)}` |
+| `qualifications` | maks 10 `{degree (0–120), university (0–160), year (teks ≤ 20; `''` boleh; bila `^\d{4}$` harus 1950–tahun ini+1 WIB), file (teks ≤ 500, diteruskan apa adanya, default `''`)}`; tiap baris wajib punya degree ATAU university. Modal tidak boleh menghilangkan data: baris tanpa gelar, tahun seperti `2010-2014` dan `file` ikut pulang-pergi |
 | `contactNumber` | `^\+[1-9][0-9]{0,3} [1-9][0-9]{5,14}$` atau `''` |
 
 - `SELF_EDITABLE` (profil sendiri): `biography, specialties, specialtyIds, contactNumber,
