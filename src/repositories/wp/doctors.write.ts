@@ -10,6 +10,9 @@
 import { WpEndpointError, wpRequestJson } from '@/lib/wp-endpoint';
 import type { ProfessionalStatus, ProfessionalType } from './doctors.repo';
 
+/** A qualification row as KiviCare stores it in `basic_data.qualifications`. */
+export type QualificationRow = { degree: string; university: string; year: string; file: string };
+
 export type CreateDoctorInput = {
   email: string;
   firstName: string;
@@ -26,7 +29,7 @@ export type CreateDoctorInput = {
   city?: string;
   country?: string;
   postalCode?: string;
-  qualifications?: string[];
+  qualifications?: Array<string | QualificationRow>;
   specialties?: string[];
   yearsOfExperience?: string;
   description?: string;
@@ -43,6 +46,10 @@ export type CreateDoctorInput = {
 export type UpdateDoctorInput = Partial<Omit<CreateDoctorInput, 'password'>> & {
   status?: ProfessionalStatus;
   specialtyIds?: number[];
+  /** basic_data.google_map_url; '' clears it (plugin ≥ 1.12.0). */
+  googleMapUrl?: string;
+  /** doctor_signature, a PNG data URL; '' removes it (plugin ≥ 1.12.0). */
+  signature?: string;
 };
 
 export type WrittenDoctor = {
@@ -89,6 +96,8 @@ function toRequestBody(input: CreateDoctorInput | UpdateDoctorInput): Record<str
     ['timezone', 'timezone'],
     ['clinicId', 'clinic_id'],
     ['profileImageId', 'profile_image'],
+    ['googleMapUrl', 'google_map_url'],
+    ['signature', 'signature'],
   ];
 
   const body: Record<string, unknown> = {};

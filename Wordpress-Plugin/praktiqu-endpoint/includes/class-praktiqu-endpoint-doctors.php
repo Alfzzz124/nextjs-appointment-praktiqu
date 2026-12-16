@@ -28,7 +28,8 @@ final class Doctors
 
     /**
      * Keys KiviCare packs into the `basic_data` usermeta blob for a doctor.
-     * Mirrors KCDoctor.php:139-151 — note this differs from a patient's set.
+     * Mirrors KCDoctor.php:139-151 — note this differs from a patient's set — plus
+     * `google_map_url`, which KiviCare 4.5.6's Edit Doctor form also keeps here.
      */
     private const BASIC_DATA_KEYS = [
         'mobile_number',
@@ -41,7 +42,14 @@ final class Doctors
         'qualifications',
         'no_of_experience',
         'specialties',
+        'google_map_url',
     ];
+
+    /** KiviCare's signature pad stores a PNG data URL in `doctor_signature`. */
+    private const SIGNATURE_PREFIX = 'data:image/png;base64,';
+
+    /** A backstop above the BE's 200 KB limit; real signatures are 8–18 KB. */
+    private const SIGNATURE_MAX_LENGTH = 262144;
 
     /** PraktiQU-only attributes; KiviCare has no field for these. */
     private const PRAKTIQU_META = [
@@ -214,6 +222,19 @@ final class Doctors
             unset($params['specialty_ids']);
         }
 
+        // The drawn signature is printed on medical documents. Only a real PNG data
+        // URL is stored; '' removes it. Checked before any write.
+        if (array_key_exists('signature', $params)) {
+            $signature = $params['signature'];
+            if (!is_string($signature) || ($signature !== '' && !self::is_png_data_url($signature))) {
+                return new \WP_Error(
+                    'praktiqu_invalid_signature',
+                    'signature must be a data:image/png;base64 URL, or empty to remove it.',
+                    ['status' => 400]
+                );
+            }
+        }
+
         foreach (['first_name', 'last_name'] as $key) {
             if (isset($params[$key])) {
                 $update[$key] = sanitize_text_field((string) $params[$key]);
@@ -328,6 +349,16 @@ final class Doctors
         return $out;
     }
 
+    /** A `data:image/png;base64,` URL whose decoded bytes really start like a PNG. */
+    private static function is_png_data_url(string $value): bool
+    {
+        if (strlen($value) > self::SIGNATURE_MAX_LENGTH || !str_starts_with($value, self::SIGNATURE_PREFIX)) {
+            return false;
+        }
+        $bytes = base64_decode(substr($value, strlen(self::SIGNATURE_PREFIX)), true);
+        return is_string($bytes) && str_starts_with($bytes, "\x89PNG\r\n\x1a\n");
+    }
+
     /** A list item is a plain string or KiviCare's {id, label} object. */
     private static function sanitize_list_item(mixed $item): mixed
     {
@@ -394,9 +425,14 @@ final class Doctors
             }
 
             $value = $params[$source];
-            $basic[$key] = in_array($key, ['qualifications', 'specialties'], true)
-                ? array_values(array_map(static fn ($item) => self::sanitize_list_item($item), (array) $value))
-                : sanitize_text_field((string) $value);
+            if (in_array($key, ['qualifications', 'specialties'], true)) {
+                $basic[$key] = array_values(array_map(static fn ($item) => self::sanitize_list_item($item), (array) $value));
+            } elseif ($key === 'google_map_url') {
+                // sanitize_text_field() strips %-escapes, and map links are full of them.
+                $basic[$key] = esc_url_raw((string) $value, ['https']);
+            } else {
+                $basic[$key] = sanitize_text_field((string) $value);
+            }
         }
 
         update_user_meta($user_id, 'basic_data', wp_json_encode($basic, JSON_UNESCAPED_UNICODE));
@@ -404,8 +440,23 @@ final class Doctors
         if (array_key_exists('description', $params)) {
             update_user_meta($user_id, 'doctor_description', sanitize_textarea_field((string) $params['description']));
         }
-        if (!empty($params['timezone'])) {
-            update_user_meta($user_id, 'timezone', sanitize_text_field((string) $params['timezone']));
+        if (array_key_exists('timezone', $params)) {
+            $timezone = sanitize_text_field((string) $params['timezone']);
+            if ($timezone !== '') {
+                update_user_meta($user_id, 'timezone', $timezone);
+            } elseif ($merge) {
+                // '' on update clears it; KiviCare then falls back to the site's zone.
+                delete_user_meta($user_id, 'timezone');
+            }
+        }
+        if ($merge && array_key_exists('signature', $params)) {
+            // Validated in update(); create() never writes a signature.
+            $signature = (string) $params['signature'];
+            if ($signature !== '') {
+                update_user_meta($user_id, 'doctor_signature', $signature);
+            } else {
+                delete_user_meta($user_id, 'doctor_signature');
+            }
         }
         if (array_key_exists('profile_image', $params)) {
             $image = (int) $params['profile_image'];

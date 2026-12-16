@@ -93,6 +93,31 @@ export function specialtyItemsOf(value: unknown): SpecialtyItem[] {
   return out;
 }
 
+/**
+ * A qualification as KiviCare stores it (`{degree, university, year, file}`), or a bare
+ * degree from older writes. `year` stays text ("2010-2014" exists in the data) and `file`
+ * is kept, so the profile modal can write a row back without losing either.
+ */
+export type QualificationItem = { degree: string; university: string; year: string; file: string };
+
+export function qualificationItemsOf(value: unknown): QualificationItem[] {
+  if (!Array.isArray(value)) return [];
+  const out: QualificationItem[] = [];
+  for (const entry of value) {
+    if (entry !== null && typeof entry === 'object') {
+      const o = entry as Record<string, unknown>;
+      const degree = str(o.degree) ?? '';
+      const university = str(o.university) ?? '';
+      if (degree === '' && university === '') continue;
+      out.push({ degree, university, year: str(o.year) ?? '', file: typeof o.file === 'string' || typeof o.file === 'number' ? String(o.file) : '' });
+    } else {
+      const degree = str(entry);
+      if (degree !== null) out.push({ degree, university: '', year: '', file: '' });
+    }
+  }
+  return out;
+}
+
 export type WpDoctor = {
   id: bigint;
   email: string;
@@ -118,7 +143,9 @@ export type WpDoctor = {
   city: string | null;
   country: string | null;
   postalCode: string | null;
+  googleMapUrl: string | null;
   qualifications: string[];
+  qualificationItems: QualificationItem[];
   specialties: string[];
   specialtyItems: SpecialtyItem[];
   yearsOfExperience: string | null;
@@ -202,8 +229,10 @@ function toDoctor(row: RawRow): WpDoctor {
     city: str(basic.city),
     country: str(basic.country),
     postalCode: str(basic.postal_code),
+    googleMapUrl: str(basic.google_map_url),
     // KiviCare writes `''` rather than `[]` when these are unset.
     qualifications: strArray(basic.qualifications),
+    qualificationItems: qualificationItemsOf(basic.qualifications),
     specialties: strArray(basic.specialties),
     specialtyItems: specialtyItemsOf(basic.specialties),
     yearsOfExperience: str(basic.no_of_experience),
@@ -225,6 +254,23 @@ export async function findDoctorById(id: bigint): Promise<WpDoctor | null> {
   );
 
   return rows.length > 0 ? toDoctor(rows[0]) : null;
+}
+
+/**
+ * The doctor's drawn signature (`doctor_signature`, a PNG data URL), or null.
+ *
+ * Kept out of META_KEYS on purpose: it is printed on medical documents, so only a
+ * caller that has checked who is asking may read it. The newest row wins.
+ */
+export async function findDoctorSignature(id: bigint): Promise<string | null> {
+  const rows = await prisma.$queryRawUnsafe<Array<{ meta_value: string | null }>>(
+    `SELECT meta_value FROM wp_usermeta
+      WHERE user_id = ? AND meta_key = 'doctor_signature'
+      ORDER BY umeta_id DESC
+      LIMIT 1`,
+    id,
+  );
+  return str(rows[0]?.meta_value);
 }
 
 /**

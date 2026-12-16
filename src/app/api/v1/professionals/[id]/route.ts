@@ -19,6 +19,7 @@ import {
 } from '@/services/professional/professional.service';
 import {
   canEdit,
+  canEditOwnProfile,
   canView,
   invalidIdResponse,
   parseProfessionalId,
@@ -40,7 +41,10 @@ export const GET = withAuth(async (_req: NextRequest, ctx: RouteParams) => {
     return NextResponse.json(forbidden('Cannot view this professional'), { status: 403 });
   }
 
-  return NextResponse.json(await getProfessional(id));
+  // The signature lands on medical documents: a clinic admin who may view the profile
+  // does not receive it (spec 2026-12-16 section 4).
+  const withSignature = actor.role === 'SUPER_ADMIN' || scope.isSelf;
+  return NextResponse.json(await getProfessional(id, { withSignature }));
 });
 
 export const PATCH = withAuth(async (req: NextRequest, ctx: RouteParams) => {
@@ -56,8 +60,8 @@ export const PATCH = withAuth(async (req: NextRequest, ctx: RouteParams) => {
     return NextResponse.json(forbidden('Cannot update this professional'), { status: 403 });
   }
 
-  // A professional editing their own profile is restricted to biography, specialties
-  // and contact number — the service rejects anything else rather than stripping it.
+  // A professional editing their own profile may not touch the email, clinics, status,
+  // SIP/SIK or type — the service rejects those rather than stripping them.
   const isSelfEdit = actor.role === 'PROFESSIONAL' && scope.isSelf;
 
   let body: unknown;
@@ -78,6 +82,20 @@ export const PATCH = withAuth(async (req: NextRequest, ctx: RouteParams) => {
   ) {
     return NextResponse.json(
       forbidden('Only a Super Admin can change which clinics a professional works at'),
+      { status: 403 },
+    );
+  }
+
+  // The signature is printed on medical documents. A clinic admin who may edit the rest
+  // of the profile must not write it (mirrors the GET, which withholds it).
+  if (
+    body !== null &&
+    typeof body === 'object' &&
+    'signature' in body &&
+    !canEditOwnProfile(scope, actor.role)
+  ) {
+    return NextResponse.json(
+      forbidden('Only a Super Admin or the professional themselves can change the signature'),
       { status: 403 },
     );
   }

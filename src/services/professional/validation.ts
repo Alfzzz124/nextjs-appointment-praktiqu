@@ -40,15 +40,35 @@ export const phoneSchema = z.string().regex(
   'Phone must be a valid Indonesian phone number (e.g., 08123456789 or +628123456789)',
 );
 
-/** Phone as typed in the profile form: digits, +, spaces, dashes; '' clears it. */
-const CONTACT_NUMBER_REGEX = /^\+?[0-9][0-9 \-]{6,18}[0-9]$/;
+/**
+ * KiviCare's own format: "+{country code} {number without the leading 0}", e.g.
+ * "+62 8545345236". '' clears it. A number saved without a code ("0815…") shows in
+ * KiviCare as a US number, which is why the profile form always sends a code.
+ */
+const CONTACT_NUMBER_REGEX = /^\+[1-9][0-9]{0,3} [1-9][0-9]{5,14}$/;
+
+/**
+ * The old profile page always resends the stored number in whatever shape KiviCare or
+ * the registration form saved it ("0815…", "62812…", "+62 812-3456-7890"). Bring those
+ * to "+CC NNN" before validating, so saving from the old page never 422s on an
+ * untouched phone. Anything that stays unrecognisable still fails the regex.
+ */
+export function normalizeContactNumber(input: string): string {
+  const s = input.trim().replace(/[-.()]/g, '');
+  if (s === '') return '';
+  const spaced = /^(\+\d{1,4})\s+(.+)$/.exec(s);
+  if (spaced) return `${spaced[1]} ${spaced[2].replace(/\s+/g, '').replace(/^0+/, '')}`;
+  const compact = s.replace(/\s+/g, '');
+  const m = /^(?:\+62|62|0)(\d+)$/.exec(compact);
+  return m ? `+62 ${m[1]}` : compact;
+}
 
 export const contactNumberSchema = z
-  .string()
-  .trim()
+  .string({ invalid_type_error: 'Nomor HP harus teks' })
+  .transform(normalizeContactNumber)
   .refine(
     (v) => v === '' || CONTACT_NUMBER_REGEX.test(v),
-    'Nomor HP hanya boleh angka, +, spasi, dan -, 8–20 karakter',
+    'Nomor HP harus kode negara lalu nomor tanpa 0 di depan, mis. +62 81234567890',
   );
 
 /** Specialty ids from KiviCare's list. Duplicates collapse; order is kept. */
@@ -56,6 +76,166 @@ export const specialtyIdsSchema = z
   .array(z.number().int().positive())
   .max(20, 'Maksimal 20 spesialisasi')
   .transform((ids) => [...new Set(ids)]);
+
+// ============================================
+// Profile fields — KiviCare's Edit Doctor form (spec 2026-12-16)
+// ============================================
+
+const text = (max: number, label: string) =>
+  z.string({ invalid_type_error: `${label} harus teks` }).trim().max(max, `${label} maksimal ${max} karakter`);
+
+export const emailSchema = z
+  .string({ invalid_type_error: 'Email harus teks' })
+  .trim()
+  .email('Email tidak valid')
+  .max(100, 'Email maksimal 100 karakter');
+
+export const firstNameSchema = z
+  .string({ invalid_type_error: 'Nama depan harus teks' })
+  .trim()
+  .min(1, 'Nama depan wajib diisi')
+  .max(60, 'Nama depan maksimal 60 karakter');
+
+export const lastNameSchema = text(120, 'Nama belakang');
+
+export const genderSchema = z.enum(['male', 'female', 'other'], {
+  errorMap: () => ({ message: 'Pilih gender: laki-laki, perempuan, atau lainnya' }),
+});
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isRealDate(v: string): boolean {
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+
+/**
+ * Today's calendar date in Asia/Jakarta (YYYY-MM-DD). The users are in Indonesia, so
+ * "before today" must follow their calendar: the UTC date lags it by 7 hours and would
+ * reject a birth date that is already "yesterday" in Jakarta.
+ */
+function todayJakarta(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+}
+
+/** '' clears it. Compared as text: both sides are YYYY-MM-DD. */
+export const dateOfBirthSchema = z
+  .string({ invalid_type_error: 'Tanggal lahir harus teks' })
+  .trim()
+  .refine(
+    (v) => v === '' || (ISO_DATE.test(v) && isRealDate(v) && v >= '1900-01-01' && v < todayJakarta()),
+    'Tanggal lahir harus tanggal sah antara 1900-01-01 dan kemarin',
+  );
+
+const EXPERIENCE_MESSAGE = 'Pengalaman harus bilangan bulat 0–70 tahun';
+/** null clears it. */
+export const yearsOfExperienceSchema = z
+  .number({ invalid_type_error: EXPERIENCE_MESSAGE })
+  .int(EXPERIENCE_MESSAGE)
+  .min(0, EXPERIENCE_MESSAGE)
+  .max(70, EXPERIENCE_MESSAGE)
+  .nullable();
+
+export const addressSchema = text(255, 'Alamat');
+export const citySchema = text(100, 'Kota');
+export const countrySchema = text(100, 'Negara');
+export const postalCodeSchema = text(20, 'Kode pos');
+
+function isHttpsUrl(v: string): boolean {
+  try {
+    return new URL(v).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export const googleMapUrlSchema = text(500, 'Google Map URL').refine(
+  (v) => v === '' || isHttpsUrl(v),
+  'Google Map URL harus alamat https://',
+);
+
+/**
+ * Any zone the runtime's ICU accepts. Intl.supportedValuesOf('timeZone') lists only
+ * canonical names (no Asia/Kolkata, UTC, ...), so ask the formatter itself instead.
+ */
+function isKnownTimezone(v: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: v });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const timezoneSchema = z
+  .string({ invalid_type_error: 'Zona waktu harus teks' })
+  .trim()
+  .refine((v) => v === '' || isKnownTimezone(v), 'Zona waktu tidak dikenal');
+
+export const SIGNATURE_MAX_LENGTH = 200 * 1024;
+const SIGNATURE_PREFIX = 'data:image/png;base64,';
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** A `data:image/png;base64,` URL with well-formed base64 that decodes to PNG bytes. */
+export function isPngDataUrl(v: string): boolean {
+  if (!v.startsWith(SIGNATURE_PREFIX)) return false;
+  const b64 = v.slice(SIGNATURE_PREFIX.length);
+  if (b64.length === 0 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return false;
+  const bytes = Buffer.from(b64, 'base64');
+  return bytes.length >= PNG_MAGIC.length && bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC);
+}
+
+/** '' clears it. The limit is on the whole data URL. */
+export const signatureSchema = z
+  .string({ invalid_type_error: 'Tanda tangan harus teks' })
+  .refine((v) => v === '' || v.length <= SIGNATURE_MAX_LENGTH, 'Tanda tangan maksimal 200 KB')
+  .refine((v) => v === '' || isPngDataUrl(v), 'Tanda tangan harus gambar PNG');
+
+/** Current calendar year in Asia/Jakarta, like todayJakarta(). */
+function yearJakarta(): number {
+  return Number(todayJakarta().slice(0, 4));
+}
+
+/**
+ * A row as KiviCare keeps it. The modal must never destroy stored data, so a row needs
+ * only a degree OR a university, the year may be free text ("2010-2014") and the
+ * certificate `file` is passed through untouched.
+ */
+const qualificationSchema = z
+  .object({
+    degree: z
+      .string({ invalid_type_error: 'Gelar harus teks' })
+      .trim()
+      .max(120, 'Gelar maksimal 120 karakter')
+      .optional()
+      .transform((v) => v ?? ''),
+    university: z
+      .string({ invalid_type_error: 'Universitas harus teks' })
+      .trim()
+      .max(160, 'Universitas maksimal 160 karakter')
+      .optional()
+      .transform((v) => v ?? ''),
+    year: z
+      .string({ invalid_type_error: 'Tahun harus teks' })
+      .trim()
+      .max(20, 'Tahun maksimal 20 karakter')
+      .refine(
+        (y) => !/^\d{4}$/.test(y) || (Number(y) >= 1950 && Number(y) <= yearJakarta() + 1),
+        'Tahun antara 1950 dan tahun depan',
+      )
+      .optional()
+      .transform((v) => v ?? ''),
+    file: z
+      .string({ invalid_type_error: 'Berkas harus teks' })
+      .max(500, 'Berkas maksimal 500 karakter')
+      .optional()
+      .transform((v) => v ?? ''),
+  })
+  .refine((q) => q.degree !== '' || q.university !== '', { message: 'Isi gelar atau universitas', path: ['degree'] });
+
+export const qualificationsSchema = z
+  .array(qualificationSchema, { invalid_type_error: 'Kualifikasi harus daftar' })
+  .max(10, 'Maksimal 10 kualifikasi');
 
 // ============================================
 // Contact Info

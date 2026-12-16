@@ -69,6 +69,7 @@ namespace {
     function wp_get_attachment_url(int $id): string { return ''; }
     function current_time(string $type): string { return '2026-12-15 00:00:00'; }
     function do_action(string $hook, ...$args): void {}
+    function esc_url_raw(string $url, ?array $protocols = null): string { return str_starts_with($url, 'https://') ? $url : ''; }
 
     final class FakeWpdb
     {
@@ -200,6 +201,64 @@ namespace {
     reset_world();
     update(['first_name' => 'X']);
     check('absent leaves it', $GLOBALS['meta'][501]['doctor_profile_image'], 77);
+
+    echo "\ngoogle_map_url\n";
+    reset_world();
+    update(['google_map_url' => 'https://maps.google.com/?q=-6.2%2C106.8']);
+    check('written to basic_data, %-escapes kept', basic()['google_map_url'], 'https://maps.google.com/?q=-6.2%2C106.8');
+    check('other basic_data keys kept', basic()['mobile_number'], '+62 811');
+    reset_world();
+    update(['google_map_url' => '']);
+    check("'' clears it", basic()['google_map_url'], '');
+    reset_world();
+    update(['first_name' => 'X']);
+    check('absent: key not added on update', array_key_exists('google_map_url', basic()), false);
+
+    echo "\nsignature\n";
+    $png = 'data:image/png;base64,' . base64_encode("\x89PNG\r\n\x1a\n" . str_repeat("\0", 16));
+    reset_world();
+    check('PNG data URL accepted', update(['signature' => $png])[0], 200);
+    check('stored in doctor_signature', $GLOBALS['meta'][501]['doctor_signature'], $png);
+    reset_world();
+    $GLOBALS['meta'][501]['doctor_signature'] = $png;
+    update(['signature' => '']);
+    check("'' deletes the meta", array_key_exists('doctor_signature', $GLOBALS['meta'][501]), false);
+    reset_world();
+    $GLOBALS['meta'][501]['doctor_signature'] = $png;
+    update(['first_name' => 'X']);
+    check('absent leaves it', $GLOBALS['meta'][501]['doctor_signature'], $png);
+    foreach ([
+        'jpeg data URL'           => 'data:image/jpeg;base64,' . base64_encode("\xFF\xD8\xFF\xE0"),
+        'not base64'              => 'data:image/png;base64,@@@@',
+        'base64 of non-PNG bytes' => 'data:image/png;base64,' . base64_encode('hello world!'),
+        'plain text'              => 'tanda tangan',
+        'too long'                => 'data:image/png;base64,' . base64_encode("\x89PNG\r\n\x1a\n" . str_repeat("\0", 200000)),
+        'not a string'            => ['data:image/png;base64,'],
+    ] as $label => $bad) {
+        reset_world();
+        $GLOBALS['meta'][501]['doctor_signature'] = $png;
+        check("{$label} refused", update(['signature' => $bad, 'first_name' => 'Baru']), [400, 'praktiqu_invalid_signature']);
+        check("{$label}: signature untouched", $GLOBALS['meta'][501]['doctor_signature'], $png);
+        check("{$label}: user row untouched", $GLOBALS['updated_users'], []);
+    }
+
+    echo "\ntimezone\n";
+    reset_world();
+    update(['timezone' => 'Asia/Jakarta']);
+    check('set', $GLOBALS['meta'][501]['timezone'], 'Asia/Jakarta');
+    update(['timezone' => '']);
+    check("'' deletes it", array_key_exists('timezone', $GLOBALS['meta'][501]), false);
+    reset_world();
+    $GLOBALS['meta'][501]['timezone'] = 'Asia/Makassar';
+    update(['first_name' => 'X']);
+    check('absent leaves it', $GLOBALS['meta'][501]['timezone'], 'Asia/Makassar');
+
+    echo "\nqualifications round trip\n";
+    reset_world();
+    $rows = [['degree' => 'S2 Psikologi Profesi', 'university' => 'Universitas Indonesia', 'year' => '2006', 'file' => '']];
+    update(['qualifications' => $rows]);
+    check('stored as sent', basic()['qualifications'], $rows);
+    check('echoed back by the payload', update(['first_name' => 'X'])[1]['qualifications'], $rows);
 
     echo "\n";
     if ($failures > 0) {
