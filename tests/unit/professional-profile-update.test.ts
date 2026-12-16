@@ -146,6 +146,15 @@ describe('updateProfessional — profile fields', () => {
     expect(updateDoctor).toHaveBeenCalledWith(1070, { specialtyIds: [] });
   });
 
+  it.each(['Asia/Kolkata', 'UTC', 'Asia/Jakarta'])('accepts the IANA zone %s', async (tz) => {
+    await updateProfessional(1070, { timezone: tz }, 'a', true);
+    expect(updateDoctor).toHaveBeenCalledWith(1070, { timezone: tz });
+  });
+
+  it('rejects Mars/Base', async () => {
+    await expect(updateProfessional(1070, { timezone: 'Mars/Base' }, 'a', true)).rejects.toMatchObject({ errors: { timezone: [expect.any(String)] } });
+  });
+
   it('rejects an unknown timezone but keeps the stored one', async () => {
     await expect(updateProfessional(1070, { timezone: 'Mars/Olympus' }, 'a', true)).rejects.toMatchObject({ errors: { timezone: [expect.any(String)] } });
     findDoctorById.mockResolvedValue({ ...doctor, timezone: 'Legacy/Zone' });

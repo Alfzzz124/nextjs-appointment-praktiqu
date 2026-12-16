@@ -154,15 +154,23 @@ export const googleMapUrlSchema = text(500, 'Google Map URL').refine(
   'Google Map URL harus alamat https://',
 );
 
-/** ES2020 lib typings lack supportedValuesOf; Node 22 has it. */
-const KNOWN_TIMEZONES: ReadonlySet<string> = new Set(
-  (Intl as unknown as { supportedValuesOf(key: 'timeZone'): string[] }).supportedValuesOf('timeZone'),
-);
+/**
+ * Any zone the runtime's ICU accepts. Intl.supportedValuesOf('timeZone') lists only
+ * canonical names (no Asia/Kolkata, UTC, ...), so ask the formatter itself instead.
+ */
+function isKnownTimezone(v: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: v });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export const timezoneSchema = z
   .string({ invalid_type_error: 'Zona waktu harus teks' })
   .trim()
-  .refine((v) => v === '' || KNOWN_TIMEZONES.has(v), 'Zona waktu tidak dikenal');
+  .refine((v) => v === '' || isKnownTimezone(v), 'Zona waktu tidak dikenal');
 
 export const SIGNATURE_MAX_LENGTH = 200 * 1024;
 const SIGNATURE_PREFIX = 'data:image/png;base64,';
