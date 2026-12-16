@@ -19,6 +19,7 @@ import {
 } from '@/services/professional/professional.service';
 import {
   canEdit,
+  canEditOwnProfile,
   canView,
   invalidIdResponse,
   parseProfessionalId,
@@ -81,6 +82,20 @@ export const PATCH = withAuth(async (req: NextRequest, ctx: RouteParams) => {
   ) {
     return NextResponse.json(
       forbidden('Only a Super Admin can change which clinics a professional works at'),
+      { status: 403 },
+    );
+  }
+
+  // The signature is printed on medical documents. A clinic admin who may edit the rest
+  // of the profile must not write it (mirrors the GET, which withholds it).
+  if (
+    body !== null &&
+    typeof body === 'object' &&
+    'signature' in body &&
+    !canEditOwnProfile(scope, actor.role)
+  ) {
+    return NextResponse.json(
+      forbidden('Only a Super Admin or the professional themselves can change the signature'),
       { status: 403 },
     );
   }
