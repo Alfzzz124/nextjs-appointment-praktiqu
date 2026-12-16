@@ -4,7 +4,7 @@ Tags: authentication, rest-api, jwt, sso
 Requires at least: 6.0
 Tested up to: 6.5
 Requires PHP: 7.4
-Stable tag: 1.11.0
+Stable tag: 1.12.0
 License: Proprietary
 License URI: https://praktiqu.local/license
 
@@ -54,6 +54,14 @@ All endpoints live under the `/wp-json/praktiqu/v1/` namespace and require the `
 * Webhooks are signed with HMAC-SHA256 over the JSON body; receivers must verify the signature in `X-PraktiQU-Webhook-Signature`.
 
 == Changelog ==
+
+= 1.12.0 =
+* PUT /doctors/{id} accepts google_map_url, stored in basic_data as KiviCare's
+  Edit Doctor form stores it (https only, via esc_url_raw). '' clears it.
+* PUT /doctors/{id} accepts signature: a data:image/png;base64 URL written to
+  doctor_signature; '' removes it. Anything else answers 400
+  praktiqu_invalid_signature and writes nothing.
+* timezone: '' on PUT /doctors/{id} now removes the meta (it was ignored).
 
 = 1.11.0 =
 * PUT /doctors/{id} accepts specialty_ids: ids of active specializations in
