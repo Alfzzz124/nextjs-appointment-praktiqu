@@ -4,6 +4,7 @@ const updateDoctor = vi.fn();
 const findDoctorById = vi.fn();
 const listSpecializations = vi.fn();
 const findDoctorPhotoUrl = vi.fn();
+const listClinicNames = vi.fn();
 
 vi.mock('@/repositories/wp/doctors.write', () => ({ createDoctor: vi.fn(), updateDoctor }));
 vi.mock('@/repositories/wp/doctors.repo', async (importOriginal) => ({
@@ -16,6 +17,7 @@ vi.mock('@/repositories/wp/static-data.repo', async (importOriginal) => ({
   listSpecializations,
 }));
 vi.mock('@/repositories/wp/doctor-photos.repo', () => ({ findDoctorPhotoUrl, findDoctorPhotoUrls: vi.fn() }));
+vi.mock('@/repositories/wp/clinics.repo', () => ({ listClinicNames }));
 vi.mock('@/lib/db', () => ({ prisma: { $queryRawUnsafe: vi.fn(async () => []) } }));
 vi.mock('@/lib/audit', () => ({ professionalAudit: vi.fn(async () => undefined), statusChangeAudit: vi.fn(async () => undefined) }));
 
@@ -26,7 +28,7 @@ const doctor = {
   registeredAt: new Date('2026-12-14T00:00:00Z'), description: 'Bio', timezone: null,
   professionalType: 'PSIKOLOG_KLINIS', registrationNumber: null, status: 'ACTIVE',
   mobileNumber: '+62 811', gender: null, dateOfBirth: null, address: null, city: null, country: null,
-  postalCode: null, qualifications: [], specialties: ['Psikolog'],
+  postalCode: null, googleMapUrl: null, qualificationItems: [], qualifications: [], specialties: ['Psikolog'],
   specialtyItems: [{ id: 27, label: 'Psikolog' }], yearsOfExperience: null,
 };
 
@@ -35,6 +37,7 @@ beforeEach(() => {
   findDoctorById.mockResolvedValue(doctor);
   updateDoctor.mockResolvedValue({ id: 1070 });
   findDoctorPhotoUrl.mockResolvedValue('https://wp.test/u/f.jpg');
+  listClinicNames.mockResolvedValue([{ id: 46, name: 'Klinik Sehat' }]);
   listSpecializations.mockResolvedValue([
     { id: 27n, label: 'Psikolog', isActive: true },
     { id: 30n, label: 'Psikoterapis', isActive: true },
@@ -95,6 +98,7 @@ describe('updateProfessional — profile fields', () => {
 describe('getProfessional', () => {
   it('adds photoUrl and specialtyItems', async () => {
     const p = await getProfessional(1070);
-    expect(p).toMatchObject({ photoUrl: 'https://wp.test/u/f.jpg', specialtyItems: [{ id: 27, label: 'Psikolog' }], clinicIds: [46] });
+    expect(p).toMatchObject({ photoUrl: 'https://wp.test/u/f.jpg', specialtyItems: [{ id: 27, label: 'Psikolog' }], clinicIds: [46], clinics: [{ id: 46, name: 'Klinik Sehat' }] });
+    expect('signature' in p!).toBe(false);
   });
 });

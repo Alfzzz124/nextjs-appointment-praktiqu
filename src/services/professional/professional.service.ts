@@ -18,15 +18,18 @@ import { z } from 'zod';
 import {
   PROFESSIONAL_STATUS,
   findDoctorById,
+  findDoctorSignature,
   listDoctorClinicIds,
   listDoctors,
   type ProfessionalStatus,
   type ProfessionalType,
+  type QualificationItem,
   type SpecialtyItem,
   type WpDoctor,
 } from '@/repositories/wp/doctors.repo';
 import { listSpecializations } from '@/repositories/wp/static-data.repo';
 import { findDoctorPhotoUrl } from '@/repositories/wp/doctor-photos.repo';
+import { listClinicNames } from '@/repositories/wp/clinics.repo';
 import { createDoctor, updateDoctor } from '@/repositories/wp/doctors.write';
 import { WpEndpointError } from '@/lib/wp-endpoint';
 import {
@@ -90,10 +93,28 @@ export interface ProfessionalDetail extends Professional {
    * clinic a newly created professional actually landed in.
    */
   clinicIds: number[];
+  /** The same clinics with their names, for the profile form's chips. */
+  clinics: Array<{ id: number; name: string }>;
   /** Public URL of the profile photo, or null. */
   photoUrl: string | null;
   /** Specialties with their KiviCare ids (null for a label-only legacy entry). */
   specialtyItems: SpecialtyItem[];
+  // The rest of KiviCare's Edit Doctor form (spec 2026-12-16).
+  firstName: string | null;
+  lastName: string | null;
+  gender: string | null;
+  dateOfBirth: string | null;
+  address: string | null;
+  city: string | null;
+  country: string | null;
+  postalCode: string | null;
+  googleMapUrl: string | null;
+  qualificationItems: QualificationItem[];
+  /**
+   * `doctor_signature` (a PNG data URL, or null). Present only when the caller asked
+   * for it: the route does so for a SUPER_ADMIN or the professional themselves.
+   */
+  signature?: string | null;
 }
 
 export type ServiceError =
@@ -211,19 +232,40 @@ export async function createProfessional(
 /* Read                                                                */
 /* ------------------------------------------------------------------ */
 
-export async function getProfessional(id: number): Promise<ProfessionalDetail | null> {
+export async function getProfessional(
+  id: number,
+  opts: { withSignature?: boolean } = {},
+): Promise<ProfessionalDetail | null> {
   const doctor = await findDoctorById(BigInt(id));
   if (!doctor) return null;
 
-  const [clinicIds, photoUrl] = await Promise.all([
+  const [clinicIds, photoUrl, clinicNames, signature] = await Promise.all([
     listDoctorClinicIds(doctor.id),
     findDoctorPhotoUrl(doctor.id),
+    listClinicNames(),
+    opts.withSignature ? findDoctorSignature(doctor.id) : Promise.resolve(null),
   ]);
+  const names = new Map(clinicNames.map((c) => [c.id, c.name]));
+  const ids = clinicIds.map(Number);
+
   return {
     ...toProfessional(doctor),
-    clinicIds: clinicIds.map(Number),
+    clinicIds: ids,
+    clinics: ids.map((cid) => ({ id: cid, name: names.get(cid) || `Klinik ${cid}` })),
     photoUrl,
     specialtyItems: doctor.specialtyItems ?? [],
+    firstName: doctor.firstName,
+    lastName: doctor.lastName,
+    gender: doctor.gender,
+    dateOfBirth: doctor.dateOfBirth,
+    address: doctor.address,
+    city: doctor.city,
+    country: doctor.country,
+    postalCode: doctor.postalCode,
+    googleMapUrl: doctor.googleMapUrl ?? null,
+    qualificationItems: doctor.qualificationItems ?? [],
+    // Printed on medical documents: only for callers that checked the actor.
+    ...(opts.withSignature ? { signature } : {}),
   };
 }
 

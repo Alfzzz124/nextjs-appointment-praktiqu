@@ -40,7 +40,10 @@ export const GET = withAuth(async (_req: NextRequest, ctx: RouteParams) => {
     return NextResponse.json(forbidden('Cannot view this professional'), { status: 403 });
   }
 
-  return NextResponse.json(await getProfessional(id));
+  // The signature lands on medical documents: a clinic admin who may view the profile
+  // does not receive it (spec 2026-12-16 section 4).
+  const withSignature = actor.role === 'SUPER_ADMIN' || scope.isSelf;
+  return NextResponse.json(await getProfessional(id, { withSignature }));
 });
 
 export const PATCH = withAuth(async (req: NextRequest, ctx: RouteParams) => {
