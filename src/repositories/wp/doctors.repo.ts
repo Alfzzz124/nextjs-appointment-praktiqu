@@ -109,7 +109,7 @@ export function qualificationItemsOf(value: unknown): QualificationItem[] {
       const degree = str(o.degree) ?? '';
       const university = str(o.university) ?? '';
       if (degree === '' && university === '') continue;
-      out.push({ degree, university, year: str(o.year) ?? '', file: o.file === null || o.file === undefined ? '' : String(o.file) });
+      out.push({ degree, university, year: str(o.year) ?? '', file: typeof o.file === 'string' || typeof o.file === 'number' ? String(o.file) : '' });
     } else {
       const degree = str(entry);
       if (degree !== null) out.push({ degree, university: '', year: '', file: '' });

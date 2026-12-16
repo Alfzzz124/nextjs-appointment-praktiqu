@@ -77,12 +77,14 @@ describe('updateProfessional — profile fields', () => {
     ['+62812345678', '+62 812345678'],
     ['(0812) 3456.7890', '+62 81234567890'],
     ['+60 123456789', '+60 123456789'],
+    ['+62 0812 3456 7890', '+62 81234567890'],
+    ['+62 081234567890', '+62 81234567890'],
   ])('normalises the legacy contactNumber %j to %j', async (legacy, stored) => {
     await updateProfessional(1070, { contactNumber: legacy }, 'actor', true);
     expect(updateDoctor).toHaveBeenCalledWith(1070, { contactNumber: stored });
   });
 
-  it.each([['abc'], ['123'], ['+62 081234567890'], ['08x2']])('rejects contactNumber %j', async (bad) => {
+  it.each([['abc'], ['123'], ['+0 8151473612'], ['08x2']])('rejects contactNumber %j', async (bad) => {
     await expect(updateProfessional(1070, { contactNumber: bad }, 'actor', true)).rejects.toMatchObject({
       _tag: 'validation', errors: { contactNumber: [expect.any(String)] },
     });

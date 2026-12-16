@@ -57,7 +57,7 @@ export function normalizeContactNumber(input: string): string {
   const s = input.trim().replace(/[-.()]/g, '');
   if (s === '') return '';
   const spaced = /^(\+\d{1,4})\s+(.+)$/.exec(s);
-  if (spaced) return `${spaced[1]} ${spaced[2].replace(/\s+/g, '')}`;
+  if (spaced) return `${spaced[1]} ${spaced[2].replace(/\s+/g, '').replace(/^0+/, '')}`;
   const compact = s.replace(/\s+/g, '');
   const m = /^(?:\+62|62|0)(\d+)$/.exec(compact);
   return m ? `+62 ${m[1]}` : compact;

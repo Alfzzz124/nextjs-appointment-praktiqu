@@ -129,7 +129,8 @@ describe('parseProfileFields', () => {
     // Legacy shapes the old page resends are normalised, not rejected.
     expect(ok({ contactNumber: '081514736123' })).toEqual({ contactNumber: '+62 81514736123' });
     expect(ok({ contactNumber: '+62 812-3456-7890' })).toEqual({ contactNumber: '+62 81234567890' });
-    for (const v of ['abc', '+62 081514736123', '+0 8151473612', '+62 81234', '+62 8123456789012345', '+12345 812345678']) {
+    expect(ok({ contactNumber: '+62 0812 3456 7890' })).toEqual({ contactNumber: '+62 81234567890' });
+    for (const v of ['abc', '+0 8151473612', '+62 81234', '+62 8123456789012345', '+12345 812345678']) {
       expect(bad({ contactNumber: v }), v).toHaveProperty('contactNumber');
     }
   });

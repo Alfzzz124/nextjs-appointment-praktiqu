@@ -24,6 +24,12 @@ describe('qualificationItemsOf', () => {
     expect(qualificationItemsOf([{ year: '2010', file: '9' }, { degree: ' ', university: '' }, null, {}])).toEqual([]);
   });
 
+  it('keeps file only as a string or number; anything else becomes empty', () => {
+    expect(qualificationItemsOf([
+      { degree: 'A', file: 12 }, { degree: 'B', file: { id: 1 } }, { degree: 'C', file: ['x'] }, { degree: 'D', file: true },
+    ]).map((q) => q.file)).toEqual(['12', '', '', '']);
+  });
+
   it("treats KiviCare's empty string as none", () => {
     expect(qualificationItemsOf('')).toEqual([]);
   });
