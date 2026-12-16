@@ -135,13 +135,15 @@ Urutan simpan tetap: foto (unggah/hapus) dulu, lalu PATCH data, lalu (super) sta
 berubah. Bila foto berhasil tetapi data gagal: galat umum "Foto sudah tersimpan, tetapi
 data lain belum."
 
-Modal dan komponen Alpine-nya tinggal di partial baru
-`resources/views/dashboard/partials/modal-profil.blade.php`, di-`@include` dari
-`dashboard.blade.php` (monolit 6.500 baris tidak ditambah logika baru).
+Markup modal tinggal di partial baru `resources/views/dashboard/partials/modal-profil.blade.php`,
+di-`@include` dari `dashboard.blade.php`. Komponen Alpine-nya (`modalProfil()`) ada di
+`public/js/modal-profil.js`, bukan di partial. Dengan begitu node bisa mengujinya, dan Blade
+tidak menafsirkan `@` di dalam JS sebagai direktif. Monolit 6.500 baris tidak ditambah logika baru.
 
 ### BE (Next.js)
 
-- `GET /api/v1/professionals/{id}` menambah: `firstName`, `lastName`, `gender`,
+- `GET /api/v1/professionals/{id}` menambah: `clinics: [{id, name}]` (untuk chip klinik; psikolog
+  tidak bisa memanggil endpoint klinik yang khusus super admin), `firstName`, `lastName`, `gender`,
   `dateOfBirth`, `address`, `city`, `country`, `postalCode`, `googleMapUrl`,
   `qualificationItems: [{degree, university, year}]`, dan `signature` — **`signature`
   hanya untuk SUPER_ADMIN atau psikolog itu sendiri** (admin klinik yang boleh melihat
@@ -168,7 +170,9 @@ Modal dan komponen Alpine-nya tinggal di partial baru
   `clinicId`, status, `registrationNumber`, `professionalType`.
 - **Ganti nama tidak boleh merebut link klinik**: bila slug nama baru sama dengan slug
   klinik aktif (FE mencari klinik lebih dulu untuk `/{slug}`), PATCH membalas 422
-  `firstName`: "Nama ini sama dengan link klinik …". Slug psikolog lain yang sama tidak
+  `firstName`: "Nama ini sama dengan link klinik …". Semua klinik ikut diperiksa, termasuk
+  yang nonaktif, sama seperti aturan nama klinik yang sudah ada. Pemeriksaan hanya jalan
+  bila slug nama memang berubah. Slug psikolog lain yang sama tidak
   ditolak (aturan lama: id terendah menang).
 - `POST /api/v1/professionals/specialties` (SUPER_ADMIN): `{label}` 2–60 karakter;
   bila sudah ada (tanpa beda huruf besar/kecil, aktif) → kembalikan yang ada `200`;
