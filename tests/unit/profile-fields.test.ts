@@ -102,18 +102,20 @@ describe('parseProfileFields', () => {
     }
   });
 
-  it('qualifications: up to 10 rows, degree required, year 1950–next year, sent with file ""', () => {
-    expect(ok({ qualifications: [{ degree: ' S2 Profesi ', university: 'UI', year: 2006 }, { degree: 'S1' }] })).toEqual({
+  it('qualifications: up to 10 rows, degree or university, free-text year, file passed through', () => {
+    expect(ok({ qualifications: [{ degree: ' S2 Profesi ', university: 'UI', year: '2006', file: '77' }, { degree: 'S1' }] })).toEqual({
       qualifications: [
-        { degree: 'S2 Profesi', university: 'UI', year: '2006', file: '' },
+        { degree: 'S2 Profesi', university: 'UI', year: '2006', file: '77' },
         { degree: 'S1', university: '', year: '', file: '' },
       ],
     });
-    expect(ok({ qualifications: [{ degree: 'S3', year: 2027 }] })).toEqual({ qualifications: [{ degree: 'S3', university: '', year: '2027', file: '' }] });
+    expect(ok({ qualifications: [{ university: 'UI', year: '2010-2014' }] })).toEqual({ qualifications: [{ degree: '', university: 'UI', year: '2010-2014', file: '' }] });
+    expect(ok({ qualifications: [{ degree: 'S3', year: '2027' }] })).toEqual({ qualifications: [{ degree: 'S3', university: '', year: '2027', file: '' }] });
     expect(ok({ qualifications: [] })).toEqual({ qualifications: [] });
     expect(bad({ qualifications: [{ degree: '' }] })).toHaveProperty(['qualifications.0.degree']);
-    expect(bad({ qualifications: [{ degree: 'S1', year: 1949 }] })).toHaveProperty(['qualifications.0.year']);
-    expect(bad({ qualifications: [{ degree: 'S1', year: 2028 }] })).toHaveProperty(['qualifications.0.year']);
+    expect(bad({ qualifications: [{ degree: 'S1', year: '1949' }] })).toHaveProperty(['qualifications.0.year']);
+    expect(bad({ qualifications: [{ degree: 'S1', year: '1800' }] })).toHaveProperty(['qualifications.0.year']);
+    expect(bad({ qualifications: [{ degree: 'S1', year: '2028' }] })).toHaveProperty(['qualifications.0.year']);
     expect(bad({ qualifications: [{ degree: 'S1', university: 'u'.repeat(161) }] })).toHaveProperty(['qualifications.0.university']);
     expect(bad({ qualifications: Array.from({ length: 11 }, () => ({ degree: 'S1' })) })).toHaveProperty('qualifications');
     expect(bad({ qualifications: 'S1' })).toHaveProperty('qualifications');
@@ -124,7 +126,10 @@ describe('parseProfileFields', () => {
     expect(ok({ contactNumber: '+971 501234567' })).toEqual({ contactNumber: '+971 501234567' });
     expect(ok({ contactNumber: '' })).toEqual({ contactNumber: '' });
     expect(ok({ contactNumber: null })).toEqual({ contactNumber: '' });
-    for (const v of ['081514736123', '+62 081514736123', '+62 812-3456-7890', '+0 8151473612', '+62 81234', '+62 8123456789012345', '+12345 812345678', '62 81514736123']) {
+    // Legacy shapes the old page resends are normalised, not rejected.
+    expect(ok({ contactNumber: '081514736123' })).toEqual({ contactNumber: '+62 81514736123' });
+    expect(ok({ contactNumber: '+62 812-3456-7890' })).toEqual({ contactNumber: '+62 81234567890' });
+    for (const v of ['abc', '+62 081514736123', '+0 8151473612', '+62 81234', '+62 8123456789012345', '+12345 812345678']) {
       expect(bad({ contactNumber: v }), v).toHaveProperty('contactNumber');
     }
   });
