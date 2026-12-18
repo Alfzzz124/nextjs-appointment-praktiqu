@@ -29,7 +29,8 @@ Setiap butir di bawah adalah ambiguitas atau ketidakcocokan dengan kode nyata ya
 11. **Pengingat untuk klien tanpa email** ditandai terkirim (dengan peringatan di log) supaya tidak memenuhi batch tiap jam. Kegagalan kirim yang lain tidak ditandai dan dicoba lagi.
 12. **Rate limit kirim ulang tautan** dihitung dari baris audit `package_purchase.link_resent` 1 jam terakhir (indeks `(action, occurredAt)`), bukan limiter di memori, karena produksi menjalankan beberapa worker Passenger.
 13. **Alasan batal** (`reason`, 3–500 karakter) hanya masuk audit log. Kolom `cancelReason` berisi `'staff'`, sesuai spec.
-14. **Janji Manual dari kuota** mengembalikan `appointmentId` dan rincian pembelian; replay `Idempotency-Key` mengembalikan janji yang sama dengan status 200. Kunci staf diberi awalan `paket-staf:<purchaseId>:`.
+14. **Janji Manual dari kuota** mengembalikan `appointmentId`, `appointmentToken`, dan rincian pembelian; replay `Idempotency-Key` mengembalikan janji yang sama dengan status 200. Kunci staf diberi awalan `paket-staf:<purchaseId>:`.
+15. **Token janji temu untuk nomor register (spec §5b).** `appointmentToken` = `signAppointmentToken(appointmentId)`, token yang sama dengan `data.token` booking publik. Token ini deterministik, jadi respons checkout yang dibangun ulang (replay `Idempotency-Key`) memberi token yang sama tanpa kolom baru. Di checkout ia menempel pada tiap elemen `sessions` (di samping `appointmentId`). Di tautan dan Janji Manual dari kuota, ia muncul di tingkat atas `data`, di samping `appointmentId` janji yang baru dibuat. `GET` tautan dan `payment-status` tidak berubah.
 
 ## Global Constraints
 
@@ -101,7 +102,7 @@ SQL fase 3 adalah SATU `ALTER` ditambah satu `UPDATE`. Kalau diterapkan untuk ke
 
 **Modify**
 - Data: `prisma/schema.prisma`, `src/repositories/package-purchases.repo.ts`, `src/repositories/wp/patients.repo.ts`
-- Paket: `src/services/packages/allocation.ts`, `policy.ts`, `errors.ts`, `service.ts` (`export` pada `inScope`), `link.service.ts`, `slots.ts`, `appointments.ts`, `unpaid.ts`, `paid.service.ts`, `emails.ts`, `reconcile.service.ts`, `public-validation.ts`
+- Paket: `src/services/packages/allocation.ts`, `policy.ts`, `errors.ts`, `service.ts` (`export` pada `inScope`), `link.service.ts`, `slots.ts`, `appointments.ts`, `unpaid.ts`, `paid.service.ts`, `emails.ts`, `reconcile.service.ts`, `public-validation.ts`, `purchase.service.ts`
 - Token dan pembayaran: `src/lib/public/package-token.ts`, `src/services/payments/payment.service.ts`, `src/app/api/v1/public/package-purchases/[id]/payment/route.ts`, `src/app/api/v1/public/package-purchases/[id]/payment-status/route.ts`
 - Auth: `src/lib/auth/owner-routes.ts`
 - OpenAPI: `scripts/generate-openapi.ts`, `docs/api/openapi.yaml`
@@ -119,7 +120,7 @@ SQL fase 3 adalah SATU `ALTER` ditambah satu `UPDATE`. Kalau diterapkan untuk ke
 - `tests/unit/approval/status-writers-invariant.test.ts`
 - `tests/lib/auth/owner-routes.test.ts`
 - `tests/payments/package-payment.test.ts`, `tests/payments/package-routes.test.ts`
-- `tests/services/packages-link.service.test.ts`, `tests/services/packages-paid.service.test.ts`, `tests/services/packages-reconcile.test.ts`
+- `tests/services/packages-link.service.test.ts`, `tests/services/packages-paid.service.test.ts`, `tests/services/packages-reconcile.test.ts`, `tests/services/packages-purchase.service.test.ts`
 - `tests/integration/packages/fase-2.test.ts` (bentuk baris sapuan)
 
 ## Kontrak API staf
@@ -312,16 +313,18 @@ Galat: 400 `invalid_purchase_id` / `invalid_item` / `invalid_range`; 404 `purcha
 Header opsional `Idempotency-Key` (1–128 karakter). Badan:
 
 ```json
-{ "purchaseItemId": "clpitem...", "date": "2026-12-22", "startTime": "10:00", "outsideSchedule": false }
+{ "purchaseItemId": "clpitem...", "date": "2026-12-22", "startTime": "10:00", "outsideSchedule": false, "notes": "Klien minta sesi daring" }
 ```
 
-`startTime` `HH:MM` (atau `HH:MM:SS`); `outsideSchedule` opsional, bawaan `false`.
+`startTime` `HH:MM` (atau `HH:MM:SS`); `outsideSchedule` opsional, bawaan `false`; `notes` opsional, string ≤ 1000 karakter (tidak dipangkas), diteruskan ke catatan janji (`description` janji KiviCare), sama dengan Janji Manual.
 
 201 (200 saat replay `Idempotency-Key`):
 
 ```json
-{ "data": { "appointmentId": 9512, "purchase": StaffPurchaseDetail } }
+{ "data": { "appointmentId": 9512, "appointmentToken": "OTUxMg.Qm9rZW5TaWduYXR1cmVCYXNlNjR1cmxfX19fX19fX18", "purchase": StaffPurchaseDetail } }
 ```
+
+`appointmentToken: string` = `signAppointmentToken(appointmentId)`, token yang sama dengan `data.token` di `POST /api/v1/public/appointments`. FE menerbitkan nomor register darinya (spec §5b). Replay memberi token yang sama.
 
 | Status | `code` | Kapan |
 |---|---|---|
@@ -332,7 +335,7 @@ Header opsional `Idempotency-Key` (1–128 karakter). Badan:
 | 409 | `slot_taken` (+slot) | jam tidak ada di jadwal, terisi, Google sibuk, atau bentrok janji |
 | 409 | `booking_in_progress` | `Idempotency-Key` yang sama masih berjalan; header `Retry-After: 2` |
 | 409 | `upstream_write_rejected` | plugin menolak penulisan |
-| 422 | `validation_failed` | badan tidak sah, atau `purchaseItemId` bukan milik pembelian |
+| 422 | `validation_failed` | badan tidak sah (termasuk `notes` > 1000), atau `purchaseItemId` bukan milik pembelian |
 | 422 | `service_unavailable` | layanan item nonaktif/dihapus/pindah |
 | 422 | `beyond_validity` (+slot) | tanggal > `lastDate` |
 | 422 | `slot_in_past` (+slot) | jam mulai sudah lewat |
@@ -347,6 +350,9 @@ Header opsional `Idempotency-Key` (1–128 karakter). Badan:
 - `POST /api/v1/public/package-purchases/by-token/{token}/sessions/{appointmentId}/cancel`: pembelian `expired`/`completed` → **409 `purchase_not_active`**.
 - `POST /api/v1/internal/package-sessions/reconcile`: `data` mendapat tiga angka baru `expired`, `remindersSent`, `completed`.
 - `POST /api/v1/public/package-purchases/{id}/payment`: dua permintaan bersamaan menghasilkan satu order; yang kalah 409 `payment_already_initiated` (kode lama).
+- **`POST /api/v1/public/package-purchases`** (checkout, 201/200 replay): tiap elemen `data.sessions[]` mendapat field baru `appointmentToken: string` di samping `appointmentId` (aditif; field lain tetap). Jadi `PurchaseCreated.sessions` bertipe `(PurchaseView['sessions'][number] & { appointmentToken: string })[]`. Semua sesi di respons checkout adalah sesi awal pembelian itu.
+- **`POST /api/v1/public/package-purchases/by-token/{token}/sessions`** (201): `data` = `PurchaseView & { appointmentId: number; appointmentToken: string }`, dengan dua field baru di tingkat atas untuk janji yang baru dijadwalkan (aditif).
+- Ketiga token (checkout, tautan, Janji Manual dari kuota) = `signAppointmentToken(appointmentId)`, sama dengan `data.token` booking publik. FE menerbitkan nomor register per token (spec §5b); nomornya tidak ditampilkan di layar paket.
 
 ---
 
@@ -2406,7 +2412,7 @@ Buat `src/services/packages/staff-validation.ts`:
 ```ts
 // src/services/packages/staff-validation.ts
 /**
- * Masukan API staf pembelian paket (spec 2026-12-18 §2). Task 13 menambah skema jawaban yang dibaca
+ * Masukan API staf pembelian paket (spec 2026-12-18 §2). Task 14 menambah skema jawaban yang dibaca
  * scripts/generate-openapi.ts. Rencana FE dibangun dari "Kontrak API staf" rencana BE fase 3.
  */
 import { z } from 'zod';
@@ -4694,7 +4700,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ---
 
-### Task 11: Janji Manual dari kuota paket (sesi staf, slot, Idempotency-Key)
+### Task 11: Janji Manual dari kuota paket (sesi staf, slot, Idempotency-Key, catatan, token janji)
 
 **Files:**
 - Modify: `src/services/packages/appointments.ts` (`bookStaffPackageAppointment`)
@@ -4714,7 +4720,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
   - `bookStaffPackageAppointment(appointmentId: number, order: Pick<PaymentOrder, 'gateway' | 'wcOrderId' | 'transactionId'>): Promise<void>`.
   - `type StaffSlotVerdict = 'ok' | 'past' | 'crosses_midnight' | 'beyond_validity' | 'taken'`; `checkStaffPackageSlot(target: SlotTarget, slot: { date: string; startTime: string; lastDate: string; timeZone: string; outsideSchedule: boolean }, now?: Date): Promise<StaffSlotVerdict>`.
   - `usableMapping(purchase: PurchaseRow, mappingId: bigint): Promise<ClinicServiceRow | null>`, `lastDateFor(purchase: PurchaseRow, now: Date): Promise<{ tz: string; lastDate: string }>` (kini diekspor dari link.service).
-  - `staffSessionBodySchema`, `type StaffSessionInput`, `IDEMPOTENCY_KEY_MAX = 128`.
+  - `staffSessionBodySchema`, `type StaffSessionInput` (`{ purchaseItemId: string; date: string; startTime: string; outsideSchedule: boolean; notes?: string }`), `IDEMPOTENCY_KEY_MAX = 128`.
+  - Respons rute `POST …/sessions`: `{ data: { appointmentId: number; appointmentToken: string; purchase: StaffPurchaseDetail } }` (spec §5b).
   - `STAFF_SCHEDULED_ACTION = 'package_session.staff_scheduled'`; `scheduleByStaff(id, scope, actor, input: StaffSessionInput, now?): Promise<{ appointmentId: number }>`; `staffSlots(id, scope, purchaseItemId, from, to, now?): Promise<{ purchaseItemId: string; lastDate: string | null; days: PublicDaySlots[] }>`; `findStaffSessionAt(purchaseId, purchaseItemId, date, startTime): Promise<number | null>`.
 
 - [ ] **Step 1: Tulis tes unit yang gagal**
@@ -4917,6 +4924,11 @@ describe('scheduleByStaff', () => {
     );
   });
 
+  it('catatan diteruskan ke description janji, seperti Janji Manual (spec §5b)', async () => {
+    await scheduleByStaff(PUR, SCOPE, ACTOR, input({ notes: 'Klien minta sesi daring' }), NOW);
+    expect(writes.createAppointment).toHaveBeenCalledWith(expect.objectContaining({ description: 'Klien minta sesi daring' }));
+  });
+
   it('di luar jadwal: flag diteruskan ke pemeriksa slot', async () => {
     await scheduleByStaff(PUR, SCOPE, ACTOR, input({ startTime: '19:30', outsideSchedule: true }), NOW);
     expect(slots.checkStaffPackageSlot.mock.calls[0][1]).toMatchObject({ startTime: '19:30:00', outsideSchedule: true });
@@ -5062,6 +5074,7 @@ vi.mock('@/services/public/booking-idempotency.service', async (orig) => ({
 
 import { scopeForRequest } from '@/services/service-catalog/scope';
 import { fingerprintOf } from '@/services/public/booking-idempotency.service';
+import { signAppointmentToken, verifyAppointmentIdToken } from '@/lib/public/appointment-token';
 import * as sessionsRoute from '@/app/api/v1/package-purchases/[id]/sessions/route';
 import * as slotsRoute from '@/app/api/v1/package-purchases/[id]/slots/route';
 
@@ -5092,7 +5105,7 @@ describe('POST …/sessions', () => {
   it.each<Role>(['RECEPTIONIST', 'PROFESSIONAL', 'CLINIC_ADMIN', 'SUPER_ADMIN'])('%s tanpa kunci: 201 { data: { appointmentId, purchase } }', async (role) => {
     const res = await post(role, BODY);
     expect(res.status).toBe(201);
-    expect(res.json).toEqual({ data: { appointmentId: 950, purchase: { id: PUR } } });
+    expect(res.json).toEqual({ data: { appointmentId: 950, appointmentToken: signAppointmentToken(950), purchase: { id: PUR } } });
     expect(svc.scheduleByStaff).toHaveBeenCalledWith(PUR, SCOPE, expect.objectContaining({ role }), PARSED);
     expect(idem.claimIdempotencyKey).not.toHaveBeenCalled();
   });
@@ -5108,7 +5121,7 @@ describe('POST …/sessions', () => {
     idem.claimIdempotencyKey.mockResolvedValue({ kind: 'replay', appointmentId: 950 });
     const res = await post('RECEPTIONIST', BODY, { 'Idempotency-Key': 'abc-123' });
     expect(res.status).toBe(200);
-    expect(res.json).toEqual({ data: { appointmentId: 950, purchase: { id: PUR } } });
+    expect(res.json).toEqual({ data: { appointmentId: 950, appointmentToken: signAppointmentToken(950), purchase: { id: PUR } } });
     expect(svc.scheduleByStaff).not.toHaveBeenCalled();
   });
 
@@ -5145,7 +5158,17 @@ describe('POST …/sessions', () => {
     expect(res.json).toMatchObject({ code: 'slot_in_past', purchaseItemId: ITEM, date: '2026-12-22', startTime: '10:00' });
   });
 
-  it.each([[{}], [{ ...BODY, date: '22-12-2026' }], [{ ...BODY, outsideSchedule: 'ya' }], [{ ...BODY, extra: 1 }]])('badan %j: 422 validation_failed', async (body) => {
+  it('token janji temu bisa diverifikasi seperti token booking publik (nomor register, spec §5b)', async () => {
+    const res = await post('RECEPTIONIST', BODY);
+    expect(verifyAppointmentIdToken(res.json.data.appointmentToken)).toBe(950);
+  });
+
+  it('catatan ≤ 1000 diteruskan apa adanya', async () => {
+    await post('RECEPTIONIST', { ...BODY, notes: '  sesi daring  ' });
+    expect(svc.scheduleByStaff).toHaveBeenCalledWith(PUR, SCOPE, expect.anything(), { ...PARSED, notes: '  sesi daring  ' });
+  });
+
+  it.each([[{}], [{ ...BODY, date: '22-12-2026' }], [{ ...BODY, outsideSchedule: 'ya' }], [{ ...BODY, extra: 1 }], [{ ...BODY, notes: 'x'.repeat(1001) }]])('badan %j: 422 validation_failed', async (body) => {
     const res = await post('RECEPTIONIST', body);
     expect(res.status).toBe(422);
     expect(res.json.code).toBe('validation_failed');
@@ -5307,6 +5330,8 @@ export const staffSessionBodySchema = z
     date: z.string().regex(DATE_RE, 'date harus YYYY-MM-DD'),
     startTime: z.string().regex(TIME_RE, 'startTime harus HH:MM'),
     outsideSchedule: z.boolean().default(false),
+    /** Catatan janji, sama dengan Janji Manual (`notes` booking publik): ≤ 1000, tidak dipangkas. */
+    notes: z.string().max(1000, 'Catatan paling panjang 1000 karakter').optional(),
   })
   .strict();
 export type StaffSessionInput = z.infer<typeof staffSessionBodySchema>;
@@ -5450,6 +5475,8 @@ export async function scheduleByStaff(
       endDate: input.date,
       endTime: plusMinutes(start, item.durationMinutes),
       serviceIds: [target.serviceId],
+      // Catatan Janji Manual → description janji, seperti public-booking.service (spec §5b).
+      description: input.notes,
     });
   } catch (err) {
     if (isWpSlotTaken(err)) throw slotProblem('taken', at);
@@ -5528,6 +5555,7 @@ Buat `src/app/api/v1/package-purchases/[id]/sessions/route.ts`:
 import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@/lib/auth';
 import type { Actor } from '@/lib/auth';
+import { signAppointmentToken } from '@/lib/public/appointment-token';
 import { badRequest, conflict, serviceUnavailable, validationError } from '@/lib/problem-details';
 import { isPackageError } from '@/services/packages/errors';
 import { getStaffPurchase } from '@/services/packages/staff.service';
@@ -5551,7 +5579,8 @@ type RouteParams = { params: { id: string } };
 async function respond(id: string, scope: ServiceScope, appointmentId: number, status: 200 | 201): Promise<NextResponse> {
   try {
     const purchase = await getStaffPurchase(id, scope);
-    return NextResponse.json({ data: { appointmentId, purchase } }, { status });
+    // appointmentToken: token janji temu yang sama dengan booking publik, untuk nomor register FE (spec §5b).
+    return NextResponse.json({ data: { appointmentId, appointmentToken: signAppointmentToken(appointmentId), purchase } }, { status });
   } catch (err) {
     if (isPackageError(err)) return staffPurchaseErrorResponse(err);
     console.error('[package-purchases/sessions] sesi tersimpan tetapi jawaban gagal dibangun', { id, appointmentId }, err);
@@ -5692,7 +5721,7 @@ Expected: semua PASS; tsc 0 error.
 
 ```bash
 git add src/services/packages/appointments.ts src/services/packages/slots.ts src/services/packages/link.service.ts src/services/packages/staff-validation.ts src/services/packages/staff-sessions.service.ts src/app/api/v1/package-purchases tests/unit/packages/appointments.test.ts tests/unit/approval/status-writers-invariant.test.ts tests/unit/packages/staff-slots.test.ts tests/services/package-purchases-sessions.service.test.ts tests/services/package-purchases-sessions.routes.test.ts
-git commit -m "feat(paket-sesi): Janji Manual dari kuota paket (BOOKED tanpa persetujuan, di luar jadwal, Idempotency-Key)
+git commit -m "feat(paket-sesi): Janji Manual dari kuota paket (BOOKED tanpa persetujuan, di luar jadwal, catatan, token janji)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
@@ -6389,7 +6418,241 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ---
 
-### Task 13: OpenAPI, kontrak, dan gerbang akhir
+### Task 13: Token janji temu di respons checkout dan tautan (spec §5b)
+
+FE menerbitkan nomor register (`patient_registers`) dari token janji temu yang dikembalikan BE saat janji dibuat. Jalur paket fase 2 tidak pernah mengembalikannya, jadi hasil sesi paket tidak bisa diunggah. Task 11 sudah menambahkan token ke Janji Manual dari kuota. Task ini menambahkannya ke dua rute publik fase 2, secara aditif.
+
+**Files:**
+- Modify: `src/services/packages/purchase.service.ts` (`PurchaseCreated`, `purchaseCreatedView`)
+- Modify: `src/services/packages/link.service.ts` (`scheduleFromLink`)
+- Modify: `tests/services/packages-purchase.service.test.ts`, `tests/services/packages-link.service.test.ts`
+
+Rute `POST /api/v1/public/package-purchases` dan `POST …/by-token/{token}/sessions` meneruskan hasil service apa adanya (`{ data }`), jadi tidak berubah.
+
+**Interfaces:**
+- Consumes: `signAppointmentToken` (`@/lib/public/appointment-token`), `PurchaseView`/`PurchaseSessionView` (view.ts).
+- Produces:
+  - `type CreatedSessionView = PurchaseSessionView & { appointmentToken: string }`; `PurchaseCreated = Omit<PurchaseView, 'sessions'> & { sessions: CreatedSessionView[]; paymentToken: string; paymentMethods: PaymentMethod[]; usd: PublicUsdView | null }`.
+  - `type LinkScheduled = PurchaseView & { appointmentId: number; appointmentToken: string }`; `scheduleFromLink(token, input, now?): Promise<LinkScheduled>`.
+
+- [ ] **Step 1: Tulis tes yang gagal**
+
+Di `tests/services/packages-purchase.service.test.ts`, tambahkan impor setelah `import { verifyPackagePaymentToken } from '@/lib/public/package-token';`:
+
+```ts
+import { signAppointmentToken, verifyAppointmentIdToken } from '@/lib/public/appointment-token';
+```
+
+dan tambahkan di akhir berkas:
+
+```ts
+describe('token janji temu per sesi awal (spec 2026-12-18 §5b)', () => {
+  it('tiap sesi di respons checkout membawa appointmentToken; replay memberi token yang sama', async () => {
+    view.purchaseView.mockResolvedValue({
+      id: purchaseRow.id, status: 'pending_payment', items: [],
+      sessions: [
+        { appointmentId: 950, purchaseItemId: 'it1', status: 'scheduled' },
+        { appointmentId: 951, purchaseItemId: 'it2', status: 'scheduled' },
+      ],
+    });
+    const a = (await purchaseCreatedView(purchaseRow.id, NOW))!;
+    expect(a.sessions.map((s) => [s.appointmentId, verifyAppointmentIdToken(s.appointmentToken)])).toEqual([[950, 950], [951, 951]]);
+    expect(a.sessions[0]).toMatchObject({ purchaseItemId: 'it1', appointmentToken: signAppointmentToken(950) });
+    const b = (await purchaseCreatedView(purchaseRow.id, NOW))!;
+    expect(b.sessions.map((s) => s.appointmentToken)).toEqual(a.sessions.map((s) => s.appointmentToken));
+  });
+});
+```
+
+Di `tests/services/packages-link.service.test.ts`:
+
+(a) Tambahkan impor setelah `import { scheduleTokenFor } from '@/lib/public/package-token';`:
+
+```ts
+import { signAppointmentToken, verifyAppointmentIdToken } from '@/lib/public/appointment-token';
+```
+
+(b) Ganti kedua baris:
+
+```ts
+    await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({ id: PUR });
+```
+
+dengan:
+
+```ts
+    await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({ id: PUR, appointmentId: 950, appointmentToken: signAppointmentToken(950) });
+```
+
+(c) Tambahkan di akhir berkas:
+
+```ts
+describe('scheduleFromLink — token janji temu (spec 2026-12-18 §5b)', () => {
+  const input = { purchaseItemId: ITEM, date: '2026-12-11', startTime: '10:00' };
+
+  it('respons membawa appointmentId dan appointmentToken janji yang baru dibuat', async () => {
+    const r = await scheduleFromLink(TOKEN, input, NOW);
+    expect(r).toMatchObject({ id: PUR, appointmentId: 950, appointmentToken: signAppointmentToken(950) });
+    expect(verifyAppointmentIdToken(r.appointmentToken)).toBe(950);
+  });
+
+  it('tampilan gagal dibangun: token tetap ada di jawaban cadangan', async () => {
+    view.purchaseView.mockRejectedValue(new Error('db'));
+    const r = await scheduleFromLink(TOKEN, input, NOW);
+    expect(r).toMatchObject({ appointmentId: 950, appointmentToken: signAppointmentToken(950) });
+  });
+});
+```
+
+- [ ] **Step 2: Jalankan tes untuk memastikan gagal**
+
+Run: `npx vitest run tests/services/packages-purchase.service.test.ts tests/services/packages-link.service.test.ts`
+Expected: FAIL — `appointmentToken` tidak ada di sesi checkout maupun di respons tautan.
+
+- [ ] **Step 3: Token di respons checkout**
+
+Di `src/services/packages/purchase.service.ts`:
+
+(a) Tambahkan impor:
+
+```ts
+import { signAppointmentToken } from '@/lib/public/appointment-token';
+```
+
+dan ganti `import { purchaseView, type PurchaseView } from './view';` dengan:
+
+```ts
+import { purchaseView, type PurchaseSessionView, type PurchaseView } from './view';
+```
+
+(b) Ganti:
+
+```ts
+export type PurchaseCreated = PurchaseView & {
+  paymentToken: string;
+  paymentMethods: PaymentMethod[];
+  usd: PublicUsdView | null;
+};
+```
+
+dengan:
+
+```ts
+/** Sesi awal di respons checkout, dengan token janji temu untuk nomor register FE (spec 2026-12-18 §5b). */
+export type CreatedSessionView = PurchaseSessionView & { appointmentToken: string };
+
+export type PurchaseCreated = Omit<PurchaseView, 'sessions'> & {
+  sessions: CreatedSessionView[];
+  paymentToken: string;
+  paymentMethods: PaymentMethod[];
+  usd: PublicUsdView | null;
+};
+```
+
+(c) Di `purchaseCreatedView`, ganti:
+
+```ts
+  return { ...view, paymentToken: signPackagePaymentToken(purchase.id), ...display };
+```
+
+dengan:
+
+```ts
+  return {
+    ...view,
+    // Token deterministik (signAppointmentToken), jadi replay Idempotency-Key memberi token yang sama.
+    sessions: view.sessions.map((s) => ({ ...s, appointmentToken: signAppointmentToken(s.appointmentId) })),
+    paymentToken: signPackagePaymentToken(purchase.id),
+    ...display,
+  };
+```
+
+- [ ] **Step 4: Token di respons tautan**
+
+Di `src/services/packages/link.service.ts`:
+
+(a) Tambahkan impor:
+
+```ts
+import { signAppointmentToken } from '@/lib/public/appointment-token';
+```
+
+(b) Tambahkan setelah konstanta `PAST_CUTOFF`:
+
+```ts
+/** Respons penjadwalan lewat tautan: tampilan pembelian + janji yang baru dibuat (spec 2026-12-18 §5b). */
+export type LinkScheduled = PurchaseView & { appointmentId: number; appointmentToken: string };
+```
+
+(c) Ganti tanda tangan:
+
+```ts
+export async function scheduleFromLink(
+  token: string,
+  input: LinkSessionInput,
+  now: Date = new Date(),
+): Promise<PurchaseView> {
+```
+
+dengan:
+
+```ts
+export async function scheduleFromLink(
+  token: string,
+  input: LinkSessionInput,
+  now: Date = new Date(),
+): Promise<LinkScheduled> {
+```
+
+(d) Ganti akhir `scheduleFromLink`:
+
+```ts
+  try {
+    return await freshView(p, now);
+  } catch (err) {
+```
+
+dengan:
+
+```ts
+  // Token janji temu yang sama dengan booking publik: FE menerbitkan nomor register darinya.
+  const scheduled = { appointmentId: created.id, appointmentToken: signAppointmentToken(created.id) };
+  try {
+    return { ...(await freshView(p, now)), ...scheduled };
+  } catch (err) {
+```
+
+dan ganti:
+
+```ts
+  return scheduledFallbackView(p, item, created.id, input.date, start.slice(0, 5), now);
+}
+```
+
+dengan:
+
+```ts
+  return { ...scheduledFallbackView(p, item, created.id, input.date, start.slice(0, 5), now), ...scheduled };
+}
+```
+
+- [ ] **Step 5: Jalankan tes untuk memastikan lolos**
+
+Run: `npx vitest run tests/services/packages-purchase.service.test.ts tests/services/packages-purchase.route.test.ts tests/services/packages-link.service.test.ts tests/services/packages-public.test.ts && npx tsc --noEmit`
+Expected: semua PASS; tsc 0 error.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/services/packages/purchase.service.ts src/services/packages/link.service.ts tests/services/packages-purchase.service.test.ts tests/services/packages-link.service.test.ts
+git commit -m "feat(paket-sesi): token janji temu per sesi di respons checkout dan tautan untuk nomor register
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+```
+
+---
+
+### Task 14: OpenAPI, kontrak, dan gerbang akhir
 
 **Files:**
 - Modify: `src/services/packages/staff-validation.ts` (skema jawaban)
@@ -6399,7 +6662,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - Create: `tests/unit/packages/staff-contract.test.ts`
 
 **Interfaces:**
-- Consumes: semua rute Task 4–12; tipe `StaffPurchaseDetail` (staff-view) dan `QuotaPurchase` (staff.service).
+- Consumes: semua rute Task 4–13; tipe `StaffPurchaseDetail` (staff-view), `QuotaPurchase` (staff.service), `PurchaseCreated` (purchase.service), `LinkScheduled` (link.service).
 - Produces: skema `staffPurchaseItemSchema`, `staffPurchaseRowSchema`, `staffPurchaseSessionSchema`, `staffPurchaseDetailSchema`, `quotaPurchaseSchema`, `staffPurchaseListResponseSchema`, `staffPurchaseResponseSchema`, `staffCancelResponseSchema`, `resendLinkResponseSchema`, `packageQuotaResponseSchema`, `staffScheduledResponseSchema`; path OpenAPI untuk semua rute "Kontrak API staf".
 
 - [ ] **Step 1: Tulis tes kontrak yang gagal**
@@ -6603,7 +6866,7 @@ export const staffCancelResponseSchema = z.object({
 export const resendLinkResponseSchema = z.object({ data: z.object({ sentTo: z.string() }) });
 export const packageQuotaResponseSchema = z.object({ data: z.array(quotaPurchaseSchema) });
 export const staffScheduledResponseSchema = z.object({
-  data: z.object({ appointmentId: z.number(), purchase: staffPurchaseDetailSchema }),
+  data: z.object({ appointmentId: z.number(), appointmentToken: z.string(), purchase: staffPurchaseDetailSchema }),
 });
 ```
 
@@ -6622,6 +6885,28 @@ dengan:
     remindersSent: z.number(),
     completed: z.number(),
     failed: z.number(),
+```
+
+Masih di `public-validation.ts`, ganti:
+
+```ts
+export const purchaseCreatedResponseSchema = z.object({
+  data: purchaseViewSchema.extend({
+    paymentToken: z.string(),
+```
+
+dengan:
+
+```ts
+/** Sesi di respons checkout dan janji baru di respons tautan membawa token janji temu (spec 2026-12-18 §5b). */
+const createdSessionSchema = purchaseViewSchema.shape.sessions.element.extend({ appointmentToken: z.string() });
+export const linkScheduledResponseSchema = z.object({
+  data: purchaseViewSchema.extend({ appointmentId: z.number(), appointmentToken: z.string() }),
+});
+export const purchaseCreatedResponseSchema = z.object({
+  data: purchaseViewSchema.extend({
+    sessions: z.array(createdSessionSchema),
+    paymentToken: z.string(),
 ```
 
 Run: `npx vitest run tests/unit/packages/staff-contract.test.ts`
@@ -6762,7 +7047,8 @@ registry.registerPath({
     'Langsung BOOKED, tanpa pembayaran dan tanpa persetujuan psikolog; sesi origin `staff`. Tanpa `outsideSchedule`: ' +
     'jam praktik + Google; dengan `outsideSchedule`: masa depan dan tidak bentrok janji. Idempotency-Key opsional ' +
     '(replay 200). 409 `quota_exhausted`/`slot_taken`/`purchase_not_active`; 422 `service_unavailable`/' +
-    '`beyond_validity`/`slot_in_past`/`crosses_midnight`.',
+    '`beyond_validity`/`slot_in_past`/`crosses_midnight`. `notes` (≤ 1000) menjadi catatan janji. `appointmentToken` = ' +
+    'token janji temu booking publik, untuk nomor register FE.',
   security: auth,
   request: {
     params: z.object({ id: purchaseIdParam }),
@@ -6795,7 +7081,31 @@ registry.registerPath({
 });
 ```
 
-(d) Di registrasi path `'/api/v1/public/package-purchases/{id}/payment'` dan `'/api/v1/public/package-purchases/{id}/payment-status'` (temukan dengan `/bin/grep -n "package-purchases/{id}/payment" scripts/generate-openapi.ts`), tambahkan `410: problem,` ke `responses` masing-masing, dan tambahkan ke akhir string `description` masing-masing:
+(d) Rute tautan: tambahkan `linkScheduledResponseSchema` ke impor dari `../src/services/packages/public-validation`, lalu di registrasi path `'/api/v1/public/package-purchases/by-token/{token}/sessions'` ganti:
+
+```ts
+  responses: { 201: json(purchaseResponseSchema, 'Purchase'), 404: problem, 409: problem, 422: problem, 429: problem, 503: problem },
+```
+
+dengan:
+
+```ts
+  responses: { 201: json(linkScheduledResponseSchema, 'Purchase + scheduled appointment'), 404: problem, 409: problem, 422: problem, 429: problem, 503: problem },
+```
+
+dan tambahkan ke akhir string `description`-nya:
+
+```ts
+' Respons membawa `appointmentId` dan `appointmentToken` janji yang baru dibuat (nomor register FE).'
+```
+
+Di registrasi `'/api/v1/public/package-purchases'` (POST), tambahkan ke akhir `description`:
+
+```ts
+' Tiap sesi di `sessions` membawa `appointmentToken` (nomor register FE).'
+```
+
+(e) Di registrasi path `'/api/v1/public/package-purchases/{id}/payment'` dan `'/api/v1/public/package-purchases/{id}/payment-status'` (temukan dengan `/bin/grep -n "package-purchases/{id}/payment" scripts/generate-openapi.ts`), tambahkan `410: problem,` ke `responses` masing-masing, dan tambahkan ke akhir string `description` masing-masing:
 
 ```ts
 ' Token `pt` berumur > 7 hari (atau token lama tanpa waktu terbit setelah 2027-01-15) → 410 `payment_token_expired`.'
@@ -6808,7 +7118,7 @@ registry.registerPath({
 Run: `npm run openapi && npm run openapi:check && git diff --stat docs/api/openapi.yaml`
 Expected:
 - `openapi.yaml is up to date`;
-- diff hanya menambah path `/api/v1/package-purchases*` dan `/api/v1/clients/{id}/package-quota`, menambah 410 di dua path pembayaran paket, dan tiga field di jawaban rekonsiliasi.
+- diff hanya menambah path `/api/v1/package-purchases*` dan `/api/v1/clients/{id}/package-quota`, menambah 410 di dua path pembayaran paket, tiga field di jawaban rekonsiliasi, `appointmentToken` di sesi respons checkout, serta `appointmentId`/`appointmentToken` di respons penjadwalan tautan.
 
 Kalau bagian lain ikut berubah, hentikan dan laporkan.
 
