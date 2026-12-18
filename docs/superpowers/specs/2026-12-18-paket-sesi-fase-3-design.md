@@ -142,6 +142,28 @@ Hasil rekonsiliasi bertambah tiga angka: `expired`, `remindersSent`, dan `comple
    - Token lama tanpa waktu terbit (terbit sebelum fase 3) diterima sampai batas tanggal tetap `LEGACY_PAY_TOKEN_UNTIL = 2027-01-15T00:00:00Z` (konstanta di `policy.ts`), lalu ditolak dengan 410 yang sama.
 4. **Batal lewat tautan pada pembelian `expired` atau `completed`** ditolak dengan 409 `purchase_not_active`. Dalam praktiknya tidak pernah ada sesi masa depan di sana, jadi ini hanya merapikan aturan.
 
+## 5b. Nomor register untuk sesi paket
+
+Ditemukan saat merencanakan fase 3.
+
+**Masalahnya:**
+- FE menerbitkan nomor register (tabel lokal `patient_registers`) dari token janji temu (`signAppointmentToken`) yang dikembalikan BE saat janji dibuat.
+- Nomor itu dipakai psikolog untuk mengunggah hasil (`PatientResultUploadController` menyaring register per psikolog), dan dipakai klien untuk melihat sesi di portal PIN.
+- Jalur paket fase 2 (checkout dan tautan) tidak pernah mengembalikan token itu, jadi **tidak ada sesi paket yang bisa diunggah hasilnya**.
+
+**Perbaikannya:**
+- **BE mengembalikan `appointmentToken` per sesi yang baru dibuat** di tiga tempat:
+  1. respons checkout (`POST /public/package-purchases`), untuk tiap sesi awal;
+  2. respons penjadwalan lewat tautan (`POST …/by-token/{token}/sessions`);
+  3. respons Janji Manual dari kuota (`POST /package-purchases/:id/sessions`).
+- **FE menerbitkan register untuk tiap token** dengan pola `BookingController::issueRegister` dan `ManualAppointmentController::terbitkanRegister`:
+  - `price` diisi null;
+  - register yang sudah ada untuk token yang sama dipakai ulang;
+  - kegagalan membuat register hanya dicatat dan tidak menggagalkan respons.
+- **Nomor register tidak ditampilkan di layar paket.** Klien melihat sesinya di portal PIN lewat email yang sama.
+- **Sesi paket yang sudah ada sebelum fase 3 tidak di-backfill.** Kalau perlu, staf membuatnya lewat jalur lama.
+- **`POST /package-purchases/:id/sessions` juga menerima `notes`** (opsional, ≤ 1000 karakter, sama dengan Janji Manual), yang diteruskan ke catatan janji.
+
 ## 6. Kasus tepi
 
 - **Admin membatalkan pembelian saat klien sedang menjadwalkan lewat tautan.** Kunci baris pembelian membuat salah satunya menang:
