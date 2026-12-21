@@ -8,14 +8,16 @@
 - **Penerus tipis:** kelas baru `App\Services\PaketKlienApi` (klien HTTP ke API staf paket, lewat `PraktiquApi` dengan bearer staf dan header klinik aktif, sama seperti panggilan dasbor lain) dan `PaketKlienController` (rute `/dashboard/paket-klien*`).
 - **Logika layar Paket Klien:** komponen Alpine terpisah `paketKlien(opsi)` di `public/js/paket-klien.js`, dengan markup di partial `resources/views/dashboard/partials/paket-klien.blade.php`. Polanya sama dengan modal profil (`public/js/modal-profil.js`): bisa diuji dengan node, dan monolit `dashboard.blade.php` tidak bertambah logika. dashApp hanya mendapat entri menu dan satu bendera payload.
 - **Janji Manual:** cabang "Pakai kuota paket" ditambahkan ke dashApp yang sudah ada. Pemilih slot, "Jam lain (di luar jadwal)", nonce percobaan, dan pesan keadaan jam dipakai ulang; yang berganti hanya sumber jam, batas tanggal, durasi, dan tujuan kiriman. Bantuan murni (`kuotaTerpilih`, label) ada di `PaketKlien` dari berkas yang sama.
+- **Nomor register sesi paket (spec §5b):** satu helper `App\Services\RegisterSesi` menerbitkan register dari `appointmentToken` di checkout paket, tautan paket, dan Janji Manual dari kuota. Janji Manual biasa ikut memakainya, jadi hanya ada satu implementasi.
 
 **Tech Stack:** Laravel 12, Alpine 3.14.9, PHPUnit, tes node (`tests/js`). Repo FE `/home/ahmad/projects/praktiqu-fe`, worktree `/home/ahmad/projects/praktiqu-fe/paket-sesi-fase-3`, cabang `feat/paket-sesi-fase-3` dari FE `origin/main` 50bcb23.
 
 **Spec:** `docs/superpowers/specs/2026-12-18-paket-sesi-fase-3-design.md` (repo backend):
 - §4: menu Paket Klien dan Janji Manual "Pakai kuota paket";
-- §5.3: halaman kembali untuk token `pt` yang kedaluwarsa.
+- §5.3: halaman kembali untuk token `pt` yang kedaluwarsa;
+- §5b: nomor register untuk sesi paket, dan catatan pada Janji Manual dari kuota.
 
-**Kontrak API:** bagian "## Kontrak API staf" di `docs/superpowers/plans/2026-12-18-paket-sesi-fase-3-be.md`. Path, nama field, enum, dan kode galat di sana adalah kontrak. Ringkasan yang dipakai rencana ini:
+**Kontrak API:** bagian "## Kontrak API staf" dan "### Perubahan pada rute yang sudah ada" di `docs/superpowers/plans/2026-12-18-paket-sesi-fase-3-be.md` (versi 68ffdd1). Path, nama field, enum, dan kode galat di sana adalah kontrak. Ringkasan yang dipakai rencana ini:
 
 | Rute backend | Dipakai oleh |
 |---|---|
@@ -26,8 +28,10 @@
 | `POST …/{id}/refund-done` `{ note? }` (≤ 500) → `{ data: StaffPurchaseDetail }`; 409 `refund_not_needed` | Task 1, 3 |
 | `GET /api/v1/clients/{id}/package-quota` → `{ data: QuotaPurchase[] }` | Task 2, 5 |
 | `GET /api/v1/package-purchases/{id}/slots?purchaseItemId=&from=&to=` → `{ data: { purchaseItemId, lastDate, days: DaySlots[] } }` | Task 2, 5 |
-| `POST /api/v1/package-purchases/{id}/sessions` `{ purchaseItemId, date, startTime, outsideSchedule }` + `Idempotency-Key` → 201 `{ data: { appointmentId, purchase } }` | Task 2, 5 |
+| `POST /api/v1/package-purchases/{id}/sessions` `{ purchaseItemId, date, startTime, outsideSchedule, notes? (≤ 1000) }` + `Idempotency-Key` → 201 (replay 200) `{ data: { appointmentId, appointmentToken, purchase } }` | Task 2, 5, 7 |
 | `payment-status` dan `POST …/payment` publik: 410 `payment_token_expired` | Task 6 |
+| Checkout publik `POST /api/v1/public/package-purchases` → `data.sessions[i].appointmentToken` | Task 7 |
+| Tautan publik `POST …/by-token/{token}/sessions` (201) → `data = PurchaseView & { appointmentId, appointmentToken }` | Task 7 |
 
 ## Penyesuaian dari spec
 
@@ -36,13 +40,19 @@
 3. **Pilihan psikolog di filter:** super dari `doctors` dashApp (100 baris pertama yang sudah dimuat halaman), admin dari `/dashboard/psikolog-klinik` (roster kliniknya). Psikolog tidak mendapat filter (backend selalu memakai dirinya).
 4. **Jam paket di Janji Manual** datang dari endpoint slot staf (`GET …/{id}/slots`), satu tanggal per permintaan, dibentuk sama dengan `/dashboard/appointments/slots` (`{ times, live, unavailable?, lastDate }`). Dengan begitu `loadManualSlots`, `cariJamTerdekat`, dan pesan keadaan jam dipakai apa adanya. Slot publik per `serviceId` tidak bisa dipakai: layanan khusus paket boleh tidak publik.
 5. **"Jam lain (di luar jadwal)" dari kuota tidak membuat Sesi Dadakan.** Backend fase 3 sendiri memeriksa masa depan dan bentrok janji psikolog untuk `outsideSchedule`, dan sesi paket tidak memakai jalur `/public/appointments` yang menjadi alasan Sesi Dadakan. Centang "Sudah dikonfirmasi dengan psikolog" tetap wajib untuk selain psikolog, sama dengan Janji Manual biasa.
-6. **Tanpa catatan, nomor register, dan PIN** untuk sesi dari kuota: kontrak `POST …/sessions` tidak menerima `notes` dan tidak mengembalikan token janji. Isian Catatan disembunyikan dalam mode kuota.
+6. **Nomor register dan catatan sesi paket (spec §5b).** Ketiga jalur paket (checkout, tautan, Janji Manual dari kuota) menerbitkan satu `PatientRegister` per `appointmentToken`, lewat satu helper `RegisterSesi` yang juga dipakai Janji Manual biasa. `BookingController::issueRegister` tidak ikut dipindah: ia menulis harga 0 untuk layanan gratis, membaca konteks tenant, tidak memakai ulang register lama, dan nomornya ditampilkan ke pasien. Nomor register tidak ditampilkan di layar paket. Isian Catatan tetap tampil dalam mode kuota dan dikirim sebagai `notes`.
 7. **429 kirim ulang tautan tidak diulang otomatis.** `PraktiquApi` mengulang 429 hingga tiga kali (≤ 5 detik tiap jeda); untuk `resend_rate_limited` itu hanya menahan staf ±10 detik sebelum pesan yang sama. Awalan `api/v1/package-purchases/` masuk `KUNCIAN_429`.
 8. **Halaman kembali 410:** `PaketApi::status()` mengembalikan penanda `['tokenExpired' => true]` untuk 410, dan view menampilkan kalimat spec §5.3. Tombol Bayar di wizard (`/booking/paket/bayar`) memetakan kode yang sama ke kalimat yang sama.
+9. **Data register diambil dari jawaban backend, bukan dari peramban,** kecuali email dan nama di checkout (isian pembeli yang sama dengan yang dikirim ke backend). Psikolog, klinik, dan layanan di jalur kuota dibaca dari `purchase` (`buyer`, `professional`, `clinic`, `items`); di tautan dari jawaban 201; di checkout dari jawaban pembelian.
 
 ## Keputusan terbuka
 
-Tidak ada. Celah kontrak yang ditemukan (tanpa `notes`, tanpa token janji pada sesi staf) diterima sebagai batasan fase 3 dan dicatat di butir 6.
+**Dua field BE yang belum ada di kontrak 68ffdd1**, dibutuhkan register jalur publik (Task 7). Usulan paling kecil, keduanya aditif:
+
+1. `professionalId: number` di `PurchaseView` (otomatis ikut di respons checkout dan respons 201 tautan; `GET` tautan boleh ikut membawanya). Tanpa ini register checkout dan tautan tidak punya `professional_id`, sehingga tidak muncul di daftar unggah hasil psikolog (`PatientResultUploadController` menyaring per psikolog). FE tetap menulis register checkout tanpa psikolog (dengan peringatan di log), karena email dan namanya ada.
+2. `client: { name: string; email: string }` di respons 201 `POST …/by-token/{token}/sessions` saja (bukan di `GET` tautan). Halaman tautan tidak meminta identitas klien, jadi tanpa ini FE tidak bisa menulis register sesi yang dijadwalkan lewat tautan; FE hanya mencatat peringatan dan sesinya tetap terjadwal. FE tidak meneruskan `client` dan `appointmentToken` ke peramban.
+
+Jalur Janji Manual dari kuota sudah lengkap: `purchase.buyer`, `purchase.professional.id`, `purchase.clinic.id` ada di kontrak.
 
 ## Global Constraints
 
@@ -93,6 +103,7 @@ Satu berkas dengan keluaran lengkap: `node tests/js/<nama>.test.mjs`.
   - `app/Services/PaketKlienApi.php` — klien HTTP API staf paket
   - `app/Http/Controllers/PaketKlienController.php` — rute `/dashboard/paket-klien*`
   - `public/js/paket-klien.js` — `PaketKlien` (bantuan murni) + komponen Alpine `paketKlien(opsi)`
+  - `app/Services/RegisterSesi.php` — nomor register per token janji temu (paket dan Janji Manual)
 - View: `resources/views/dashboard/partials/paket-klien.blade.php`
 - Tes:
   - `tests/Feature/PaketKlienTest.php` (daftar, rincian, kirim ulang, batal, refund)
@@ -100,6 +111,7 @@ Satu berkas dengan keluaran lengkap: `node tests/js/<nama>.test.mjs`.
   - `tests/Feature/PaketKlienMenuTest.php` (menu, payload, partial di halaman)
   - `tests/js/paket-klien.test.mjs`
   - `tests/js/janji-kuota.test.mjs`
+  - `tests/Feature/RegisterSesiPaketTest.php` (register di tiga jalur paket)
 
 **Modify**
 - `routes/web.php`
@@ -107,7 +119,9 @@ Satu berkas dengan keluaran lengkap: `node tests/js/<nama>.test.mjs`.
 - `app/Http/Controllers/DashboardController.php` (bendera payload `bolehKelolaPaketKlien`)
 - `resources/views/dashboard.blade.php` (skrip, menu JS + Blade, bagian tampilan, Janji Manual)
 - `app/Services/PaketApi.php` (`status()` mengenali 410)
-- `app/Http/Controllers/PaketBookingController.php` (`bayar()` memetakan 410)
+- `app/Http/Controllers/PaketBookingController.php` (`bayar()` memetakan 410; `beli()` menerbitkan register)
+- `app/Http/Controllers/PaketTautanController.php` (`jadwalkan()` menerbitkan register)
+- `app/Http/Controllers/ManualAppointmentController.php` (`terbitkanRegister()` memakai helper)
 - `resources/views/paket-kembali.blade.php`
 - Tes: `tests/Feature/PraktiquApiLoggingTest.php`, `tests/Feature/PaketKembaliTest.php`, `tests/Feature/PaketBookingTest.php`
 
@@ -943,7 +957,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - Produces (rute FE):
   - `GET /dashboard/paket-klien/kuota?clientId=` → `{ kuota: QuotaFe[] }`; galat 424/401/422
   - `GET /dashboard/paket-klien/{id}/slot?purchaseItemId=&date=` → bentuk `/dashboard/appointments/slots`: `{ times, live, lastDate, unavailable? , error? }`
-  - `POST /dashboard/paket-klien/{id}/sesi` `{ purchaseItemId, date, startTime 'HH:MM', outsideSchedule?, konfirmasiPsikolog?, percobaan? }` → 201 `{ ok: true, message, appointmentId, paket }`; galat 422 `{ message }` (konfirmasi/kelipatan 5), 424 `{ message, code }`
+  - `POST /dashboard/paket-klien/{id}/sesi` `{ purchaseItemId, date, startTime 'HH:MM', outsideSchedule?, konfirmasiPsikolog?, notes? (≤ 1000), percobaan? }` → 201 `{ ok: true, message, appointmentId, paket }`; galat 422 `{ message }` (konfirmasi/kelipatan 5), 424 `{ message, code }`
 
 - [ ] **Step 1: Tulis tes yang gagal**
 
@@ -1124,6 +1138,21 @@ class JanjiManualKuotaTest extends TestCase
         $this->assertCount(2, $kunci);
         $this->assertSame($kunci[0], $kunci[1]);
         $this->assertStringStartsWith('fe-paket-staf-', (string) $kunci[0]);
+    }
+
+    public function test_catatan_diteruskan_ke_backend(): void
+    {
+        Http::fake(['*/sessions' => Http::response(['data' => ['appointmentId' => 9512, 'purchase' => $this->rincian()]], 201)]);
+
+        $this->withSession($this->staf())
+            ->postJson('/dashboard/paket-klien/'.self::PEMBELIAN.'/sesi', $this->isi(['notes' => 'Klien minta sesi daring']))
+            ->assertCreated();
+        $this->withSession($this->staf())
+            ->postJson('/dashboard/paket-klien/'.self::PEMBELIAN.'/sesi', $this->isi(['notes' => str_repeat('a', 1001)]))
+            ->assertStatus(422);
+
+        Http::assertSentCount(1);
+        Http::assertSent(fn (Request $r) => ($this->badan($r)['notes'] ?? null) === 'Klien minta sesi daring');
     }
 
     public function test_tanpa_percobaan_tanpa_idempotency_key(): void
@@ -1410,8 +1439,11 @@ Sisipkan sesudah method `refundSelesai` (sebelum `gagal`):
             'startTime' => ['required', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
             'outsideSchedule' => ['nullable', 'boolean'],
             'konfirmasiPsikolog' => ['nullable', 'boolean'],
+            // Catatan janji, sama dengan Janji Manual biasa (kontrak: ≤ 1000, tidak dipangkas backend).
+            'notes' => ['nullable', 'string', 'max:1000'],
             'percobaan' => ['nullable', 'string', 'regex:/^[A-Za-z0-9-]{16,64}$/'],
         ], [
+            'notes.max' => 'Catatan paling panjang 1000 karakter.',
             'purchaseItemId.required' => 'Pilih layanan dari paket.',
             'purchaseItemId.regex' => 'Pilih layanan dari paket.',
             'startTime.required' => 'Pilih jam sesi.',
@@ -1431,6 +1463,9 @@ Sisipkan sesudah method `refundSelesai` (sebelum `gagal`):
             'startTime' => $data['startTime'],
             'outsideSchedule' => $luar,
         ];
+        if (($data['notes'] ?? null) !== null && $data['notes'] !== '') {
+            $body['notes'] = $data['notes'];
+        }
         try {
             $res = $this->api->jadwalkan($id, $body, PaketKlienApi::kunci($data['percobaan'] ?? null, $id, $body));
         } catch (ApiException $e) {
@@ -2610,7 +2645,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 //  - memakai kuota mengunci psikolog, klinik, layanan, durasi; jam dari slot staf paket;
 //  - tanggal dibatasi masa berlaku, termasuk pencarian tanggal terdekat;
 //  - kiriman ke /dashboard/paket-klien/{id}/sesi, bukan /dashboard/appointments/manual;
-//  - jam di luar jadwal ikut dengan outsideSchedule + konfirmasi;
+//  - jam di luar jadwal ikut dengan outsideSchedule + konfirmasi, dan catatan dikirim sebagai notes;
 //  - mematikan kuota mengembalikan form biasa.
 // Jalankan: node tests/js/janji-kuota.test.mjs
 
@@ -2757,11 +2792,14 @@ app.manualError = '';
 app.mulaiJamLain();
 app.pilihJamLain('19:00');
 app.manualKonfirmasi = true;
+app.manualForm.notes = 'Klien minta sesi daring';
 permintaan = [];
 await app.submitManualAppointment();
 const luar = permintaan.find((p) => p.url.endsWith('/sesi'));
 cek('di luar jadwal: outsideSchedule + konfirmasi', luar && luar.body.outsideSchedule === true && luar.body.konfirmasiPsikolog === true && luar.body.startTime === '19:00',
   luar && JSON.stringify(luar.body));
+cek('catatan ikut dikirim dalam mode kuota', luar && luar.body.notes === 'Klien minta sesi daring');
+app.manualForm.notes = '';
 
 // 9. Matikan kuota: form biasa kembali.
 app.aturKuotaManual(false);
@@ -2814,7 +2852,7 @@ cek('pilih klien memuat kuota', /x-model="manualForm.clientId" @change="pilihKli
 cek('pilihan muncul hanya bila ada kuota', blade.includes(`x-show="manualKuotaStatus === 'ada'"`) && blade.includes('Pakai kuota paket'));
 cek('tanggal dibatasi masa berlaku', blade.includes(':max="manualMaxDate || null"'));
 cek('ringkasan Lunas via paket', blade.includes('Lunas via paket') && blade.includes('x-text="ringkasanKuota"'));
-cek('catatan disembunyikan dalam mode kuota', /x-show="!manualPakaiKuota"[^>]*><label class="lbl">Catatan/.test(blade));
+cek('catatan tetap tampil dalam mode kuota', blade.includes('<label class="lbl">Catatan (opsional)</label>') && !/x-show="!manualPakaiKuota"[^>]*><label class="lbl">Catatan/.test(blade));
 cek('tombol Pesan tetap dikunci tanpa centang', /:disabled="manualBusy \|\| \(manualPerluKonfirmasi && !manualKonfirmasi\)"/.test(blade));
 
 if (gagal) { console.log(`\n${gagal} gagal`); process.exit(1); }
@@ -3094,6 +3132,8 @@ Sisipkan tepat SEBELUM baris `    async submitManualAppointment() {`:
           outsideSchedule: !!this.manualLuarJadwal,
         };
         if (this.manualLuarJadwal) body.konfirmasiPsikolog = !!this.manualKonfirmasi;
+        // Catatan ikut ke janji temunya, sama dengan Janji Manual biasa (spec §5b).
+        if (this.manualForm.notes) body.notes = this.manualForm.notes;
         const res = await fetch(`/dashboard/paket-klien/${encodeURIComponent(k.purchase.purchaseId)}/sesi`, { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json", "X-CSRF-TOKEN": csrf }, body: JSON.stringify(body) });
         const json = await res.json().catch(() => null);
         if (!res.ok) throw new Error((json && json.message) || "Sesi paket gagal dijadwalkan.");
@@ -3244,17 +3284,7 @@ dengan:
             <div style="font-size:12px;color:#9A6B00;margin-top:6px" x-text="manualPakaiKuota ? 'Jam ini di luar jadwal praktik. Sistem tetap memeriksa bentrok dengan janji psikolog.' : 'Jam ini di luar jadwal praktik. Sesi Dadakan akan dibuat otomatis.'"></div>
 ```
 
-6h. Catatan sesi disembunyikan dalam mode kuota (kontrak sesi staf tidak membawa catatan). Ganti
-
-```blade
-          <div style="margin-top:8px"><label class="lbl">Catatan (opsional)</label><input class="inp inp-blue" x-model="manualForm.notes" placeholder="Catatan untuk sesi ini"></div>
-```
-
-dengan:
-
-```blade
-          <div x-show="!manualPakaiKuota" style="margin-top:8px"><label class="lbl">Catatan (opsional)</label><input class="inp inp-blue" x-model="manualForm.notes" placeholder="Catatan untuk sesi ini"></div>
-```
+6h. Isian Catatan **tidak diubah**: ia tetap tampil dalam mode kuota, dan `submitKuotaManual` mengirim isinya sebagai `notes` (spec §5b).
 
 6i. Ringkasan "Lunas via paket". Ganti
 
@@ -3468,12 +3498,496 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ---
 
-### Task 7: Gerbang FE dan smoke test di browser
+### Task 7: Nomor register untuk sesi paket di tiga jalur (spec §5b)
+
+**Files:**
+- Create: `app/Services/RegisterSesi.php`
+- Modify: `app/Http/Controllers/ManualAppointmentController.php` (`terbitkanRegister`, ±baris 687), `app/Http/Controllers/PaketBookingController.php` (`beli`), `app/Http/Controllers/PaketTautanController.php` (`jadwalkan`), `app/Http/Controllers/PaketKlienController.php` (`sesi`)
+- Test: `tests/Feature/RegisterSesiPaketTest.php`
+
+**Interfaces:**
+- Consumes (backend, rencana BE 68ffdd1 "Kontrak API staf" dan "Perubahan pada rute yang sudah ada"):
+  - checkout `POST /api/v1/public/package-purchases` → `data.sessions[i].appointmentToken` (di samping `appointmentId`, `serviceName`, `date`, `startTime`); `data.clinicId`;
+  - tautan `POST …/by-token/{token}/sessions` (201) → `data = PurchaseView & { appointmentId, appointmentToken }`;
+  - staf `POST /api/v1/package-purchases/{id}/sessions` (201, replay 200) → `{ data: { appointmentId, appointmentToken, purchase: StaffPurchaseDetail } }` (`purchase.buyer.{name,email}`, `purchase.professional.id`, `purchase.clinic.id`, `purchase.items[].serviceName`).
+  - **Field BE yang belum ada di kontrak** (lihat Keputusan terbuka): `professionalId: number` di `PurchaseView` (checkout dan tautan), dan `client: { name: string; email: string }` di respons 201 tautan. Kode di bawah sudah membacanya; selama belum ada, checkout menulis register tanpa `professional_id`, dan tautan tidak menulis register (email klien tidak diketahui), keduanya dengan baris log.
+- Produces:
+  - `App\Services\RegisterSesi::terbitkan(?string $token, array $isi, string $asal): ?string` dengan `$isi = ['email', 'name', 'professionalId', 'clinicId', 'serviceName', 'date', 'startTime', 'tenantSlug'?]` → nomor register atau null. Tanpa token atau tanpa email → null tanpa menulis. Token yang sudah punya register → nomor yang sama (replay). Harga selalu null. Galat apa pun → `logger()->error("[{$asal}] nomor register gagal dibuat: …")` dan null.
+  - Respons ketiga jalur tidak berubah bentuk; nomor register tidak dikirim ke layar paket. Respons tautan FE tidak lagi meneruskan `appointmentToken` dan `client` ke peramban.
+
+`BookingController::issueRegister` sengaja **tidak** dipindah ke helper: ia menulis harga 0 untuk layanan gratis, membaca konteks tenant dari sesi, tidak memakai ulang register lama, dan nomornya ditampilkan ke pasien. `ManualAppointmentController::terbitkanRegister` sama persis dengan pola helper, jadi ia memakai helper (satu implementasi untuk empat pemanggil).
+
+- [ ] **Step 1: Tulis tes yang gagal**
+
+`tests/Feature/RegisterSesiPaketTest.php`:
+
+```php
+<?php
+// tests/Feature/RegisterSesiPaketTest.php
+
+namespace Tests\Feature;
+
+use App\Http\Controllers\AuthController;
+use App\Models\PatientRegister;
+use App\Services\PraktiquApi;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Tests\TestCase;
+
+// Nomor register untuk sesi paket (spec BE 2026-12-18 fase 3 §5b): checkout, tautan, dan
+// Janji Manual dari kuota menerbitkan satu register per token janji temu, supaya psikolog
+// bisa mengunggah hasil dan klien melihat sesinya di portal PIN. Replay memakai register yang
+// sama, gagal menulis register tidak menggagalkan jawabannya, dan nomornya tidak ditampilkan.
+class RegisterSesiPaketTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const PEMBELIAN = 'clpembelian000000000000001';
+
+    private const PEMBELIAN_STAF = 'clpembelian000000000000002';
+
+    private const ITEM = 'clpitem0000000000000000001';
+
+    private const TAUTAN = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE';
+
+    private function sesiCheckout(): array
+    {
+        return [
+            ['appointmentId' => 950, 'purchaseItemId' => self::ITEM, 'serviceName' => 'Konseling Individu', 'date' => '2026-12-22',
+                'startTime' => '10:00', 'status' => 'scheduled', 'appointmentToken' => 'tok-janji-950'],
+            ['appointmentId' => 951, 'purchaseItemId' => self::ITEM, 'serviceName' => 'Konseling Individu', 'date' => '2026-12-29',
+                'startTime' => '13:00', 'status' => 'scheduled', 'appointmentToken' => 'tok-janji-951'],
+        ];
+    }
+
+    private function fakeCheckout(): void
+    {
+        Http::fake(['*/api/v1/public/package-purchases' => Http::response(['data' => [
+            'id' => self::PEMBELIAN, 'status' => 'pending_payment', 'packageName' => 'Paket Terapi 4 Sesi', 'professionalName' => 'Dianda Azani',
+            'professionalId' => 34, 'clinicId' => 4, 'items' => [], 'sessions' => $this->sesiCheckout(),
+            'paymentToken' => 'tok-bayar', 'paymentMethods' => ['xendit'], 'usd' => null,
+        ]], 201)]);
+    }
+
+    private function beli(): array
+    {
+        return [
+            'packageId' => 'clpaket0000000000000000001', 'clinicId' => '4',
+            'clientName' => 'Ada Lovelace', 'clientEmail' => 'Ada@Contoh.test', 'clientMobile' => '+6281234567',
+            'sessions' => [
+                ['packageItemId' => 'clitem00000000000000000001', 'date' => '2026-12-22', 'startTime' => '10:00'],
+                ['packageItemId' => 'clitem00000000000000000001', 'date' => '2026-12-29', 'startTime' => '13:00'],
+            ],
+            'percobaan' => 'nonce-percobaan-0001',
+        ];
+    }
+
+    private function tautanTerjadwal(array $over = []): array
+    {
+        return array_merge([
+            'id' => self::PEMBELIAN, 'status' => 'active', 'packageName' => 'Paket Terapi 4 Sesi', 'professionalName' => 'Dianda Azani',
+            'professionalId' => 34, 'clinicId' => 4, 'items' => [],
+            'sessions' => [['appointmentId' => 952, 'purchaseItemId' => self::ITEM, 'serviceName' => 'Konseling Individu',
+                'date' => '2027-01-05', 'startTime' => '10:00', 'status' => 'scheduled']],
+            'appointmentId' => 952, 'appointmentToken' => 'tok-janji-952',
+            'client' => ['name' => 'Ada Lovelace', 'email' => 'ada@contoh.test'],
+        ], $over);
+    }
+
+    private function staf(): array
+    {
+        return [
+            PraktiquApi::TOKEN_KEY => 'tok',
+            PraktiquApi::PROFILE_KEY => ['v' => AuthController::PROFILE_VERSION, 'role' => 'admin', 'name' => 'Rina', 'userId' => 9, 'practiceId' => '4'],
+        ];
+    }
+
+    private function fakeSesiStaf(): void
+    {
+        Http::fake(['*/api/v1/package-purchases/'.self::PEMBELIAN_STAF.'/sessions' => Http::response(['data' => [
+            'appointmentId' => 9512, 'appointmentToken' => 'tok-janji-9512',
+            'purchase' => [
+                'id' => self::PEMBELIAN_STAF, 'status' => 'active', 'packageName' => 'Paket Tes 2 Sesi', 'currency' => 'IDR',
+                'buyer' => ['patientId' => 77, 'name' => 'Ada Lovelace', 'email' => 'ada@contoh.test', 'mobile' => null],
+                'professional' => ['id' => 34, 'name' => 'Dianda Azani'], 'clinic' => ['id' => 4, 'name' => 'Klinik Sehat'],
+                'items' => [['id' => self::ITEM, 'serviceName' => 'Tes Psikologi', 'durationMinutes' => 60, 'quantity' => 2, 'used' => 1, 'remaining' => 1, 'available' => true]],
+                'sessions' => [], 'refund' => ['status' => 'NONE'],
+            ],
+        ]], 201)]);
+    }
+
+    private function jadwalStaf(): array
+    {
+        return ['purchaseItemId' => self::ITEM, 'date' => '2026-12-22', 'startTime' => '10:00', 'percobaan' => 'nonce-percobaan-0001'];
+    }
+
+    public function test_checkout_menerbitkan_register_per_sesi_awal(): void
+    {
+        $this->fakeCheckout();
+
+        $this->postJson('/booking/paket/beli', $this->beli())
+            ->assertOk()
+            ->assertJsonPath('purchaseId', self::PEMBELIAN)
+            ->assertJsonMissingPath('register');
+
+        $this->assertSame(2, PatientRegister::count());
+        $reg = PatientRegister::forToken('tok-janji-951');
+        $this->assertNotNull($reg);
+        $this->assertSame(PatientRegister::hashEmail('ada@contoh.test'), $reg->email_hash);
+        $this->assertSame('Ada Lovelace', $reg->name);
+        $this->assertSame('34', $reg->professional_id);
+        $this->assertSame('4', $reg->clinic_id);
+        $this->assertSame('Konseling Individu', $reg->service_name);
+        $this->assertSame('2026-12-29', $reg->appointment_date->format('Y-m-d'));
+        $this->assertSame('13:00', $reg->start_time);
+        $this->assertNull($reg->price);
+    }
+
+    public function test_replay_checkout_memakai_register_yang_sama(): void
+    {
+        $this->fakeCheckout();
+
+        $this->postJson('/booking/paket/beli', $this->beli())->assertOk();
+        $nomor = PatientRegister::forToken('tok-janji-950')->number;
+        $this->postJson('/booking/paket/beli', $this->beli())->assertOk();
+
+        $this->assertSame(2, PatientRegister::count());
+        $this->assertSame($nomor, PatientRegister::forToken('tok-janji-950')->number);
+    }
+
+    public function test_checkout_tanpa_professional_id_tetap_menulis_register(): void
+    {
+        Http::fake(['*/api/v1/public/package-purchases' => Http::response(['data' => [
+            'id' => self::PEMBELIAN, 'clinicId' => 4, 'sessions' => [$this->sesiCheckout()[0]], 'paymentToken' => 'tok-bayar',
+        ]], 201)]);
+
+        $this->postJson('/booking/paket/beli', $this->beli())->assertOk();
+
+        $this->assertNull(PatientRegister::sole()->professional_id);
+    }
+
+    public function test_gagal_menulis_register_tidak_menggagalkan_checkout(): void
+    {
+        $this->fakeCheckout();
+        Log::spy();
+        PatientRegister::creating(function () {
+            throw new \RuntimeException('db mati');
+        });
+
+        $this->postJson('/booking/paket/beli', $this->beli())
+            ->assertOk()
+            ->assertJsonPath('paymentToken', 'tok-bayar');
+
+        $this->assertSame(0, PatientRegister::count());
+        Log::shouldHaveReceived('error')->withArgs(fn (string $pesan) => str_contains($pesan, '[paket] nomor register gagal dibuat: db mati'));
+    }
+
+    public function test_tautan_menerbitkan_register_dan_tidak_meneruskan_token_ke_peramban(): void
+    {
+        Http::fake(['*/by-token/'.self::TAUTAN.'/sessions' => Http::response(['data' => $this->tautanTerjadwal()], 201)]);
+
+        $this->postJson('/paket/'.self::TAUTAN.'/jadwal', ['purchaseItemId' => self::ITEM, 'date' => '2027-01-05', 'startTime' => '10:00'])
+            ->assertOk()
+            ->assertJsonPath('paket.id', self::PEMBELIAN)
+            ->assertJsonMissingPath('paket.appointmentToken')
+            ->assertJsonMissingPath('paket.client')
+            ->assertJsonMissingPath('register');
+
+        $reg = PatientRegister::sole();
+        $this->assertSame($reg->id, PatientRegister::forToken('tok-janji-952')->id);
+        $this->assertSame(PatientRegister::hashEmail('ada@contoh.test'), $reg->email_hash);
+        $this->assertSame('34', $reg->professional_id);
+        $this->assertSame('Konseling Individu', $reg->service_name);
+        $this->assertSame('10:00', $reg->start_time);
+    }
+
+    public function test_tautan_tanpa_email_klien_tidak_menulis_register_tapi_tetap_terjadwal(): void
+    {
+        $tanpa = $this->tautanTerjadwal();
+        unset($tanpa['client']);
+        Http::fake(['*/by-token/'.self::TAUTAN.'/sessions' => Http::response(['data' => $tanpa], 201)]);
+
+        $this->postJson('/paket/'.self::TAUTAN.'/jadwal', ['purchaseItemId' => self::ITEM, 'date' => '2027-01-05', 'startTime' => '10:00'])
+            ->assertOk()
+            ->assertJsonPath('message', 'Sesi dijadwalkan. Konfirmasinya kami kirim ke email Anda.');
+
+        $this->assertSame(0, PatientRegister::count());
+    }
+
+    public function test_janji_manual_kuota_menerbitkan_register_dari_pembeli(): void
+    {
+        $this->fakeSesiStaf();
+
+        $this->withSession($this->staf())->postJson('/dashboard/paket-klien/'.self::PEMBELIAN_STAF.'/sesi', $this->jadwalStaf())
+            ->assertCreated()
+            ->assertJsonMissingPath('register');
+
+        $reg = PatientRegister::sole();
+        $this->assertSame($reg->id, PatientRegister::forToken('tok-janji-9512')->id);
+        $this->assertSame(PatientRegister::hashEmail('ada@contoh.test'), $reg->email_hash);
+        $this->assertSame('34', $reg->professional_id);
+        $this->assertSame('4', $reg->clinic_id);
+        $this->assertSame('Tes Psikologi', $reg->service_name);
+        $this->assertNull($reg->price);
+    }
+
+    public function test_replay_janji_manual_kuota_tidak_menggandakan_register(): void
+    {
+        $this->fakeSesiStaf();
+
+        $this->withSession($this->staf())->postJson('/dashboard/paket-klien/'.self::PEMBELIAN_STAF.'/sesi', $this->jadwalStaf())->assertCreated();
+        $this->withSession($this->staf())->postJson('/dashboard/paket-klien/'.self::PEMBELIAN_STAF.'/sesi', $this->jadwalStaf())->assertCreated();
+
+        $this->assertSame(1, PatientRegister::count());
+    }
+
+    public function test_gagal_menulis_register_tidak_menggagalkan_janji_manual_kuota(): void
+    {
+        $this->fakeSesiStaf();
+        PatientRegister::creating(function () {
+            throw new \RuntimeException('db mati');
+        });
+
+        $this->withSession($this->staf())->postJson('/dashboard/paket-klien/'.self::PEMBELIAN_STAF.'/sesi', $this->jadwalStaf())
+            ->assertCreated()
+            ->assertJsonPath('appointmentId', 9512);
+
+        $this->assertSame(0, PatientRegister::count());
+    }
+}
+```
+
+- [ ] **Step 2: Jalankan tes, pastikan gagal**
+
+```bash
+cd /home/ahmad/projects/praktiqu-fe/paket-sesi-fase-3
+docker run --rm -v "$PWD/..":/pf -v "$PWD/../main/vendor":/pf/paket-sesi-fase-3/vendor \
+  -w /pf/paket-sesi-fase-3 php:8.4-cli php vendor/bin/phpunit --no-coverage --filter RegisterSesiPaketTest
+```
+
+Expected: FAIL — `Failed asserting that 0 is identical to 2` (checkout), `No query results` dari `PatientRegister::sole()` (tautan, kuota), dan `paket.appointmentToken` masih ada di respons tautan. `test_tautan_tanpa_email_klien_…` dan `test_gagal_menulis_register_tidak_menggagalkan_janji_manual_kuota` sudah lulus (belum ada yang menulis register); `test_gagal_menulis_register_tidak_menggagalkan_checkout` gagal karena belum ada baris log `[paket] nomor register gagal dibuat`.
+
+- [ ] **Step 3: Tulis `app/Services/RegisterSesi.php`**
+
+```php
+<?php
+
+namespace App\Services;
+
+use App\Models\PatientRegister;
+
+// Nomor register (patient_registers) untuk janji temu yang dibuat di luar langkah booking
+// biasa: Janji Manual (biasa dan dari kuota paket), checkout paket, dan tautan paket (spec
+// backend 2026-12-18 fase 3 §5b). Pola yang sama dengan ManualAppointmentController dulu:
+// satu baris per token janji temu, kiriman ulang memakai baris yang sama, harga tidak
+// diketahui (null), dan kegagalan hanya dicatat — tidak pernah menggagalkan jawabannya.
+//
+// BookingController::issueRegister sengaja tidak memakai kelas ini: ia menulis harga 0 untuk
+// layanan gratis, membaca konteks tenant dari sesi, dan nomornya ditampilkan ke pasien.
+final class RegisterSesi
+{
+    /**
+     * @param  array{email?: ?string, name?: ?string, professionalId?: int|string|null, clinicId?: int|string|null,
+     *               serviceName?: ?string, date?: ?string, startTime?: ?string, tenantSlug?: ?string}  $isi
+     * @param  string  $asal  awalan log, mis. "paket", "paket-tautan", "paket-klien", "manual"
+     * @return string|null nomor register, atau null bila tidak dibuat
+     */
+    public static function terbitkan(?string $token, array $isi, string $asal): ?string
+    {
+        // Tanpa token tidak ada yang bisa ditanyakan ke backend belakangan.
+        if (! is_string($token) || $token === '') {
+            return null;
+        }
+        $email = trim((string) ($isi['email'] ?? ''));
+        if ($email === '') {
+            // Register tanpa email tidak pernah ditemukan portal PIN klien.
+            logger()->warning("[{$asal}] nomor register tidak dibuat: email klien tidak diketahui");
+
+            return null;
+        }
+
+        try {
+            // Kiriman berkunci yang di-replay backend membawa token yang sama: pakai
+            // register yang sudah ada, jangan terbitkan nomor kedua.
+            if ($ada = PatientRegister::forToken($token)) {
+                return $ada->number;
+            }
+            $pro = $isi['professionalId'] ?? null;
+            $klinik = $isi['clinicId'] ?? null;
+            if ($pro === null || $pro === '') {
+                // Tanpa psikolog, register tidak muncul di daftar unggah hasil psikolog.
+                logger()->warning("[{$asal}] nomor register tanpa psikolog: backend tidak mengirim professionalId");
+            }
+
+            return PatientRegister::create([
+                'number' => PatientRegister::generateNumber(),
+                'email_hash' => PatientRegister::hashEmail($email),
+                'email' => $email,
+                'name' => (string) ($isi['name'] ?? ''),
+                'token' => $token,
+                'tenant_slug' => $isi['tenantSlug'] ?? null,
+                'professional_id' => $pro !== null && $pro !== '' ? (string) $pro : null,
+                'clinic_id' => $klinik !== null && $klinik !== '' ? (string) $klinik : null,
+                'service_name' => $isi['serviceName'] ?? null,
+                // null = harga tidak diketahui (lihat migrasi add_price): jalur ini tidak
+                // memverifikasi harga per sesi, jadi tidak boleh mengaku gratis.
+                'price' => null,
+                'appointment_date' => $isi['date'] ?? null,
+                'start_time' => isset($isi['startTime']) ? substr((string) $isi['startTime'], 0, 5) : null,
+            ])->number;
+        } catch (\Throwable $e) {
+            logger()->error("[{$asal}] nomor register gagal dibuat: ".$e->getMessage());
+
+            return null;
+        }
+    }
+}
+```
+
+- [ ] **Step 4: Janji Manual biasa memakai helper**
+
+Di `app/Http/Controllers/ManualAppointmentController.php`, ganti seluruh isi method `terbitkanRegister` (docblock di atasnya tetap) dengan:
+
+```php
+    private function terbitkanRegister(array $res, array $client, array $data, array $profile): ?string
+    {
+        return \App\Services\RegisterSesi::terbitkan($res['token'] ?? null, [
+            'email' => $client['clientEmail'] ?? null,
+            'name' => $client['clientName'] ?? null,
+            'professionalId' => $data['professionalId'],
+            'clinicId' => ($data['clinicId'] ?? null) ?: ($profile['practiceId'] ?? null),
+            'serviceName' => $data['serviceName'] ?? null,
+            'date' => $data['date'],
+            'startTime' => $data['startTime'],
+        ], 'manual');
+    }
+```
+
+Pesan log galatnya tetap `[manual] nomor register gagal dibuat: …`, dan perilakunya sama (pakai ulang lewat `forToken`, harga null). Satu-satunya beda: klien tanpa email tidak lagi mendapat register berhash email kosong. Jalankan `/bin/grep -n "PatientRegister" app/Http/Controllers/ManualAppointmentController.php`; kalau `use App\Models\PatientRegister;` tidak dipakai lagi, hapus impornya.
+
+- [ ] **Step 5: Checkout paket**
+
+Di `app/Http/Controllers/PaketBookingController.php`, tambahkan impor:
+
+```php
+use App\Services\RegisterSesi;
+```
+
+Di method `beli`, tepat sesudah blok `try { $res = $this->paket->beli(…); } catch (ApiException $e) { return $this->gagalBeli($e); }` dan sebelum `if (empty($res['id']) || empty($res['paymentToken'])) {`:
+
+```php
+        // Nomor register per sesi awal (spec backend fase 3 §5b), supaya psikolog bisa mengunggah
+        // hasilnya dan klien melihat sesinya di portal PIN. Tidak ditampilkan di layar paket.
+        // Sesi "atur nanti" tidak ada di sini; mereka mendapat register saat dijadwalkan lewat tautan.
+        foreach ((array) ($res['sessions'] ?? []) as $s) {
+            if (! is_array($s)) {
+                continue;
+            }
+            RegisterSesi::terbitkan(is_string($s['appointmentToken'] ?? null) ? $s['appointmentToken'] : null, [
+                'email' => $body['clientEmail'],
+                'name' => $body['clientName'],
+                'professionalId' => $res['professionalId'] ?? null,
+                'clinicId' => $res['clinicId'] ?? $body['clinicId'],
+                'serviceName' => $s['serviceName'] ?? null,
+                'date' => $s['date'] ?? null,
+                'startTime' => $s['startTime'] ?? null,
+                'tenantSlug' => session('pq_last_tenant'),
+            ], 'paket');
+        }
+```
+
+- [ ] **Step 6: Tautan paket**
+
+Di `app/Http/Controllers/PaketTautanController.php`, tambahkan impor:
+
+```php
+use App\Services\RegisterSesi;
+```
+
+Di method `jadwalkan`, ganti:
+
+```php
+        return response()->json(['paket' => $paket, 'message' => 'Sesi dijadwalkan. Konfirmasinya kami kirim ke email Anda.']);
+```
+
+dengan:
+
+```php
+        // Nomor register untuk sesi yang baru dijadwalkan (spec backend fase 3 §5b). Email dan
+        // nama klien datang dari backend (`client`), karena halaman tautan tidak memintanya.
+        $klien = is_array($paket['client'] ?? null) ? $paket['client'] : [];
+        $sesi = collect($paket['sessions'] ?? [])
+            ->first(fn ($s) => is_array($s) && isset($paket['appointmentId']) && ($s['appointmentId'] ?? null) === $paket['appointmentId']);
+        RegisterSesi::terbitkan(is_string($paket['appointmentToken'] ?? null) ? $paket['appointmentToken'] : null, [
+            'email' => $klien['email'] ?? null,
+            'name' => $klien['name'] ?? null,
+            'professionalId' => $paket['professionalId'] ?? null,
+            'clinicId' => $paket['clinicId'] ?? null,
+            'serviceName' => is_array($sesi) ? ($sesi['serviceName'] ?? null) : null,
+            'date' => $data['date'],
+            'startTime' => $data['startTime'],
+        ], 'paket-tautan');
+        // Token janji temu dan data klien hanya untuk register; layar tautan tidak memakainya.
+        unset($paket['appointmentToken'], $paket['client']);
+
+        return response()->json(['paket' => $paket, 'message' => 'Sesi dijadwalkan. Konfirmasinya kami kirim ke email Anda.']);
+```
+
+- [ ] **Step 7: Janji Manual dari kuota**
+
+Di `app/Http/Controllers/PaketKlienController.php`, tambahkan impor:
+
+```php
+use App\Services\RegisterSesi;
+```
+
+Di method `sesi`, tepat sebelum `return response()->json([` yang terakhir (sesudah `$pesan` dirakit):
+
+```php
+        // Nomor register (spec backend fase 3 §5b): sama dengan Janji Manual biasa, tapi klien,
+        // psikolog, dan klinik dibaca dari pembelian yang dijawab backend, bukan dari peramban.
+        $buyer = is_array($paket['buyer'] ?? null) ? $paket['buyer'] : [];
+        RegisterSesi::terbitkan(is_string($res['appointmentToken'] ?? null) ? $res['appointmentToken'] : null, [
+            'email' => $buyer['email'] ?? null,
+            'name' => $buyer['name'] ?? null,
+            'professionalId' => $paket['professional']['id'] ?? null,
+            'clinicId' => $paket['clinic']['id'] ?? null,
+            'serviceName' => is_array($item) ? ($item['serviceName'] ?? null) : null,
+            'date' => $data['date'],
+            'startTime' => $data['startTime'],
+        ], 'paket-klien');
+```
+
+- [ ] **Step 8: Jalankan tes, pastikan lulus**
+
+```bash
+cd /home/ahmad/projects/praktiqu-fe/paket-sesi-fase-3
+docker run --rm -v "$PWD/..":/pf -v "$PWD/../main/vendor":/pf/paket-sesi-fase-3/vendor \
+  -w /pf/paket-sesi-fase-3 php:8.4-cli php vendor/bin/phpunit --no-coverage \
+  --filter 'RegisterSesiPaketTest|ManualAppointmentTest|PatientRegisterFlowTest|PaketBookingTest|PaketTautanTest|PaketTautanKeamananTest|JanjiManualKuotaTest'
+```
+
+Expected: PASS semua. `ManualAppointmentTest` (`test_janji_manual_menerbitkan_register_…`, `test_replay_tidak_menggandakan_nomor_register`) membuktikan refaktor Janji Manual biasa tidak mengubah perilaku. Tes lama `PaketBookingTest`, `PaketTautanTest`, dan `JanjiManualKuotaTest` memakai respons tanpa `appointmentToken`, jadi helper berhenti sebelum menyentuh DB.
+
+- [ ] **Step 9: Commit**
+
+```bash
+cd /home/ahmad/projects/praktiqu-fe/paket-sesi-fase-3
+git add app/Services/RegisterSesi.php app/Http/Controllers/ManualAppointmentController.php app/Http/Controllers/PaketBookingController.php app/Http/Controllers/PaketTautanController.php app/Http/Controllers/PaketKlienController.php tests/Feature/RegisterSesiPaketTest.php
+git commit -m "feat(paket): nomor register untuk sesi paket dari checkout, tautan, dan Janji Manual kuota
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+```
+
+---
+
+### Task 8: Gerbang FE dan smoke test di browser
 
 **Files:** tidak ada berkas repo baru. Skrip smoke ditulis ke `$SP` dan tidak di-commit.
 
 **Interfaces:**
-- Consumes: semua rute dan layar Task 1–6.
+- Consumes: semua rute dan layar Task 1–7.
 - Produces: tangkapan layar alur Paket Klien (daftar → rincian → kirim ulang → batal → refund selesai) dan Janji Manual dari kuota, di `$SP/out/`.
 
 - [ ] **Step 1: Gerbang otomatis**
@@ -3560,6 +4074,8 @@ def rincian():
 
 def rincian2():
     return {'id': PUR2, 'status': 'active', 'packageName': 'Paket Tes 2 Sesi', 'currency': 'IDR',
+            'buyer': {'patientId': 77, 'name': 'Ada Lovelace', 'email': 'ada@contoh.test', 'mobile': '+62812'},
+            'professional': {'id': 34, 'name': 'Dianda Azani'}, 'clinic': {'id': 4, 'name': 'Klinik Sehat'},
             'items': [{'id': ITEM2, 'serviceName': 'Tes Psikologi', 'durationMinutes': 60, 'quantity': 2, 'used': 1, 'remaining': 1, 'available': True}],
             'sessions': [], 'refund': {'status': 'NONE'}}
 
@@ -3618,7 +4134,7 @@ class H(BaseHTTPRequestHandler):
                                'refundedAt': '2026-12-18T03:00:00.000Z', 'closedBy': {'id': 1, 'name': 'Super Smoke'}}
             return self.send(200, {'data': rincian()})
         if p == f'/api/v1/package-purchases/{PUR2}/sessions':
-            return self.send(201, {'data': {'appointmentId': 9512, 'purchase': rincian2()}})
+            return self.send(201, {'data': {'appointmentId': 9512, 'appointmentToken': 'tok-smoke-9512', 'purchase': rincian2()}})
         return self.send(404, {'status': 404, 'code': 'not_found'})
 
 
@@ -3747,8 +4263,16 @@ Periksa setiap gambar:
 - `2-rincian`: isi paket "sisa 3 dari 4", tabel sesi (asal "Tautan klien", nilai Rp375.000), tiga tombol aksi (super);
 - `3-dialog-batal`: kalimat refund Rp1.125.000 dan alasan terisi;
 - `4-refund-selesai`: kotak hijau "Refund selesai" dengan catatan dan "oleh Super Smoke"; tombol batal/refund hilang;
-- `5-janji-kuota`: pilihan "Pakai kuota paket" tercentang, layanan terkunci "Tes Psikologi · 60 menit", jam 10:00/13:00, ringkasan hijau "Lunas via paket", tombol "Jadwalkan dari Paket", isian Catatan tidak tampil;
-- `6-janji-selesai`: "Sesi paket dijadwalkan: … Lunas via paket, tanpa tagihan. Sisa 1 dari 2 sesi Tes Psikologi."
+- `5-janji-kuota`: pilihan "Pakai kuota paket" tercentang, layanan terkunci "Tes Psikologi · 60 menit", jam 10:00/13:00, ringkasan hijau "Lunas via paket", tombol "Jadwalkan dari Paket", isian Catatan tetap tampil;
+- `6-janji-selesai`: "Sesi paket dijadwalkan: … Lunas via paket, tanpa tagihan. Sisa 1 dari 2 sesi Tes Psikologi." dan tidak ada nomor register di layar.
+
+Pastikan register untuk sesi itu tertulis (spec §5b):
+
+```bash
+docker exec pq-fe php artisan tinker --execute "echo App\Models\PatientRegister::count().' '.App\Models\PatientRegister::first()?->professional_id;"
+```
+
+Expected: `1 34`.
 
 Kalau sebuah langkah macet, periksa `docker logs pq-fe` dan `docker logs pq-stub` (path yang dipanggil) sebelum mengubah apa pun; ubah stub hanya bila bentuknya menyimpang dari kontrak.
 
@@ -3765,8 +4289,9 @@ Tidak ada yang di-commit dari task ini. Laporkan hasil smoke (lulus/gagal, beser
 ## Rilis fase 3 FE
 
 1. Tunggu sampai BE fase 3 live (rencana BE, bagian "Rilis fase 3"): SQL fase 3 di produksi, BE ter-merge, dan build Hostinger benar-benar jalan. FE yang mendahului BE hanya menampilkan 404 di menu Paket Klien dan "gagal" (tanpa pilihan) di Janji Manual, tapi jangan dirilis begitu.
-2. Push cabang `feat/paket-sesi-fase-3` (perintah di Global Constraints), buka PR ke `main`. User yang me-merge.
-3. Periksa di produksi:
+2. Pastikan dua field BE di "Keputusan terbuka" (`PurchaseView.professionalId`, `client` di respons 201 tautan) sudah ikut BE fase 3. Kalau belum, FE tetap aman dirilis, tapi register checkout tanpa psikolog dan sesi tautan tanpa register; catat itu di PR.
+3. Push cabang `feat/paket-sesi-fase-3` (perintah di Global Constraints), buka PR ke `main`. User yang me-merge.
+4. Periksa di produksi (termasuk: sesi uji dari Janji Manual kuota punya nomor register di Hasil Klien psikolog, dan catatannya tampil di janji temu):
    - admin klinik: menu Paket Klien memuat; filter "Refund perlu diproses" menampilkan baris hasil backfill (pembelian `cancelled` yang dibayar terlambat di fase 2);
    - resepsionis: menu tampil, hanya tombol "Kirim ulang tautan";
    - Janji Manual untuk klien yang punya paket aktif: pilihan "Pakai kuota paket" muncul, dan satu sesi uji terjadwal BOOKED tanpa tagihan (batalkan lagi lewat daftar Appointments sesudahnya);
