@@ -30,7 +30,7 @@ Setiap butir di bawah adalah ambiguitas atau ketidakcocokan dengan kode nyata ya
 12. **Rate limit kirim ulang tautan** dihitung dari baris audit `package_purchase.link_resent` 1 jam terakhir (indeks `(action, occurredAt)`), bukan limiter di memori, karena produksi menjalankan beberapa worker Passenger.
 13. **Alasan batal** (`reason`, 3–500 karakter) hanya masuk audit log. Kolom `cancelReason` berisi `'staff'`, sesuai spec.
 14. **Janji Manual dari kuota** mengembalikan `appointmentId`, `appointmentToken`, dan rincian pembelian; replay `Idempotency-Key` mengembalikan janji yang sama dengan status 200. Kunci staf diberi awalan `paket-staf:<purchaseId>:`.
-15. **Token janji temu untuk nomor register (spec §5b).** `appointmentToken` = `signAppointmentToken(appointmentId)`, token yang sama dengan `data.token` booking publik. Token ini deterministik, jadi respons checkout yang dibangun ulang (replay `Idempotency-Key`) memberi token yang sama tanpa kolom baru. Di checkout ia menempel pada tiap elemen `sessions` (di samping `appointmentId`). Di tautan dan Janji Manual dari kuota, ia muncul di tingkat atas `data`, di samping `appointmentId` janji yang baru dibuat. `GET` tautan dan `payment-status` tidak berubah.
+15. **Token janji temu untuk nomor register (spec §5b).** `appointmentToken` = `signAppointmentToken(appointmentId)`, token yang sama dengan `data.token` booking publik. Token ini deterministik, jadi respons checkout yang dibangun ulang (replay `Idempotency-Key`) memberi token yang sama tanpa kolom baru. Di checkout ia menempel pada tiap elemen `sessions` (di samping `appointmentId`). Di tautan dan Janji Manual dari kuota, ia muncul di tingkat atas `data`, di samping `appointmentId` janji yang baru dibuat. Supaya register FE punya psikolog dan klien: `PurchaseView` (semua respons publik paket) mendapat `professionalId`, dan respons penjadwalan tautan mendapat `client { name, email }` dari pasien pembelian, hanya untuk server FE. Checkout tidak membawa `client`, karena FE sendiri yang mengirim `clientName`/`clientEmail` di badan checkout.
 
 ## Global Constraints
 
@@ -351,7 +351,9 @@ Header opsional `Idempotency-Key` (1–128 karakter). Badan:
 - `POST /api/v1/internal/package-sessions/reconcile`: `data` mendapat tiga angka baru `expired`, `remindersSent`, `completed`.
 - `POST /api/v1/public/package-purchases/{id}/payment`: dua permintaan bersamaan menghasilkan satu order; yang kalah 409 `payment_already_initiated` (kode lama).
 - **`POST /api/v1/public/package-purchases`** (checkout, 201/200 replay): tiap elemen `data.sessions[]` mendapat field baru `appointmentToken: string` di samping `appointmentId` (aditif; field lain tetap). Jadi `PurchaseCreated.sessions` bertipe `(PurchaseView['sessions'][number] & { appointmentToken: string })[]`. Semua sesi di respons checkout adalah sesi awal pembelian itu.
-- **`POST /api/v1/public/package-purchases/by-token/{token}/sessions`** (201): `data` = `PurchaseView & { appointmentId: number; appointmentToken: string }`, dengan dua field baru di tingkat atas untuk janji yang baru dijadwalkan (aditif).
+- **`PurchaseView`** (dipakai `GET …/by-token/{token}`, `POST …/by-token/{token}/sessions` dan `…/cancel`, `payment-status`, serta checkout) mendapat `professionalId: number` (= `doctorId` pembelian, wp user id psikolog), di samping `professionalName` (aditif). Register FE memakainya supaya muncul di daftar unggah hasil psikolog.
+- **`POST /api/v1/public/package-purchases/by-token/{token}/sessions`** (201): `data` = `PurchaseView & { appointmentId: number; appointmentToken: string; client: { name: string; email: string } }`, dengan tiga field baru di tingkat atas untuk janji yang baru dijadwalkan (aditif). `client` = nama tampilan dan email pasien pembelian (string kosong bila tidak ada). **`client` hanya untuk server FE (penerbitan register); FE tidak boleh meneruskannya ke peramban** — pemegang tautan tidak perlu melihat data akun di respons ini.
+- Checkout tidak mendapat `client`: FE server sudah memegang `clientName`/`clientEmail` dari badan permintaannya sendiri.
 - Ketiga token (checkout, tautan, Janji Manual dari kuota) = `signAppointmentToken(appointmentId)`, sama dengan `data.token` booking publik. FE menerbitkan nomor register per token (spec §5b); nomornya tidak ditampilkan di layar paket.
 
 ---
@@ -6418,14 +6420,16 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ---
 
-### Task 13: Token janji temu di respons checkout dan tautan (spec §5b)
+### Task 13: Token janji temu, `professionalId`, dan klien di respons publik paket (spec §5b)
 
 FE menerbitkan nomor register (`patient_registers`) dari token janji temu yang dikembalikan BE saat janji dibuat. Jalur paket fase 2 tidak pernah mengembalikannya, jadi hasil sesi paket tidak bisa diunggah. Task 11 sudah menambahkan token ke Janji Manual dari kuota. Task ini menambahkannya ke dua rute publik fase 2, secara aditif.
 
 **Files:**
 - Modify: `src/services/packages/purchase.service.ts` (`PurchaseCreated`, `purchaseCreatedView`)
-- Modify: `src/services/packages/link.service.ts` (`scheduleFromLink`)
+- Modify: `src/services/packages/link.service.ts` (`scheduleFromLink`, `scheduledFallbackView`)
+- Modify: `src/services/packages/view.ts` (`PurchaseView.professionalId`)
 - Modify: `tests/services/packages-purchase.service.test.ts`, `tests/services/packages-link.service.test.ts`
+- Create: `tests/unit/packages/view.test.ts`
 
 Rute `POST /api/v1/public/package-purchases` dan `POST …/by-token/{token}/sessions` meneruskan hasil service apa adanya (`{ data }`), jadi tidak berubah.
 
@@ -6433,7 +6437,8 @@ Rute `POST /api/v1/public/package-purchases` dan `POST …/by-token/{token}/sess
 - Consumes: `signAppointmentToken` (`@/lib/public/appointment-token`), `PurchaseView`/`PurchaseSessionView` (view.ts).
 - Produces:
   - `type CreatedSessionView = PurchaseSessionView & { appointmentToken: string }`; `PurchaseCreated = Omit<PurchaseView, 'sessions'> & { sessions: CreatedSessionView[]; paymentToken: string; paymentMethods: PaymentMethod[]; usd: PublicUsdView | null }`.
-  - `type LinkScheduled = PurchaseView & { appointmentId: number; appointmentToken: string }`; `scheduleFromLink(token, input, now?): Promise<LinkScheduled>`.
+  - `PurchaseView.professionalId: number` (= `Number(purchase.doctorId)`), juga di `scheduledFallbackView`.
+  - `type LinkScheduled = PurchaseView & { appointmentId: number; appointmentToken: string; client: { name: string; email: string } }`; `scheduleFromLink(token, input, now?): Promise<LinkScheduled>`. `client` dari `findWpUserContact(patientId)`, string kosong bila tidak ada; tidak pernah melempar.
 
 - [ ] **Step 1: Tulis tes yang gagal**
 
@@ -6472,7 +6477,19 @@ Di `tests/services/packages-link.service.test.ts`:
 import { signAppointmentToken, verifyAppointmentIdToken } from '@/lib/public/appointment-token';
 ```
 
-(b) Ganti kedua baris:
+(b) Ganti `const store = vi.hoisted(() => ({ findApproval: vi.fn() }));` dengan:
+
+```ts
+const store = vi.hoisted(() => ({ findApproval: vi.fn(), findWpUserContact: vi.fn() }));
+```
+
+dan di `beforeEach`, setelah `store.findApproval.mockResolvedValue(null);`, tambahkan:
+
+```ts
+  store.findWpUserContact.mockResolvedValue({ email: 'ada@contoh.test', name: 'Ada' });
+```
+
+Lalu ganti kedua baris:
 
 ```ts
     await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({ id: PUR });
@@ -6481,7 +6498,9 @@ import { signAppointmentToken, verifyAppointmentIdToken } from '@/lib/public/app
 dengan:
 
 ```ts
-    await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({ id: PUR, appointmentId: 950, appointmentToken: signAppointmentToken(950) });
+    await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({
+      id: PUR, appointmentId: 950, appointmentToken: signAppointmentToken(950), client: { name: 'Ada', email: 'ada@contoh.test' },
+    });
 ```
 
 (c) Tambahkan di akhir berkas:
@@ -6496,18 +6515,63 @@ describe('scheduleFromLink — token janji temu (spec 2026-12-18 §5b)', () => {
     expect(verifyAppointmentIdToken(r.appointmentToken)).toBe(950);
   });
 
-  it('tampilan gagal dibangun: token tetap ada di jawaban cadangan', async () => {
+  it('tampilan gagal dibangun: token, klien, dan professionalId tetap ada di jawaban cadangan', async () => {
     view.purchaseView.mockRejectedValue(new Error('db'));
     const r = await scheduleFromLink(TOKEN, input, NOW);
-    expect(r).toMatchObject({ appointmentId: 950, appointmentToken: signAppointmentToken(950) });
+    expect(r).toMatchObject({
+      professionalId: 34, appointmentId: 950, appointmentToken: signAppointmentToken(950), client: { name: 'Ada', email: 'ada@contoh.test' },
+    });
+  });
+
+  it('klien untuk server FE: dari pasien pembelian; tanpa kontak atau galat baca → string kosong, sesi tetap terjadwal', async () => {
+    await scheduleFromLink(TOKEN, input, NOW);
+    expect(store.findWpUserContact).toHaveBeenCalledWith(522);
+    store.findWpUserContact.mockResolvedValueOnce(null);
+    expect((await scheduleFromLink(TOKEN, input, NOW)).client).toEqual({ name: '', email: '' });
+    store.findWpUserContact.mockRejectedValueOnce(new Error('db'));
+    expect((await scheduleFromLink(TOKEN, input, NOW)).client).toEqual({ name: '', email: '' });
   });
 });
+
+Buat `tests/unit/packages/view.test.ts`:
+
+```ts
+/** PurchaseView membawa professionalId untuk register FE (spec 2026-12-18 §5b). */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const doctors = vi.hoisted(() => ({ findDoctorById: vi.fn() }));
+vi.mock('@/repositories/wp/doctors.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/wp/doctors.repo')>()), ...doctors }));
+const services = vi.hoisted(() => ({ findMappingsByIds: vi.fn() }));
+vi.mock('@/repositories/wp/services.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/wp/services.repo')>()), ...services }));
+
+import { purchaseView } from '@/services/packages/view';
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  doctors.findDoctorById.mockResolvedValue({ id: 34n, firstName: 'Dianda', lastName: null, displayName: 'dianda', timezone: 'Asia/Jakarta' });
+  services.findMappingsByIds.mockResolvedValue([]);
+});
+
+describe('purchaseView', () => {
+  it('professionalId = doctorId pembelian, di samping professionalName', async () => {
+    const v = await purchaseView(
+      {
+        id: 'clpembelian000000000000001', status: 'active', packageName: 'Paket Terapi 4 Sesi', doctorId: 34n, clinicId: 4n, patientId: 522n,
+        currency: 'IDR', price: 1_500_000, priceUsd: null, validityDays: null, purchasedAt: null, expiresAt: null,
+        items: [{ id: 'clpitem0000000000000000001', mappingId: 502n, serviceName: 'Konseling Individu', durationMinutes: 60, quantity: 4, sessions: [] }],
+      } as never,
+      new Date('2026-12-18T03:00:00Z'),
+    );
+    expect(v).toMatchObject({ professionalId: 34, professionalName: 'Dianda' });
+  });
+});
+```
 ```
 
 - [ ] **Step 2: Jalankan tes untuk memastikan gagal**
 
 Run: `npx vitest run tests/services/packages-purchase.service.test.ts tests/services/packages-link.service.test.ts`
-Expected: FAIL — `appointmentToken` tidak ada di sesi checkout maupun di respons tautan.
+Expected: FAIL — `appointmentToken` tidak ada di sesi checkout maupun di respons tautan; `professionalId` dan `client` belum ada.
 
 - [ ] **Step 3: Token di respons checkout**
 
@@ -6567,11 +6631,43 @@ dengan:
   };
 ```
 
-- [ ] **Step 4: Token di respons tautan**
+- [ ] **Step 4: `professionalId` di `PurchaseView`**
+
+Di `src/services/packages/view.ts`, di tipe `PurchaseView`, ganti:
+
+```ts
+  professionalName: string;
+  clinicId: number;
+```
+
+dengan:
+
+```ts
+  professionalName: string;
+  /** wp user id psikolog (= doctorId pembelian), untuk register FE (spec 2026-12-18 §5b). */
+  professionalId: number;
+  clinicId: number;
+```
+
+dan di objek yang dikembalikan `purchaseView`, ganti `    professionalName: professionalNameOf(doctor),` dengan:
+
+```ts
+    professionalName: professionalNameOf(doctor),
+    professionalId: Number(purchase.doctorId),
+```
+
+Di `src/services/packages/link.service.ts`, di `scheduledFallbackView`, ganti `    professionalName: '',` dengan:
+
+```ts
+    professionalName: '',
+    professionalId: Number(p.doctorId),
+```
+
+- [ ] **Step 5: Token dan klien di respons tautan**
 
 Di `src/services/packages/link.service.ts`:
 
-(a) Tambahkan impor:
+(a) Tambahkan impor, dan tambahkan `findWpUserContact` ke impor dari `@/services/approval/store` (`import { findApproval, findWpUserContact } from '@/services/approval/store';`):
 
 ```ts
 import { signAppointmentToken } from '@/lib/public/appointment-token';
@@ -6580,8 +6676,30 @@ import { signAppointmentToken } from '@/lib/public/appointment-token';
 (b) Tambahkan setelah konstanta `PAST_CUTOFF`:
 
 ```ts
-/** Respons penjadwalan lewat tautan: tampilan pembelian + janji yang baru dibuat (spec 2026-12-18 §5b). */
-export type LinkScheduled = PurchaseView & { appointmentId: number; appointmentToken: string };
+/**
+ * Respons penjadwalan lewat tautan: tampilan pembelian + janji yang baru dibuat (spec 2026-12-18 §5b).
+ * `client` hanya untuk server FE (penerbitan nomor register); FE tidak meneruskannya ke peramban.
+ */
+export type LinkScheduled = PurchaseView & {
+  appointmentId: number;
+  appointmentToken: string;
+  client: { name: string; email: string };
+};
+
+/** Nama dan email pasien pembelian. Tidak pernah melempar: sesinya sudah tercatat saat ini dipanggil. */
+async function clientOf(p: PurchaseRow): Promise<{ name: string; email: string }> {
+  try {
+    const c = await findWpUserContact(Number(p.patientId));
+    return { name: c?.name ?? '', email: c?.email ?? '' };
+  } catch (err) {
+    await logging.warn('package: kontak klien tidak terbaca untuk respons tautan', {
+      resource: 'package_purchase',
+      resourceId: p.id,
+      metadata: { error: err instanceof Error ? err.message : String(err) },
+    });
+    return { name: '', email: '' };
+  }
+}
 ```
 
 (c) Ganti tanda tangan:
@@ -6615,8 +6733,8 @@ export async function scheduleFromLink(
 dengan:
 
 ```ts
-  // Token janji temu yang sama dengan booking publik: FE menerbitkan nomor register darinya.
-  const scheduled = { appointmentId: created.id, appointmentToken: signAppointmentToken(created.id) };
+  // Token janji temu yang sama dengan booking publik dan klien pembelian: server FE menerbitkan nomor register darinya.
+  const scheduled = { appointmentId: created.id, appointmentToken: signAppointmentToken(created.id), client: await clientOf(p) };
   try {
     return { ...(await freshView(p, now)), ...scheduled };
   } catch (err) {
@@ -6636,16 +6754,16 @@ dengan:
 }
 ```
 
-- [ ] **Step 5: Jalankan tes untuk memastikan lolos**
+- [ ] **Step 6: Jalankan tes untuk memastikan lolos**
 
-Run: `npx vitest run tests/services/packages-purchase.service.test.ts tests/services/packages-purchase.route.test.ts tests/services/packages-link.service.test.ts tests/services/packages-public.test.ts && npx tsc --noEmit`
+Run: `npx vitest run tests/unit/packages/view.test.ts tests/services/packages-purchase.service.test.ts tests/services/packages-purchase.route.test.ts tests/services/packages-link.service.test.ts tests/services/packages-public.test.ts tests/services/packages-paid.service.test.ts tests/payments && npx tsc --noEmit`
 Expected: semua PASS; tsc 0 error.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
-git add src/services/packages/purchase.service.ts src/services/packages/link.service.ts tests/services/packages-purchase.service.test.ts tests/services/packages-link.service.test.ts
-git commit -m "feat(paket-sesi): token janji temu per sesi di respons checkout dan tautan untuk nomor register
+git add src/services/packages/purchase.service.ts src/services/packages/link.service.ts src/services/packages/view.ts tests/unit/packages/view.test.ts tests/services/packages-purchase.service.test.ts tests/services/packages-link.service.test.ts
+git commit -m "feat(paket-sesi): token janji, professionalId, dan klien di respons publik paket untuk nomor register
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
@@ -6887,7 +7005,14 @@ dengan:
     failed: z.number(),
 ```
 
-Masih di `public-validation.ts`, ganti:
+Masih di `public-validation.ts`, di `purchaseViewSchema` ganti `  professionalName: z.string(),` dengan:
+
+```ts
+  professionalName: z.string(),
+  professionalId: z.number(),
+```
+
+lalu ganti:
 
 ```ts
 export const purchaseCreatedResponseSchema = z.object({
@@ -6901,7 +7026,12 @@ dengan:
 /** Sesi di respons checkout dan janji baru di respons tautan membawa token janji temu (spec 2026-12-18 §5b). */
 const createdSessionSchema = purchaseViewSchema.shape.sessions.element.extend({ appointmentToken: z.string() });
 export const linkScheduledResponseSchema = z.object({
-  data: purchaseViewSchema.extend({ appointmentId: z.number(), appointmentToken: z.string() }),
+  data: purchaseViewSchema.extend({
+    appointmentId: z.number(),
+    appointmentToken: z.string(),
+    /** Hanya untuk server FE (register); jangan diteruskan ke peramban. */
+    client: z.object({ name: z.string(), email: z.string() }),
+  }),
 });
 export const purchaseCreatedResponseSchema = z.object({
   data: purchaseViewSchema.extend({
@@ -7096,7 +7226,7 @@ dengan:
 dan tambahkan ke akhir string `description`-nya:
 
 ```ts
-' Respons membawa `appointmentId` dan `appointmentToken` janji yang baru dibuat (nomor register FE).'
+' Respons membawa `appointmentId`, `appointmentToken`, dan `client` janji yang baru dibuat (nomor register FE); `client` hanya untuk server FE, jangan diteruskan ke peramban.'
 ```
 
 Di registrasi `'/api/v1/public/package-purchases'` (POST), tambahkan ke akhir `description`:
@@ -7118,7 +7248,7 @@ Di registrasi `'/api/v1/public/package-purchases'` (POST), tambahkan ke akhir `d
 Run: `npm run openapi && npm run openapi:check && git diff --stat docs/api/openapi.yaml`
 Expected:
 - `openapi.yaml is up to date`;
-- diff hanya menambah path `/api/v1/package-purchases*` dan `/api/v1/clients/{id}/package-quota`, menambah 410 di dua path pembayaran paket, tiga field di jawaban rekonsiliasi, `appointmentToken` di sesi respons checkout, serta `appointmentId`/`appointmentToken` di respons penjadwalan tautan.
+- diff hanya menambah path `/api/v1/package-purchases*` dan `/api/v1/clients/{id}/package-quota`, menambah 410 di dua path pembayaran paket, tiga field di jawaban rekonsiliasi, `appointmentToken` di sesi respons checkout, `professionalId` di `PurchaseView`, serta `appointmentId`/`appointmentToken`/`client` di respons penjadwalan tautan.
 
 Kalau bagian lain ikut berubah, hentikan dan laporkan.
 
