@@ -17,6 +17,8 @@ import { clientIpOrNull } from '@/lib/client-ip';
 import { jwtVerify, createRemoteJWKSet } from 'jose';
 import { ACTIVE_CLINIC_HEADER, resolveActiveClinic } from '@/lib/auth/active-clinic';
 import { asClinicManager, isOwnerRoute } from '@/lib/auth/owner-routes';
+import { isTransientBackendFailure, TRANSIENT_RETRY_AFTER_SECONDS } from '@/lib/transient-failure';
+import { serviceUnavailable } from '@/lib/problem-details';
 
 const JWT_SECRET = new TextEncoder().encode(
   process.env.AUTH_SECRET ?? 'dev-secret-change-me',
@@ -134,6 +136,16 @@ export function withAuth<T>(
     } catch (err) {
       if (err instanceof AuthError) {
         return NextResponse.json({ error: err.message }, { status: err.status });
+      }
+      // Busy, not broken: the database or WordPress refused a connection even after the
+      // replays in db-retry / wpRequestJson. Tell the client to come back shortly.
+      if (isTransientBackendFailure(err)) {
+        console.error('[withAuth] transient backend failure — 503:', err);
+        const p = serviceUnavailable('service_unavailable', 'The service is busy — please try again in a moment');
+        return NextResponse.json(p, {
+          status: p.status,
+          headers: { 'Retry-After': String(TRANSIENT_RETRY_AFTER_SECONDS) },
+        });
       }
       return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
     }
