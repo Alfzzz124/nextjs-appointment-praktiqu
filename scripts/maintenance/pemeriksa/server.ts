@@ -110,12 +110,44 @@ export function periksaS3(k: Konteks): HasilItem {
       ['Koneksi DB user ini / batas per user', `${koneksiUser} / ${batasKoneksi}`],
     ],
   }];
-  const metrik = { diskPersen: persen, dbMb: ukuranMb };
+  const tolak = tolakanKoneksi(k);
+  bukti[0].baris.push(['Koneksi DB ditolak hosting (7 hari)', tolak ? `${tolak.kejadian} kali, ${tolak.koneksi} koneksi` : 'tidak terbaca']);
+  const metrik: Record<string, number> = { diskPersen: persen, dbMb: ukuranMb };
+  if (tolak) Object.assign(metrik, { tolakKejadian: tolak.kejadian, tolakKoneksi: tolak.koneksi });
   if (persen >= 90) {
     return hasil('S3', 'gagal', `Disk hampir penuh: ${persen}% terpakai.`, { bukti, metrik, tindakLanjut: 'Bersihkan backup/log lama di Hostinger atau naikkan paket, segera.' });
   }
   if (persen >= 80) {
     return hasil('S3', 'catatan', `Disk ${persen}% terpakai.`, { bukti, metrik, tindakLanjut: 'Rencanakan pembersihan backup/log lama sebelum melewati 90%.' });
   }
+  if (tolak && tolak.kejadian > 0) {
+    return hasil('S3', 'catatan', `Disk ${persen}% terpakai; database ${ukuranMb} MB. Hosting menolak koneksi database ${tolak.kejadian} kali minggu ini (${tolak.koneksi} koneksi), terakhir ${tolak.terakhir}.`, {
+      bukti, metrik,
+      tindakLanjut: 'Cek Access Log hPanel di jam penolakan untuk melihat sumber lonjakan; API sudah mencoba ulang otomatis dan menjawab 503 bila tetap sibuk.',
+    });
+  }
   return hasil('S3', 'lolos', `Disk ${persen}% terpakai; database ${ukuranMb} MB.`, { bukti, metrik });
+}
+
+/**
+ * Penolakan koneksi MySQL oleh Hostinger dalam 7 hari terakhir, dari ~/.logs/mysql_connection_limit.log.
+ * null = tidak terbaca (bagian tidak ada, atau ada baris yang waktunya tak terurai) — tidak pernah dianggap 0.
+ */
+function tolakanKoneksi(k: Konteks): { kejadian: number; koneksi: number; terakhir: string } | null {
+  const mentah = k.berkas.s3_tolak;
+  if (mentah === undefined) return null;
+  const batas = k.sekarang.getTime() - 7 * 86_400_000;
+  let kejadian = 0;
+  let koneksi = 0;
+  let terakhir = '';
+  for (const baris of mentah.split('\n')) {
+    if (baris.trim() === '') continue;
+    const t = waktuErrorLogWp(baris.match(/^\[[^\]]*\]/)?.[0] ?? '');
+    if (t === null) return null;
+    if (t < batas) continue;
+    kejadian += 1;
+    koneksi += Number(baris.match(/(\d+) refused/)?.[1] ?? 0);
+    terakhir = baris.slice(1, baris.indexOf(']'));
+  }
+  return { kejadian, koneksi, terakhir };
 }

@@ -16,6 +16,9 @@ export function susunSkripBerkas(c: Config): string {
     `F=${api}/hbuilds/current/nodejs/console.log; if [ -r "$F" ]; then p s2_api; grep '"level":"ERROR"' "$F" 2>/dev/null | grep -v 'lsnode: no request in' | grep -o '"timestamp":"[^"]*"'; fi`,
     `F=${wp}/error_log; if [ ! -e "$F" ]; then p s2_wp; elif [ -r "$F" ]; then p s2_wp; grep -o '^\\[[^]]*\\]' "$F"; fi`,
     `p s3_du; du -sk "$HOME" 2>/dev/null | cut -f1`,
+    // Hostinger menulis berkas ini hanya saat menolak koneksi MySQL (> 20 baru per detik). Tidak ada = 0;
+    // ada tapi tidak terbaca = bagian tidak dicetak = "tidak terbaca" di laporan.
+    `F="$HOME/.logs/mysql_connection_limit.log"; if [ ! -e "$F" ]; then p s3_tolak; elif [ -r "$F" ]; then p s3_tolak; cat "$F"; fi`,
     `p j4_jadwal; tail -n 1 "$HOME/schedule-conflict-scan.log" 2>/dev/null`,
     `p j4_google; tail -n 1 "$HOME/google-conflict-scan.log" 2>/dev/null`,
     `p a3_versi; grep -m1 'Version:' ${wp}/wp-content/plugins/praktiqu-endpoint/praktiqu-endpoint.php 2>/dev/null`,

@@ -97,6 +97,50 @@ describe('S3 kapasitas', () => {
     const tanpaDb = buatKonteks({ berkas: { s3_du: String(50 * 1024 * 1024) }, sql: { s3_db: [] } });
     expect(() => periksaS3(tanpaDb)).toThrow();
   });
+
+  // ~/.logs/mysql_connection_limit.log: Hostinger menolak > 20 koneksi MySQL baru per detik.
+  const tolak = (log: string | undefined) => buatKonteks({
+    berkas: { s3_du: String(50 * 1024 * 1024), ...(log === undefined ? {} : { s3_tolak: log }) },
+    sql: { s3_db: [{ ukuran_mb: '850', batas_koneksi: '75', koneksi_user: '3' }] },
+  });
+  const LOG = [
+    '[29-Nov-2026 10:00:00 UTC] MySQL connection limit reached: 30 new connections in one second (limit 20 per second), 9 refused in the last 5 seconds. Last refused process: lsphp (pid 1)',
+    '[03-Dec-2026 16:22:40 UTC] MySQL connection limit reached: 26 new connections in one second (limit 20 per second), 6 refused in the last 5 seconds. Last refused process: lsphp (pid 2)',
+    '[05-Dec-2026 05:31:56 UTC] MySQL connection limit reached: 23 new connections in one second (limit 20 per second), 3 refused in the last 5 seconds. Last refused process: lsphp (pid 3)',
+  ].join('\n');
+
+  it('catatan bila koneksi database ditolak dalam 7 hari terakhir, hanya menghitung minggu ini', () => {
+    const r = periksaS3(tolak(LOG));
+    expect(r.status).toBe('catatan');
+    expect(r.deskripsi).toContain('2 kali');
+    expect(r.metrik).toMatchObject({ tolakKejadian: 2, tolakKoneksi: 9 });
+  });
+
+  it('lolos dan mencatat 0 bila log kosong (berkas baru dibuat saat ada penolakan)', () => {
+    const r = periksaS3(tolak(''));
+    expect(r.status).toBe('lolos');
+    expect(r.metrik).toMatchObject({ tolakKejadian: 0 });
+  });
+
+  it('log tak terbaca tidak dianggap 0: ditulis tidak terbaca, status disk tetap', () => {
+    const r = periksaS3(tolak(undefined));
+    expect(r.status).toBe('lolos');
+    expect(JSON.stringify(r.bukti)).toContain('tidak terbaca');
+    expect(r.metrik?.tolakKejadian).toBeUndefined();
+  });
+
+  it('baris yang tak terbaca waktunya membuat bagian ini tidak terbaca, bukan diabaikan', () => {
+    const r = periksaS3(tolak('baris aneh tanpa tanggal'));
+    expect(JSON.stringify(r.bukti)).toContain('tidak terbaca');
+  });
+
+  it('disk ≥ 80% tetap menang atas catatan penolakan', () => {
+    const k80 = buatKonteks({
+      berkas: { s3_du: String(95 * 1024 * 1024), s3_tolak: LOG },
+      sql: { s3_db: [{ ukuran_mb: '850', batas_koneksi: '75', koneksi_user: '3' }] },
+    });
+    expect(periksaS3(k80).status).toBe('gagal');
+  });
 });
 
 describe('PEMERIKSA', () => {
