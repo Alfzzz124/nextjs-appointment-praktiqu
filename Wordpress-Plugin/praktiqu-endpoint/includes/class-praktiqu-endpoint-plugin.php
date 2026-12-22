@@ -60,6 +60,7 @@ final class Plugin
         $this->rest->register();
         $this->hooks->register();
         $this->jobs->register();
+        Queue_Runner::register();
         $this->payments->register();
         $this->settings->register();
         $this->email_keys->register();

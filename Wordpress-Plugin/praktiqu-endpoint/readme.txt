@@ -4,7 +4,7 @@ Tags: authentication, rest-api, jwt, sso
 Requires at least: 6.0
 Tested up to: 6.5
 Requires PHP: 7.4
-Stable tag: 1.12.0
+Stable tag: 1.12.1
 License: Proprietary
 License URI: https://praktiqu.local/license
 
@@ -54,6 +54,9 @@ All endpoints live under the `/wp-json/praktiqu/v1/` namespace and require the `
 * Webhooks are signed with HMAC-SHA256 over the JSON body; receivers must verify the signature in `X-PraktiQU-Webhook-Signature`.
 
 == Changelog ==
+
+= 1.12.1 =
+* Action Scheduler runs only from WP-Cron (the every-minute CLI cron); its async loopback runner is switched off. On 2026-12-15 that runner died mid-batch and left praktiqu_booking_unpaid_cancel failed after 300 s, and the same kind of death leaked the queue claims.
 
 = 1.12.0 =
 * PUT /doctors/{id} accepts google_map_url, stored in basic_data as KiviCare's
