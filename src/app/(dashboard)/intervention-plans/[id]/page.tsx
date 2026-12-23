@@ -1,10 +1,14 @@
 // src/app/(dashboard)/intervention-plans/[id]/page.tsx
 import { PrismaClient } from '@prisma/client';
 import Link from 'next/link';
+import { requirePageRole } from '@/lib/auth/page-guard';
 
 const prisma = new PrismaClient();
 
 export default async function PlanDetailPage({ params }: { params: { id: string } }) {
+  // Not scoped to a clinic or a professional: super admin only, like the list.
+  await requirePageRole(['SUPER_ADMIN'], `/intervention-plans/${params.id}`);
+
   const plan = await prisma.interventionPlan.findUnique({
     where: { id: params.id },
     include: { items: { orderBy: { createdAt: 'asc' } } },

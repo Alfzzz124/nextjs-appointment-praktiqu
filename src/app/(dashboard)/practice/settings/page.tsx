@@ -9,6 +9,7 @@
  */
 import { getPractice } from '@/services/practice/service';
 import { SettingsForm } from '@/components/practice/settings-form';
+import { requirePageRole } from '@/lib/auth/page-guard';
 import { logging } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
@@ -33,6 +34,8 @@ async function getCurrentPracticeId(): Promise<string> {
 }
 
 export default async function PracticeSettingsPage() {
+  await requirePageRole(['SUPER_ADMIN', 'CLINIC_ADMIN'], '/practice/settings');
+
   try {
     const practiceId = await getCurrentPracticeId();
     const practice = await getPractice(Number(practiceId));

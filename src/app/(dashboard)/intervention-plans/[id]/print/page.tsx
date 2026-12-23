@@ -1,5 +1,6 @@
 // src/app/(dashboard)/intervention-plans/[id]/print/page.tsx
 import { PrismaClient } from '@prisma/client';
+import { requirePageRole } from '@/lib/auth/page-guard';
 import { buildHtml } from '@/services/intervention-plan-print/print';
 
 const prisma = new PrismaClient();
@@ -36,6 +37,9 @@ async function loadPlan(id: string) {
 }
 
 export default async function PrintPage({ params }: { params: { id: string } }) {
+  // Not scoped to a clinic or a professional: super admin only, like the list.
+  await requirePageRole(['SUPER_ADMIN'], `/intervention-plans/${params.id}/print`);
+
   const plan = await loadPlan(params.id);
   if (!plan) {
     return <div>Plan not found.</div>;

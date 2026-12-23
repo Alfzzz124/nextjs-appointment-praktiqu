@@ -1,5 +1,6 @@
 // src/app/(dashboard)/client/progress/page.tsx
 import { PrismaClient } from '@prisma/client';
+import { requirePageRole } from '@/lib/auth/page-guard';
 import { ProgressService } from '@/services/progress/service';
 
 // Force dynamic rendering - database tables may not exist during build
@@ -9,6 +10,8 @@ const prisma = new PrismaClient();
 const svc = new ProgressService(prisma);
 
 export default async function ClientProgressPage({ params }: { params: { clientId?: string } }) {
+  await requirePageRole(['CLIENT'], '/client/progress');
+
   // A client id is a wp_users.ID integer; a missing or malformed segment renders the
   // empty state rather than reaching the database.
   const clientId = Number(params?.clientId);

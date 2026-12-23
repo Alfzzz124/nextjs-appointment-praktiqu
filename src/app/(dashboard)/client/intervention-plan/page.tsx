@@ -1,9 +1,5 @@
 // src/app/(dashboard)/client/intervention-plan/page.tsx
 // Client view of their own intervention plan.
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
-
 export default async function ClientInterventionPlanPage() {
   return (
     <div className="p-6">

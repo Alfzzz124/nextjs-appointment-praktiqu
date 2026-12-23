@@ -1,6 +1,7 @@
 // src/app/(dashboard)/intervention-plans/page.tsx
 import { PrismaClient, Prisma } from '@prisma/client';
 import Link from 'next/link';
+import { requirePageRole } from '@/lib/auth/page-guard';
 
 // Force dynamic rendering - database tables may not exist during build
 export const dynamic = 'force-dynamic';
@@ -10,6 +11,10 @@ const prisma = new PrismaClient();
 type PlanWithItems = Prisma.InterventionPlanGetPayload<{ include: { items: true } }>;
 
 export default async function InterventionPlansPage() {
+  // These plans are not scoped to a clinic or a professional, so only a super admin may
+  // see them here. Everyone else uses the scoped /api/v1 routes.
+  await requirePageRole(['SUPER_ADMIN'], '/intervention-plans');
+
   let plans: PlanWithItems[] = [];
 
   try {

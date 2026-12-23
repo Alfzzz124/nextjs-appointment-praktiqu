@@ -8,6 +8,7 @@
  */
 import { getPractice, listHolidays } from '@/services/practice/service';
 import { Holidays } from '@/components/practice/holidays';
+import { requirePageRole } from '@/lib/auth/page-guard';
 import { logging } from '@/lib/logging';
 
 export const dynamic = 'force-dynamic';
@@ -30,6 +31,8 @@ async function getCurrentPracticeId(): Promise<string> {
 }
 
 export default async function PracticeHolidaysPage() {
+  await requirePageRole(['SUPER_ADMIN', 'CLINIC_ADMIN'], '/practice/holidays');
+
   try {
     const practiceId = await getCurrentPracticeId();
     const practice = await getPractice(Number(practiceId));
