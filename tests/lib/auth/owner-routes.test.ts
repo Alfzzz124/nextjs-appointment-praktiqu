@@ -98,3 +98,30 @@ describe('asClinicManager', () => {
     });
   });
 });
+
+describe('isOwnerRoute — pembelian paket klien (spec 2026-12-18)', () => {
+  const PUR = 'clx0abcdefghij0123456789';
+  it.each([
+    ['GET', '/api/v1/package-purchases'],
+    ['GET', `/api/v1/package-purchases/${PUR}`],
+    ['POST', `/api/v1/package-purchases/${PUR}/resend-link`],
+    ['POST', `/api/v1/package-purchases/${PUR}/cancel`],
+    ['POST', `/api/v1/package-purchases/${PUR}/refund-done`],
+    ['POST', `/api/v1/package-purchases/${PUR}/sessions`],
+    ['GET', `/api/v1/package-purchases/${PUR}/slots`],
+    ['GET', '/api/v1/clients/17/package-quota'],
+  ])('%s %s dinaikkan', (method, path) => {
+    expect(isOwnerRoute(method, path)).toBe(true);
+  });
+
+  it.each([
+    ['POST', '/api/v1/package-purchases'],
+    ['DELETE', `/api/v1/package-purchases/${PUR}`],
+    ['GET', `/api/v1/package-purchases/${PUR}/sessions`],
+    ['POST', `/api/v1/package-purchases/${PUR}/slots`],
+    ['GET', '/api/v1/clients/abc/package-quota'],
+    ['GET', `/api/v1/package-purchases/${PUR}/cancel`],
+  ])('%s %s tetap PROFESSIONAL', (method, path) => {
+    expect(isOwnerRoute(method, path)).toBe(false);
+  });
+});

@@ -105,6 +105,37 @@ export async function findPurchaseByTokenHash(hash: string): Promise<PurchaseRow
   return (await prisma.packagePurchase.findUnique({ where: { scheduleTokenHash: hash }, include: INCLUDE })) as PurchaseRow | null;
 }
 
+export type StaffPurchaseFilter = {
+  clinicId?: bigint;
+  doctorId?: bigint;
+  status?: PurchaseStatus;
+  refundStatus?: PurchaseRefundStatus;
+  /** undefined = tanpa filter klien; [] tidak pernah dikirim (service menjawab kosong lebih dulu). */
+  patientIds?: bigint[];
+  skip: number;
+  take: number;
+};
+
+/** Paket Klien: satu halaman pembelian terbaru dulu, beserta jumlah totalnya. Dua query berurutan. */
+export async function listPurchasesForStaff(f: StaffPurchaseFilter): Promise<{ rows: PurchaseRow[]; total: number }> {
+  const where: Prisma.PackagePurchaseWhereInput = {
+    ...(f.clinicId !== undefined ? { clinicId: f.clinicId } : {}),
+    ...(f.doctorId !== undefined ? { doctorId: f.doctorId } : {}),
+    ...(f.status !== undefined ? { status: f.status } : {}),
+    ...(f.refundStatus !== undefined ? { refundStatus: f.refundStatus } : {}),
+    ...(f.patientIds !== undefined ? { patientId: { in: f.patientIds } } : {}),
+  };
+  const rows = (await prisma.packagePurchase.findMany({
+    where,
+    include: INCLUDE,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    skip: f.skip,
+    take: f.take,
+  })) as PurchaseRow[];
+  const total = await prisma.packagePurchase.count({ where });
+  return { rows, total };
+}
+
 export type RecordSessionResult =
   | { ok: true; session: PackagePurchaseSession }
   | { ok: false; reason: 'quota_exhausted' | 'purchase_not_open' | 'item_not_found' };

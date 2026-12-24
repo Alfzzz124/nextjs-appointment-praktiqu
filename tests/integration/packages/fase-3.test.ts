@@ -15,6 +15,7 @@ import { prisma } from '@/lib/db';
 import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
 import {
+  activatePurchase,
   claimPackagePayment,
   insertPurchase,
   markRefundOwed,
@@ -23,6 +24,8 @@ import {
   resolveSession,
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
+import { listStaffPurchases } from '@/services/packages/staff.service';
+import { staffPurchaseListQuerySchema } from '@/services/packages/staff-validation';
 import { PaymentAlreadyInitiatedError, initiatePackagePayment } from '@/services/payments/payment.service';
 import { cancelPurchaseIfUnpaid } from '@/services/packages/unpaid';
 
@@ -292,5 +295,49 @@ describe('batal tak dibayar vs checkout yang sedang dibuka', () => {
       expect([claimed.ok, cancelled].filter(Boolean)).toHaveLength(1);
       expect(await statusOf(p.id)).toBe(cancelled ? 'cancelled' : 'pending_payment');
     }
+  });
+});
+
+describe('daftar staf: filter dan cakupan di MySQL (spec 2026-12-18 §7)', () => {
+  const D2 = BigInt(BASE + 3);
+  const C2 = BigInt(BASE + 4);
+  const P1 = BASE + 21;
+  const P2 = BASE + 22;
+  let a: PurchaseRow;
+  let b: PurchaseRow;
+  let c: PurchaseRow;
+
+  beforeAll(async () => {
+    await seedWpPatient(P1, 'Sekar Wangi', `sekar${P1}@uji.test`);
+    await seedWpPatient(P2, 'Bima Sakti', `bima${P2}@uji.test`);
+    a = await purchase(undefined, { patientId: BigInt(P1) });
+    b = await purchase(undefined, { patientId: BigInt(P2), doctorId: D2 });
+    c = await purchase(undefined, { patientId: BigInt(P2), doctorId: D2, clinicId: C2 });
+    await activatePurchase(a.id, new Date(), null);
+    await prisma.packagePurchase.update({
+      where: { id: b.id },
+      data: { status: 'cancelled', refundAmount: new Prisma.Decimal(1500000), refundStatus: 'NEEDED' },
+    });
+  });
+
+  const ours = (p: { data: Array<{ id: string }> }) => p.data.map((r) => r.id).filter((id) => [a.id, b.id, c.id].includes(id)).sort();
+  const list = (raw: Record<string, string>, scope: { clinicId: bigint | null; doctorId: bigint | null }) =>
+    listStaffPurchases(staffPurchaseListQuerySchema.parse(raw), { ...scope, empty: false });
+
+  it('super melihat ketiganya; admin klinik C hanya a dan b; psikolog D2 hanya b dan c', async () => {
+    expect(ours(await list({}, { clinicId: null, doctorId: null }))).toEqual([a.id, b.id, c.id].sort());
+    expect(ours(await list({}, { clinicId: C, doctorId: null }))).toEqual([a.id, b.id].sort());
+    expect(ours(await list({ doctorId: String(D) }, { clinicId: null, doctorId: D2 }))).toEqual([b.id, c.id].sort());
+  });
+
+  it('filter status, refund, patientId, dan q (nama atau email klien)', async () => {
+    const all = { clinicId: null, doctorId: null };
+    expect(ours(await list({ status: 'active' }, all))).toEqual([a.id]);
+    expect(ours(await list({ refund: 'needed' }, all))).toEqual([b.id]);
+    expect(ours(await list({ patientId: String(P2) }, all))).toEqual([b.id, c.id].sort());
+    expect(ours(await list({ q: 'Sekar' }, all))).toEqual([a.id]);
+    expect(ours(await list({ q: `bima${P2}@uji` }, all))).toEqual([b.id, c.id].sort());
+    const row = (await list({ q: 'Sekar' }, all)).data.find((r) => r.id === a.id)!;
+    expect(row.buyer).toEqual({ patientId: P1, name: 'Sekar Wangi', email: `sekar${P1}@uji.test`, mobile: null });
   });
 });
