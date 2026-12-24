@@ -7290,6 +7290,15 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
    Kolom WAJIB ada sebelum build BE fase 3 live: Prisma membaca semua kolom model, jadi tanpa kolom ini setiap query pembelian (checkout, tautan, webhook, rekonsiliasi) gagal.
 2. **Sebelum merge BE, periksa plugin `praktiqu-endpoint` yang live ≥ 1.8.4** (dukungan `expect_status`; saat rencana ini ditulis yang live 1.12.x). Tidak ada rilis plugin untuk fase 3. Kalau lebih lama, jangan merge BE dulu.
+   Periksa juga dua hal ini, karena rekonsiliasi baru bertindak pada lari pertamanya:
+   - Pembelian yang sudah dibayar tapi belum aktif. Kalau ada, cek satu per satu dulu: yang sudah terlanjur direfund manual jangan sampai diaktifkan otomatis (dan kliennya dikirimi email).
+
+     ```sql
+     SELECT p.id, p.status, o.wcOrderId, o.status AS statusOrder FROM package_purchases p
+     JOIN payment_orders o ON o.packagePurchaseId COLLATE utf8mb4_unicode_ci = p.id COLLATE utf8mb4_unicode_ci
+     WHERE p.status = 'pending_payment' AND o.status = 'paid';
+     ```
+   - `PUBLIC_BOOKING_UNPAID_TTL_MINUTES` di env produksi bukan `0` (kosong = bawaan 60). Nilai 0 juga mematikan pemulihan pembelian yang sudah dibayar.
 3. **Merge BE** (cabang `feat/paket-sesi-fase-3`), lalu pastikan build Hostinger benar-benar jalan (memori `hostinger-auto-deploy-skipped-merges`):
    - `curl -s -o /dev/null -w '%{http_code}' https://endpoint.praktiqu.com/api/v1/package-purchases` → `401` (rute belum ada = 404);
    - setelah lari cron per jam berikutnya, log `[package-sessions-reconcile] selesai` memuat `expired`, `remindersSent`, `completed`, `paymentsChecked`; `paymentsStuck` > 0 berarti ada pembayaran yang perlu diperiksa manual.
