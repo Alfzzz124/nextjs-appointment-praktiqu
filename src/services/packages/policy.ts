@@ -45,6 +45,11 @@ export function expiresAtFor(
   return new Date(buildUtcDateTime(addDaysTo(last, 1), 0, timeZone).getTime() - 1);
 }
 
+/** Hari terakhir masa berlaku pembelian yang sudah aktif (dari `expiresAt`), atau null = tanpa batas. */
+export function purchaseLastValidDate(expiresAt: Date | null, timeZone: string = DEFAULT_TIMEZONE): string | null {
+  return expiresAt ? localDate(expiresAt, timeZone) : null;
+}
+
 /** Tanggal terakhir yang boleh dijadwalkan: batas pemesanan publik atau masa berlaku, yang lebih awal. */
 export function lastSchedulableDate(
   now: Date,

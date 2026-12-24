@@ -30,7 +30,7 @@ import { DEFAULT_TIMEZONE } from '@/lib/time';
 import { findDoctorById, type WpDoctor } from '@/repositories/wp/doctors.repo';
 import { findMappingsByIds } from '@/repositories/wp/services.repo';
 import { localDate } from '@/services/booking/booking-policy';
-import { lastSchedulableDate } from './policy';
+import { lastSchedulableDate, purchaseLastValidDate } from './policy';
 import { professionalNameOf } from './view';
 import { mappingUsable, staffDetail, staffRows, type StaffPurchaseDetail, type StaffPurchaseRow } from './staff-view';
 import type { StaffPurchaseListQuery } from './staff-validation';
@@ -241,7 +241,7 @@ export async function packageQuotaForClient(patientId: number, scope: ServiceSco
   for (const p of rows) {
     const doctor = doctors.get(p.doctorId.toString()) ?? null;
     const tz = doctor?.timezone || DEFAULT_TIMEZONE;
-    const lastDate = lastSchedulableDate(now, p.expiresAt ? localDate(p.expiresAt, tz) : null, tz);
+    const lastDate = lastSchedulableDate(now, purchaseLastValidDate(p.expiresAt, tz), tz);
     if (lastDate < localDate(now, tz)) continue;
     const items = p.items.flatMap((i): QuotaItem[] => {
       const m = mappings.get(i.mappingId.toString());

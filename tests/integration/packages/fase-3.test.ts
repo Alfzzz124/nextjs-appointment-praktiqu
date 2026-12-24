@@ -19,12 +19,14 @@ import {
   cancelActivePurchaseLocked,
   claimPackagePayment,
   completePurchase,
+  deferStaleUnpaidPurchase,
   expirePurchase,
   insertPurchase,
   listExpiredActivePurchaseIds,
   listFullyConsumedActivePurchaseIds,
   listReminderCandidates,
   listScheduledSessions,
+  listStaleUnpaidPurchaseIds,
   markPurchaseRefundDone,
   markRefundOwed,
   markRemindersSent,
@@ -36,13 +38,13 @@ import {
 } from '@/repositories/package-purchases.repo';
 import { getStaffPurchase, listStaffPurchases } from '@/services/packages/staff.service';
 import { cancelPurchaseByStaff } from '@/services/packages/staff-cancel.service';
-import { staffPurchaseListQuerySchema } from '@/services/packages/staff-validation';
-import { PaymentAlreadyInitiatedError, initiatePackagePayment } from '@/services/payments/payment.service';
+import { staffPurchaseDetailSchema, staffPurchaseListQuerySchema, staffPurchaseRowSchema } from '@/services/packages/staff-validation';
+import { PaymentAlreadyInitiatedError, createPaymentOrder, initiatePackagePayment, recoverStalePackagePayment } from '@/services/payments/payment.service';
 import { cancelPurchaseIfUnpaid } from '@/services/packages/unpaid';
 import { settlePackageSession } from '@/services/packages/session-hooks';
 
 // Hanya panggilan plugin (WooCommerce, janji) dan Action Scheduler yang dipalsukan; DB-nya asli.
-const wp = vi.hoisted(() => ({ createWcOrder: vi.fn(), wpRequestJson: vi.fn() }));
+const wp = vi.hoisted(() => ({ createWcOrder: vi.fn(), wpRequestJson: vi.fn(), getWcOrderStatus: vi.fn() }));
 vi.mock('@/lib/wp-endpoint', async (orig) => ({ ...(await orig<typeof import('@/lib/wp-endpoint')>()), ...wp }));
 vi.mock('@/lib/jobs/client', () => ({ jobs: { enqueue: vi.fn(), cancel: vi.fn() } }));
 
@@ -159,13 +161,26 @@ describe('SQL fase 3', () => {
       data: { status: 'cancelled', refundAmount: new Prisma.Decimal(1500000), refundStatus: 'NONE' },
     });
     const clean = await purchase();
+    const done = await purchase();
+    await prisma.packagePurchase.update({
+      where: { id: done.id },
+      data: { status: 'cancelled', refundAmount: new Prisma.Decimal(1500000), refundStatus: 'DONE' },
+    });
+    // Batal staf tanpa refund (fase 3) menulis 0/NONE: backfill yang diulang tidak boleh menyentuhnya.
+    const zero = await purchase();
+    await prisma.packagePurchase.update({
+      where: { id: zero.id },
+      data: { status: 'cancelled', refundAmount: new Prisma.Decimal(0), refundStatus: 'NONE' },
+    });
     const backfill = readFileSync(resolve(process.cwd(), 'prisma/manual/2026-12-18-paket-sesi-fase-3.sql'), 'utf8')
       .split('\n')
       .find((l) => l.startsWith('UPDATE'));
     expect(backfill).toBeDefined();
-    await prisma.$executeRawUnsafe(backfill!.replace(/;\s*$/, ''));
-    expect((await prisma.packagePurchase.findUniqueOrThrow({ where: { id: owed.id } })).refundStatus).toBe('NEEDED');
-    expect((await prisma.packagePurchase.findUniqueOrThrow({ where: { id: clean.id } })).refundStatus).toBe('NONE');
+    const statusOf = async (id: string) => (await prisma.packagePurchase.findUniqueOrThrow({ where: { id } })).refundStatus;
+    for (let run = 0; run < 2; run += 1) {
+      await prisma.$executeRawUnsafe(backfill!.replace(/;\s*$/, ''));
+      expect([await statusOf(owed.id), await statusOf(clean.id), await statusOf(done.id), await statusOf(zero.id)]).toEqual(['NEEDED', 'NONE', 'DONE', 'NONE']);
+    }
   });
 });
 
@@ -351,6 +366,7 @@ describe('daftar staf: filter dan cakupan di MySQL (spec 2026-12-18 §7)', () =>
     expect(ours(await list({ q: 'Sekar' }, all))).toEqual([a.id]);
     expect(ours(await list({ q: `bima${P2}@uji` }, all))).toEqual([b.id, c.id].sort());
     const row = (await list({ q: 'Sekar' }, all)).data.find((r) => r.id === a.id)!;
+    expect(staffPurchaseRowSchema.parse(row)).toEqual(row);
     expect(row.buyer).toEqual({ patientId: P1, name: 'Sekar Wangi', email: `sekar${P1}@uji.test`, mobile: null });
   });
 });
@@ -442,6 +458,7 @@ describe('batal staf ujung ke ujung: refundPreview = refund yang disimpan', () =
       { n: 4, date: future, status: 3, kept: true }, // check-out lebih awal
       { n: 5, date: future, status: 1, kept: false },
       { n: 6, date: future, status: 2, approval: true, kept: false },
+      { n: 7, date: past, status: 2, kept: false }, // lewat jam, tidak pernah terkonfirmasi (PENDING tanpa catatan)
     ];
     const p = await purchase([{ quantity: 8, allocatedAmount: '187500', allocatedLast: '187500' }]);
     await activatePurchase(p.id, new Date('2026-12-01T03:00:00Z'), null);
@@ -469,12 +486,15 @@ describe('batal staf ujung ke ujung: refundPreview = refund yang disimpan', () =
       return { id, status: opts.body.status, cancelled: opts.body.status === 0 };
     });
     const scope = { clinicId: C, doctorId: null, empty: false };
-    const preview = (await getStaffPurchase(p.id, scope, now)).refundPreview;
+    const detail = await getStaffPurchase(p.id, scope, now);
+    expect(staffPurchaseDetailSchema.parse(detail)).toEqual(detail);
+    const preview = detail.refundPreview;
     const out = await cancelPurchaseByStaff(p.id, scope, { id: 'paket-uji-3', role: 'CLINIC_ADMIN', practiceId: null } as never, 'alasan uji', now);
 
     expect(preview).toBe('750000'); // 1.500.000 − 4 × 187.500
     expect(out.purchase.refund).toMatchObject({ status: 'NEEDED', amount: preview });
     expect(out.failedAppointmentIds).toEqual([]);
+    expect(staffPurchaseDetailSchema.parse(out.purchase)).toEqual(out.purchase);
     const after = new Map(out.purchase.sessions.map((s) => [s.appointmentId - BASE - 700, s]));
     for (const s of seeds) {
       const quota = s.n === 0 ? 'consumed' : s.kept ? 'scheduled' : 'returned';
@@ -482,6 +502,63 @@ describe('batal staf ujung ke ujung: refundPreview = refund yang disimpan', () =
     }
     const approvals = await prisma.sessionApproval.findMany({ where: { appointmentId: { in: [BigInt(BASE + 702), BigInt(BASE + 706)] } } });
     expect(approvals.map((a) => [a.state, a.refundStatus])).toEqual([['CANCELLED', 'NONE'], ['CANCELLED', 'NONE']]);
+  });
+});
+
+describe('pembelian pending yang ordernya macet (webhook hilang)', () => {
+  const order = async (p: PurchaseRow, n: number, over: Record<string, unknown> = {}) => {
+    const o = await createPaymentOrder({ source: 'package', packagePurchaseId: p.id, wcOrderId: BASE + n, expectedAmount: 1500000 });
+    return prisma.paymentOrder.update({ where: { id: o.id }, data: { createdAt: new Date(Date.now() - 25 * 3_600_000), ...over } });
+  };
+  const wcSays = (over: Record<string, unknown>) => {
+    wp.getWcOrderStatus.mockReset();
+    wp.getWcOrderStatus.mockResolvedValue({ isPaid: false, status: 'pending', amount: 1500000, currency: 'IDR', transactionId: null, ...over });
+  };
+  const read = (id: string) => prisma.packagePurchase.findUniqueOrThrow({ where: { id } });
+
+  it('WC lunas: order paid dan pembelian active', async () => {
+    const p = await purchase();
+    const o = await order(p, 750);
+    wcSays({ isPaid: true, status: 'completed', transactionId: 'tx-750' });
+    expect(await cancelPurchaseIfUnpaid(p.id, 'unpaid')).toBe(false);
+    expect(await recoverStalePackagePayment(p.id)).toBe('activated');
+    expect((await read(p.id)).status).toBe('active');
+    expect((await prisma.paymentOrder.findUniqueOrThrow({ where: { id: o.id } })).status).toBe('paid');
+  });
+
+  it('order sudah paid tapi pembelian belum aktif: diaktifkan tanpa WC', async () => {
+    const p = await purchase();
+    await order(p, 751, { status: 'paid', paidAt: new Date() });
+    wcSays({});
+    expect(await recoverStalePackagePayment(p.id)).toBe('activated');
+    expect((await read(p.id)).status).toBe('active');
+    expect(wp.getWcOrderStatus).not.toHaveBeenCalled();
+  });
+
+  it('tidak pernah dibayar selama 24 jam: order expired, pembelian cancelled', async () => {
+    const p = await purchase();
+    const o = await order(p, 752);
+    wcSays({});
+    expect(await recoverStalePackagePayment(p.id)).toBe('released');
+    expect(await read(p.id)).toMatchObject({ status: 'cancelled', cancelReason: 'payment_failed' });
+    expect((await prisma.paymentOrder.findUniqueOrThrow({ where: { id: o.id } })).status).toBe('expired');
+  });
+
+  it('antrean: yang ditunda pindah ke belakang, jadi yang macet tidak menyumbat kepala daftar', async () => {
+    const a = await purchase();
+    const b = await purchase();
+    const old = new Date('2026-01-01T00:00:00Z');
+    await prisma.packagePurchase.updateMany({ where: { id: { in: [a.id, b.id] } }, data: { createdAt: old } });
+    await prisma.packagePurchase.update({ where: { id: a.id }, data: { updatedAt: old } });
+    await prisma.packagePurchase.update({ where: { id: b.id }, data: { updatedAt: new Date(old.getTime() + 1000) } });
+    const ours = async () => (await listStaleUnpaidPurchaseIds(new Date('2026-01-02T00:00:00Z'), 10_000)).filter((id) => id === a.id || id === b.id);
+    expect(await ours()).toEqual([a.id, b.id]);
+    await deferStaleUnpaidPurchase(a.id, new Date());
+    expect(await ours()).toEqual([b.id, a.id]);
+    await activatePurchase(b.id, new Date(), null);
+    const before = (await read(b.id)).updatedAt;
+    await deferStaleUnpaidPurchase(b.id, new Date(Date.now() + 60_000));
+    expect((await read(b.id)).updatedAt).toEqual(before); // hanya pending_payment yang disentuh
   });
 });
 

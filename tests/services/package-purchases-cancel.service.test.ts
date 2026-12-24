@@ -77,9 +77,10 @@ describe('active', () => {
       expect.objectContaining({
         userId: 'u-admin',
         resourceId: PUR,
-        metadata: expect.objectContaining({ from: 'active', reason: 'Klien pindah kota', refundAmount: '750000.00', failedAppointmentIds: [] }),
+        metadata: expect.objectContaining({ from: 'active', reason: 'Klien pindah kota', refundAmount: '750000.00' }),
       }),
     );
+    expect(log.logging.audit).toHaveBeenCalledTimes(1);
     expect(out).toEqual({ purchase: { id: PUR, status: 'active' }, failedAppointmentIds: [] });
   });
 
@@ -94,6 +95,29 @@ describe('active', () => {
     expect(repo.resolveSession.mock.calls.map((c) => [c[0], c[1]])).toEqual([['s902', 'returned'], ['s903', 'returned']]);
     expect(store.findApprovals).toHaveBeenCalledTimes(1);
     expect(store.findApprovals.mock.invocationCallOrder[0]).toBeLessThan(repo.cancelActivePurchaseLocked.mock.invocationCallOrder[0]);
+  });
+
+  it('sesi pertama mulai sebelum paket lunas (janji masih PENDING, tanpa catatan persetujuan): refund penuh, dibatalkan, returned', async () => {
+    const p = purchase({ items: [{ id: 'it1', quantity: 4, sessions: [ses(902, 'scheduled')] }] });
+    repo.findPurchase.mockResolvedValue(p);
+    repo.cancelActivePurchaseLocked.mockImplementation(async (_id: string, _at: Date, refundFor: (x: unknown) => Prisma.Decimal) => {
+      const refundAmount = refundFor(p);
+      return { ok: true, purchase: { ...p, status: 'cancelled', refundAmount, refundStatus: 'NEEDED' }, refundAmount };
+    });
+    sessions.listSessionsByIds.mockResolvedValue([{ ...rows[0], status: 'PENDING' }]);
+    await cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW);
+    expect(await refund()).toBe('1500000');
+    expect(appts.cancelPackageAppointment.mock.calls).toEqual([[902, 'u-admin', NOW]]);
+    expect(repo.resolveSession.mock.calls).toEqual([['s902', 'returned', NOW]]);
+  });
+
+  it('audit ditulis sebelum janji pertama dibatalkan; janji yang gagal dicatat di audit terpisah', async () => {
+    appts.cancelPackageAppointment.mockRejectedValue(new Error('plugin 503'));
+    await cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW);
+    expect(log.logging.audit.mock.invocationCallOrder[0]).toBeGreaterThan(repo.cancelActivePurchaseLocked.mock.invocationCallOrder[0]);
+    expect(log.logging.audit.mock.invocationCallOrder[0]).toBeLessThan(appts.cancelPackageAppointment.mock.invocationCallOrder[0]);
+    expect(log.logging.audit.mock.calls.map((c) => c[0])).toEqual(['package_purchase.staff_cancelled', 'package_purchase.staff_cancel_incomplete']);
+    expect(log.logging.audit.mock.calls[1][1]).toMatchObject({ userId: 'u-admin', resourceId: PUR, metadata: { failedAppointmentIds: [903] } });
   });
 
   it.each(['CHECK_IN', 'CHECK_OUT'])('%s sebelum jam mulai: tidak dikembalikan dan tidak dibatalkan', async (status) => {

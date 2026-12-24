@@ -51,6 +51,11 @@ describe('sessionUsesQuota: sesi yang tetap terpakai saat staf membatalkan', () 
     expect(uses('scheduled', row(...past, 'CANCELLED'))).toBe(true);
     expect(uses('scheduled', row(...past, 'PENDING'), true)).toBe(false);
   });
+  it('janji yang masih PENDING tidak pernah terpakai, apa pun jamnya dan dengan atau tanpa catatan persetujuan', () => {
+    expect(uses('scheduled', row(...past, 'PENDING'))).toBe(false);
+    expect(uses('scheduled', row(...past, 'PENDING'), true)).toBe(false);
+    expect(uses('scheduled', row(...future, 'PENDING'))).toBe(false);
+  });
   it('catatan AWAITING yang tertinggal diabaikan bila janjinya sudah BOOKED (dikonfirmasi dari dasbor KiviCare)', () => {
     expect(uses('scheduled', row(...past, 'BOOKED'), true)).toBe(true);
     expect(uses('scheduled', row(...past, 'CANCELLED'), true)).toBe(false);

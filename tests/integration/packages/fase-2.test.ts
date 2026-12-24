@@ -117,7 +117,7 @@ describe('listScheduledSessionsOfCancelledPurchases', () => {
     ]);
   });
 
-  it('CHECK_OUT dan PENDING yang ditahan persetujuan hanya ikut untuk pembelian lunas yang dibatalkan staf', async () => {
+  it('CHECK_OUT dan PENDING yang ditahan persetujuan hanya ikut untuk batal staf; belum pernah lunas: hanya yang AWAITING', async () => {
     const seen = async (base: number, cancel: (id: string) => Promise<unknown>) => {
       const p = await purchaseWith([{ quantity: 4, allocatedAmount: '375000', allocatedLast: '375000' }]);
       for (const [n, status, approval] of [[0, 3, null], [1, 2, 'AWAITING'], [2, 2, 'APPROVED'], [3, 4, null]] as const) {
@@ -137,7 +137,7 @@ describe('listScheduledSessionsOfCancelledPurchases', () => {
       await cancelActivePurchaseLocked(id, new Date(), () => new Prisma.Decimal(0));
     };
     expect(await seen(BASE + 310, afterPaid)).toEqual([0, 1, 2]);
-    expect(await seen(BASE + 320, (id) => cancelPendingPurchase(id, 'staff', new Date()))).toEqual([]);
+    expect(await seen(BASE + 320, (id) => cancelPendingPurchase(id, 'staff', new Date()))).toEqual([1]);
     expect(await seen(BASE + 330, (id) => cancelPendingPurchase(id, 'unpaid', new Date()))).toEqual([]);
   });
 });

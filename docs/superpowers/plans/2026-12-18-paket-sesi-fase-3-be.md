@@ -17,7 +17,7 @@
 Setiap butir di bawah adalah ambiguitas atau ketidakcocokan dengan kode nyata yang diputuskan di rencana ini.
 
 1. **Path kuota klien** memakai `GET /api/v1/clients/{id}/package-quota`, bukan `/api/v1/patients/{patientId}/...`. Tidak ada namespace `/patients` di API; pasien KiviCare selalu `/clients/{id}` (wp user id), dan `/api/v1/clients` sudah dimiliki generator OpenAPI.
-2. **Jumlah refund batal staf** = harga − Σ `amount` sesi `consumed` − Σ `amount` sesi `scheduled` yang jam mulainya **sudah lewat**. Spec §2 butir 3 hanya menyebut `consumed`, tapi butir 5 membiarkan sesi yang sudah mulai untuk diselesaikan rekonsiliasi, dan rekonsiliasi selalu menjadikannya `consumed` (check-out, atau batal setelah batas waktu). Tanpa pengurangan ini refund akan membayar balik sesi yang sudah berlangsung. Refund dihitung **di dalam** transaksi berkunci, bersama perubahan status, supaya proses yang mati di tengah tidak meninggalkan pembelian batal tanpa refund.
+2. **Jumlah refund batal staf** = harga − Σ `amount` sesi `consumed` − Σ `amount` sesi `scheduled` yang jam mulainya **sudah lewat**. Spec §2 butir 3 hanya menyebut `consumed`, tapi butir 5 membiarkan sesi yang sudah mulai untuk diselesaikan rekonsiliasi, dan rekonsiliasi selalu menjadikannya `consumed` (check-out, atau batal setelah batas waktu). Tanpa pengurangan ini refund akan membayar balik sesi yang sudah berlangsung. **Ralat review akhir:** janji yang masih PENDING tidak pernah terkonfirmasi, jadi tidak pernah memakai kuota walau jamnya sudah lewat; ia dibatalkan, `returned`, dan ikut direfund (`sessionUsesQuota` di `refund.ts`). Refund dihitung **di dalam** transaksi berkunci, bersama perubahan status, supaya proses yang mati di tengah tidak meninggalkan pembelian batal tanpa refund.
 3. **`refundAmount` selalu diisi saat batal staf, juga 0** (`refundStatus` tetap `NONE` kalau 0). `markRefundOwed` hanya menulis kalau `refundAmount IS NULL`, jadi replay webhook/polling untuk pembelian yang dibatalkan staf tidak pernah menimpanya dengan harga penuh. `applyPaidSideEffectsPackage` juga berhenti lebih awal untuk pembelian yang dibatalkan staf setelah lunas.
 4. **Klaim pembayaran (tunggakan §5.1)** bukan baris `payment_orders`: `payment_orders.wcOrderId` adalah `Int NOT NULL @unique`, padahal order WooCommerce baru ada SESUDAH transaksi. Klaimnya berupa baris `booking_idempotency_keys` dengan kunci `paket-bayar:<purchaseId>`, ditulis di bawah kunci baris pembelian, basi setelah 2 menit (pola `IN_PROGRESS_STALE_MS`), dan dilepas setelah order tercatat atau gagal.
 5. **Sapuan rekonsiliasi untuk pembelian yang dibatalkan staf.** Sapuan fase 2 membatalkan dan mengembalikan (`returned`) SETIAP sesi `scheduled` milik pembelian `cancelled`. Itu bertentangan dengan spec §2 butir 5 untuk sesi yang sudah mulai saat staf membatalkan. Sapuan kini memperlakukan sesi seperti itu dengan aturan biasa: janji CANCELLED → `settlePackageSession('cancelled')` (lewat batas waktu → `consumed`), CHECK_OUT → `consumed`, BOOKED/CHECK_IN → dibiarkan.
@@ -73,7 +73,7 @@ eval "$(node -e 'const u=new URL(require("fs").readFileSync(".env.test.local","u
 docker exec -i -e MYSQL_PWD="$DBP" praktiqu-mysql mysql -u"$DBU" wordpress-praktiqu-test < prisma/manual/2026-12-18-paket-sesi-fase-3.sql
 ```
 
-SQL fase 3 adalah SATU `ALTER` ditambah satu `UPDATE`. Kalau diterapkan untuk kedua kalinya, `ALTER` gagal utuh di "Duplicate column" dan tidak ada yang setengah jalan; `UPDATE` backfill aman diulang.
+SQL fase 3 adalah SATU `ALTER` ditambah satu `UPDATE`. Kalau diterapkan untuk kedua kalinya, `ALTER` gagal utuh di "Duplicate column" dan tidak ada yang setengah jalan; `UPDATE` backfill ikut tidak jalan (`mysql` berhenti di galat pertama), tetapi aman diulang terpisah karena syaratnya `refundAmount > 0` dan `refundStatus = 'NONE'`.
 
 **BE, gerbang:** `npx tsc --noEmit` harus 0 error (baseline 0), dan `npm run openapi:check` harus up to date.
 
@@ -284,7 +284,7 @@ Badan: `{ "reason": string }` (dipangkas, 3–500 karakter; hanya masuk audit lo
 | 422 | `validation_failed` | `reason` kosong/terlalu pendek/panjang |
 | 503 | `purchase_view_failed` | pembelian SUDAH dibatalkan (dan tercatat), tapi rinciannya gagal dimuat: muat ulang halaman, jangan kirim ulang |
 
-Efek: `pending_payment` → `cancelled` (`cancelReason = 'staff'`), janji PENDING dilepas, tanpa refund. `active` → `cancelled` (`cancelReason = 'staff'`), sesi yang tidak memakai kuota dibatalkan → `returned`, `refundAmount` = harga − nilai sesi yang memakai kuota (consumed, sudah check-in/check-out, atau sudah mulai dan tidak sedang menunggu persetujuan psikolog), `refundStatus = NEEDED` bila > 0.
+Efek: `pending_payment` → `cancelled` (`cancelReason = 'staff'`), janji PENDING dilepas (termasuk yang menunggu persetujuan psikolog), tanpa refund. `active` → `cancelled` (`cancelReason = 'staff'`), sesi yang tidak memakai kuota dibatalkan → `returned`, `refundAmount` = harga − nilai sesi yang memakai kuota (consumed, sudah check-in/check-out, atau sudah mulai dan pernah terkonfirmasi), `refundStatus = NEEDED` bila > 0. Janji yang masih PENDING tidak pernah memakai kuota, apa pun jamnya: dibatalkan dan ikut direfund.
 
 **5. `POST /api/v1/package-purchases/{id}/refund-done`** — tandai refund selesai. Hanya SUPER_ADMIN dan CLINIC_ADMIN.
 
@@ -350,7 +350,8 @@ Header opsional `Idempotency-Key` (1–128 karakter). Badan:
 
 - `GET /api/v1/public/package-purchases/{id}/payment-status` dan `POST /api/v1/public/package-purchases/{id}/payment`: token `pt` berumur > 7 hari, atau token lama tanpa waktu terbit setelah `2027-01-15T00:00:00Z`, → **410 `payment_token_expired`** dengan `detail` "Tautan ini sudah kedaluwarsa; cek email Anda untuk tautan paket". Halaman kembali FE menampilkan teks itu.
 - `POST /api/v1/public/package-purchases/by-token/{token}/sessions/{appointmentId}/cancel`: pembelian `expired`/`completed` → **409 `purchase_not_active`**.
-- `POST /api/v1/internal/package-sessions/reconcile`: `data` mendapat tiga angka baru `expired`, `remindersSent`, `completed`.
+- `POST /api/v1/internal/package-sessions/reconcile`: `data` mendapat angka baru `expired`, `remindersSent`, `completed`, `paymentsChecked`, `paymentsRecovered`, `paymentsStuck`.
+- `POST /api/v1/sessions/{id}/reschedule`: sesi paket yang dipindah melewati tanggal terakhir masa berlaku pembeliannya → **422 `beyond_validity`** (kodenya di `title`, seperti galat lain rute ini; `detail` berbahasa Indonesia menyebut tanggal terakhirnya). Batas 60 hari pemesanan publik tidak berlaku. Daftar slot tidak menyaring tanggal ini. Janji non-paket dan pembelian tanpa masa berlaku tidak berubah.
 - `POST /api/v1/public/package-purchases/{id}/payment`: dua permintaan bersamaan menghasilkan satu order; yang kalah 409 `payment_already_initiated` (kode lama).
 - **`POST /api/v1/public/package-purchases`** (checkout, 201/200 replay): elemen `data.sessions[]` yang berasal dari checkout (sesi awal) mendapat field baru `appointmentToken?: string` di samping `appointmentId` (aditif; field lain tetap). Jadi `PurchaseCreated.sessions` bertipe `(PurchaseView['sessions'][number] & { appointmentToken?: string })[]`. Replay `Idempotency-Key` yang datang setelah sesi lain dijadwalkan lewat tautan atau staf tidak membawa token untuk sesi-sesi itu.
 - **`PurchaseView`** (dipakai `GET …/by-token/{token}`, `POST …/by-token/{token}/sessions` dan `…/cancel`, `payment-status`, serta checkout) mendapat `professionalId: number` (= `doctorId` pembelian, wp user id psikolog), di samping `professionalName` (aditif). Register FE memakainya supaya muncul di daftar unggah hasil psikolog.
@@ -575,7 +576,7 @@ ALTER TABLE `package_purchases`
   ADD INDEX `package_purchases_refundStatus_idx` (`refundStatus`);
 
 -- Backfill: refund yang ditandai fase 2 (uang masuk setelah pembelian batal) menjadi NEEDED.
-UPDATE package_purchases SET refundStatus = 'NEEDED' WHERE refundAmount IS NOT NULL AND refundStatus = 'NONE';
+UPDATE package_purchases SET refundStatus = 'NEEDED' WHERE refundAmount > 0 AND refundStatus = 'NONE';
 ```
 
 Terapkan ke DB uji (lihat "Cara menjalankan tes"):
@@ -7285,20 +7286,20 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 1. **SQL fase 3 di produksi** (Hostinger, `ssh praktiqu-hostinger`; matikan Cloudflare WARP dan VPN lain dulu). Simpan `SHOW CREATE TABLE package_purchases` ke `~/rollback/sebelum-paket-sesi-fase-3-<tanggal>.sql`, lalu jalankan `mysql … < prisma/manual/2026-12-18-paket-sesi-fase-3.sql` (MariaDB boleh memakai varian `ADD COLUMN IF NOT EXISTS` / `ADD INDEX IF NOT EXISTS`). Kredensial DB dari `DATABASE_URL` di `~/domains/endpoint.praktiqu.com/hbuilds/config/.env` (bertanda kutip tunggal; buang kutipnya). Periksa:
    - keenam kolom, masing-masing satu baris: `SHOW COLUMNS FROM package_purchases WHERE Field IN ('refundStatus','refundNote','refundedAt','refundClosedBy','reminder14SentAt','reminder3SentAt');` (6 baris);
    - indeks: `SHOW INDEX FROM package_purchases WHERE Key_name = 'package_purchases_refundStatus_idx';`;
-   - backfill: `SELECT COUNT(*) FROM package_purchases WHERE refundAmount IS NOT NULL AND refundStatus <> 'NEEDED';` = 0.
+   - backfill: `SELECT COUNT(*) FROM package_purchases WHERE refundAmount > 0 AND refundStatus = 'NONE';` = 0.
 
    Kolom WAJIB ada sebelum build BE fase 3 live: Prisma membaca semua kolom model, jadi tanpa kolom ini setiap query pembelian (checkout, tautan, webhook, rekonsiliasi) gagal.
-2. **Merge BE** (cabang `feat/paket-sesi-fase-3`), lalu pastikan build Hostinger benar-benar jalan (memori `hostinger-auto-deploy-skipped-merges`):
+2. **Sebelum merge BE, periksa plugin `praktiqu-endpoint` yang live ≥ 1.8.4** (dukungan `expect_status`; saat rencana ini ditulis yang live 1.12.x). Tidak ada rilis plugin untuk fase 3. Kalau lebih lama, jangan merge BE dulu.
+3. **Merge BE** (cabang `feat/paket-sesi-fase-3`), lalu pastikan build Hostinger benar-benar jalan (memori `hostinger-auto-deploy-skipped-merges`):
    - `curl -s -o /dev/null -w '%{http_code}' https://endpoint.praktiqu.com/api/v1/package-purchases` → `401` (rute belum ada = 404);
-   - setelah lari cron per jam berikutnya, log `[package-sessions-reconcile] selesai` memuat `expired`, `remindersSent`, `completed`.
-3. **Merge FE** (rencana FE fase 3, dibangun dari "Kontrak API staf").
-4. **Tidak ada rilis plugin dan tidak ada cron baru**: cron rekonsiliasi per jam yang sudah terpasang (`~/package-sessions-reconcile.sh`) ikut menjalankan tiga langkah baru.
-5. **Beri tahu user sebelum merge BE:** lari rekonsiliasi pertama bisa sekaligus menandai `expired` pembelian lama yang masa berlakunya sudah lewat dan mengirim pengingat H-14/H-3 ke pembelian yang sudah dekat (paling banyak 100 per langkah per jam).
-6. Mulai `2027-01-15T00:00:00Z` token `pt` lama (tanpa waktu terbit) ditolak 410. Tidak ada tindakan; halaman kembali FE menampilkan pesannya.
-7. **Setelah BE fase 3 live** (langkah 2 terbukti), jalankan backfill refund sekali lagi: kode fase 2 masih bisa menulis `refundAmount` tanpa `refundStatus` sampai saat itu. Pakai syarat `refundAmount > 0`, BUKAN pernyataan di berkas SQL: batal staf tanpa refund di fase 3 menulis `refundAmount = 0` dengan status `NONE`, dan itu tidak boleh menjadi `NEEDED`:
+   - setelah lari cron per jam berikutnya, log `[package-sessions-reconcile] selesai` memuat `expired`, `remindersSent`, `completed`, `paymentsChecked`; `paymentsStuck` > 0 berarti ada pembayaran yang perlu diperiksa manual.
+4. **Merge FE** (rencana FE fase 3, dibangun dari "Kontrak API staf").
+5. **Tidak ada rilis plugin dan tidak ada cron baru**: cron rekonsiliasi per jam yang sudah terpasang (`~/package-sessions-reconcile.sh`) ikut menjalankan tiga langkah baru.
+6. **Beri tahu user sebelum merge BE:** lari rekonsiliasi pertama bisa sekaligus menandai `expired` pembelian lama yang masa berlakunya sudah lewat dan mengirim pengingat H-14/H-3 ke pembelian yang sudah dekat (paling banyak 100 per langkah per jam). Pembelian lama yang macet di `pending_payment` juga dicek ke WooCommerce (paling banyak 20 per jam): yang ternyata lunas menjadi aktif dan kliennya mendapat email konfirmasi, yang tidak pernah dibayar dibatalkan.
+7. Mulai `2027-01-15T00:00:00Z` token `pt` lama (tanpa waktu terbit) ditolak 410. Tidak ada tindakan; halaman kembali FE menampilkan pesannya.
+8. **Setelah BE fase 3 live** (langkah 3 terbukti), jalankan backfill refund sekali lagi: kode fase 2 masih bisa menulis `refundAmount` tanpa `refundStatus` sampai saat itu. Pernyataannya sama dengan di berkas SQL; jangan longgarkan syaratnya ke `IS NOT NULL`, karena batal staf tanpa refund di fase 3 menulis `refundAmount = 0` dengan status `NONE`, dan itu tidak boleh menjadi `NEEDED`:
 
    ```sql
    UPDATE package_purchases SET refundStatus = 'NEEDED' WHERE refundAmount > 0 AND refundStatus = 'NONE';
    SELECT COUNT(*) FROM package_purchases WHERE refundAmount > 0 AND refundStatus = 'NONE'; -- harus 0
    ```
-8. **Periksa plugin `praktiqu-endpoint` yang live ≥ 1.8.4** (dukungan `expect_status`; saat rencana ini ditulis yang live 1.12.x). Tidak ada rilis plugin untuk fase 3.

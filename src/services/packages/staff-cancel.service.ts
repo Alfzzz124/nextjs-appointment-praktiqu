@@ -3,7 +3,7 @@
  * "Batalkan pembelian" oleh admin klinik atau super admin (spec 2026-12-18 §2).
  *
  *   pending_payment → jalur batal-tak-dibayar fase 2 (cancelReason 'staff'): janji PENDING dilepas,
- *                     tanpa refund. Pembayaran yang sedang berjalan → 409 payment_in_progress.
+ *                     termasuk yang menunggu persetujuan, tanpa refund. Pembayaran yang sedang berjalan → 409 payment_in_progress.
  *   active          → di bawah kunci baris: status cancelled (cancelReason 'staff') + refund = harga −
  *                     nilai sesi yang memakai kuota (sessionUsesQuota di refund.ts). Sesudahnya sesi
  *                     scheduled lainnya dibatalkan satu per satu → returned. Sesi yang memakai kuota
@@ -47,6 +47,8 @@ const PAYMENT_IN_PROGRESS: PackageError = {
 };
 
 export const STAFF_CANCELLED_ACTION = 'package_purchase.staff_cancelled';
+/** Janji yang gagal dibatalkan sesudah pembatalannya tercatat; diulang sapuan per jam. */
+export const STAFF_CANCEL_INCOMPLETE_ACTION = 'package_purchase.staff_cancel_incomplete';
 
 export type StaffCancelOutcome = { purchase: StaffPurchaseDetail; failedAppointmentIds: number[] };
 
@@ -158,12 +160,12 @@ async function outcome(p: PurchaseRow, failed: number[], now: Date): Promise<Sta
   }
 }
 
-async function audit(actor: Actor, id: string, metadata: Record<string, unknown>): Promise<void> {
-  await logging.audit(STAFF_CANCELLED_ACTION, {
+async function audit(actor: Actor, id: string, metadata: Record<string, unknown>, action: string = STAFF_CANCELLED_ACTION): Promise<void> {
+  await logging.audit(action, {
     userId: actor.id,
     resource: 'package_purchase',
     resourceId: id,
-    action: STAFF_CANCELLED_ACTION,
+    action,
     metadata,
   });
 }
@@ -178,15 +180,17 @@ async function cancelActive(p: PurchaseRow, actor: Actor, reason: string, now: D
   );
   if (!res.ok) throw NOT_CANCELLABLE;
 
-  const failed = await releaseUnusedSessions(res.purchase, before, actor.id, now);
+  // Sebelum janji dibatalkan lewat plugin (lambat, satu per satu): proses yang mati di sana tidak boleh
+  // menghilangkan alasan, pelaku, dan refundnya.
   await audit(actor, p.id, {
     from: PURCHASE_STATUS.ACTIVE,
     reason,
     refundAmount: res.refundAmount.toFixed(2),
     currency: res.purchase.currency,
     refundStatus: res.purchase.refundStatus,
-    failedAppointmentIds: failed,
   });
+  const failed = await releaseUnusedSessions(res.purchase, before, actor.id, now);
+  if (failed.length > 0) await audit(actor, p.id, { failedAppointmentIds: failed }, STAFF_CANCEL_INCOMPLETE_ACTION);
   return outcome(await reread(res.purchase), failed, now);
 }
 

@@ -20,6 +20,7 @@ const SCHEDULED: SessionQuotaStatus = 'scheduled';
 const CHECK_IN: SessionStatus = 'CHECK_IN';
 const CHECK_OUT: SessionStatus = 'CHECK_OUT';
 const BOOKED: SessionStatus = 'BOOKED';
+const PENDING: SessionStatus = 'PENDING';
 const AWAITING: ApprovalState = 'AWAITING';
 const APPROVED: ApprovalState = 'APPROVED';
 const STAFF: typeof STAFF_CANCEL_REASON = 'staff';
@@ -56,10 +57,11 @@ export function staffRefundedAt(p: { cancelReason: string | null; purchasedAt: D
  * Sesi yang tetap terpakai bila staf membatalkan pembelian pada `at`: tidak direfund dan janjinya tidak
  * dibatalkan. Yaitu sesi consumed, atau sesi scheduled yang
  *   - janjinya CHECK_IN / CHECK_OUT, berapa pun jamnya (sesinya nyata berjalan), atau
- *   - jam mulainya sudah lewat dan TIDAK sedang menunggu persetujuan psikolog.
- * Sesi scheduled lainnya dibatalkan, returned, dan direfund; termasuk yang lewat jam selagi AWAITING:
- * ia tidak pernah terkonfirmasi, jadi tidak pernah terjadi. Catatan AWAITING diabaikan bila janjinya
- * sudah BOOKED: ia dikonfirmasi dari dasbor KiviCare dan catatannya belum menyusul.
+ *   - jam mulainya sudah lewat dan pernah terkonfirmasi.
+ * Sesi scheduled lainnya dibatalkan, returned, dan direfund. Janji yang masih PENDING tidak pernah
+ * terkonfirmasi, jadi tidak pernah terjadi, apa pun jamnya (mis. sesi pertama yang mulai sebelum
+ * paketnya lunas); begitu juga janji yang batal selagi AWAITING. Catatan AWAITING diabaikan bila
+ * janjinya sudah BOOKED: ia dikonfirmasi dari dasbor KiviCare dan catatannya belum menyusul.
  */
 export function sessionUsesQuota(
   quotaStatus: string,
@@ -70,6 +72,7 @@ export function sessionUsesQuota(
   if (quotaStatus === CONSUMED) return true;
   if (quotaStatus !== SCHEDULED) return false;
   if (row?.status === CHECK_IN || row?.status === CHECK_OUT) return true;
+  if (row?.status === PENDING) return false;
   return sessionStarted(row, at) && !(awaitingApproval && row?.status !== BOOKED);
 }
 

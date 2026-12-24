@@ -189,6 +189,17 @@ export async function recordPurchasePaidAfterCancel(purchase: PurchaseRow, order
   }
 }
 
+/**
+ * Order lunas milik pembelian cancelled. Dibatalkan staf SETELAH lunas (fase 3): uangnya sudah
+ * diperhitungkan di refund pembatalan itu, jadi replay webhook/polling bukan pembayaran-setelah-batal.
+ * Selain itu: pembayaran-setelah-batal. Tanpa gerbang justPaid: bila proses mati setelah markPaid,
+ * polling/rekonsiliasi berikutnya tetap mencatatnya (markRefundOwed idempoten).
+ */
+async function paidWhileCancelled(purchase: PurchaseRow, order: PaymentOrder, now: Date): Promise<void> {
+  if (purchase.cancelReason === STAFF_CANCEL_REASON && purchase.purchasedAt) return;
+  await recordPurchasePaidAfterCancel(purchase, order, now);
+}
+
 export async function applyPaidSideEffectsPackage(
   order: PaymentOrder,
   opts: { justPaid?: boolean } = {},
@@ -199,12 +210,7 @@ export async function applyPaidSideEffectsPackage(
   if (!purchase) return;
 
   if (purchase.status === PURCHASE_STATUS.CANCELLED) {
-    // Dibatalkan staf SETELAH lunas (fase 3): uangnya sudah diperhitungkan di refund pembatalan itu,
-    // jadi replay webhook/polling bukan pembayaran-setelah-batal.
-    if (purchase.cancelReason === STAFF_CANCEL_REASON && purchase.purchasedAt) return;
-    // Selain itu pembelian batal dengan order lunas = pembayaran-setelah-batal. Tanpa gerbang justPaid:
-    // bila proses mati setelah markPaid, polling/rekonsiliasi berikutnya tetap mencatatnya (markRefundOwed idempoten).
-    await recordPurchasePaidAfterCancel(purchase, order, now);
+    await paidWhileCancelled(purchase, order, now);
     return;
   }
 
@@ -216,8 +222,10 @@ export async function applyPaidSideEffectsPackage(
       expiresAtFor(now, purchase.validityDays, doctor?.timezone || DEFAULT_TIMEZONE),
     );
     if (!activated) {
-      // Pemanggil lain mengaktifkannya di antara baca dan tulis; ia yang mengirim email.
+      // Pemanggil lain mengaktifkannya di antara baca dan tulis (ia yang mengirim email), atau
+      // pembeliannya baru saja dibatalkan: uangnya sudah masuk, jadi harus tercatat untuk dikembalikan.
       const again = await findPurchase(purchase.id);
+      if (again?.status === PURCHASE_STATUS.CANCELLED) await paidWhileCancelled(again, order, now);
       if (!again || again.status !== PURCHASE_STATUS.ACTIVE) return;
     }
   } else if (purchase.status !== PURCHASE_STATUS.ACTIVE) {

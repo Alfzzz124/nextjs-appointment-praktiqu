@@ -7,7 +7,8 @@
  * The session keeps its id, length, payment and approval; the client and the psychologist
  * are emailed the new time. Refusals are problem+json with the code in `title`, like the
  * other session actions: slot_taken, session_changed, same_slot, slot_in_past,
- * not_reschedulable, session_already_started, unavailable, schedule_busy, forbidden.
+ * not_reschedulable, session_already_started, unavailable, schedule_busy, forbidden, and
+ * beyond_validity (422) for a package session moved past its purchase's validity.
  *
  * Source of truth: docs/superpowers/specs/2026-10-21-reschedule-staf-design.md §5
  */

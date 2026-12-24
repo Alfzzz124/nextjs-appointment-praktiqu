@@ -307,7 +307,7 @@ import {
 import { resolveClinicPayment } from '@/services/payments/clinic-payment.service';
 import { recordPaidAfterCancel } from '@/services/payments/paid-after-cancel';
 import { scheduleTokenFor, signPackagePaymentToken } from '@/lib/public/package-token';
-import { claimPackagePayment, findPurchase, releasePackagePaymentClaim } from '@/repositories/package-purchases.repo';
+import { claimPackagePayment, findPaidOrderForPurchase, findPurchase, releasePackagePaymentClaim } from '@/repositories/package-purchases.repo';
 import { formatUsd } from '@/repositories/wp/usd-price-marker';
 import { applyPaidSideEffectsPackage } from '@/services/packages/paid.service';
 import { cancelPurchaseIfUnpaid } from '@/services/packages/unpaid';
@@ -744,14 +744,26 @@ export async function cancelIfStillPending(order: PaymentOrder): Promise<void> {
 }
 
 async function reconcileIfStale(order: PaymentOrder): Promise<PaymentOrder> {
+  return (await verifyOrder(order)).order;
+}
+
+/**
+ * Terapkan lagi efek samping order lunas, atau tanyakan order pending ke WooCommerce. `money`: 'in' =
+ * uangnya masuk (order paid, atau WC bilang lunas walau nominalnya beda dan order dibiarkan pending);
+ * 'not_in' = WC menjawab belum lunas; 'unknown' = WC tidak ditanya.
+ */
+async function verifyOrder(
+  order: PaymentOrder,
+  opts?: { timeoutMs: number },
+): Promise<{ order: PaymentOrder; money: 'in' | 'not_in' | 'unknown' }> {
   if (order.status === 'paid') {
     await ensurePaidSideEffectsApplied(order);
-    return order;
+    return { order, money: 'in' };
   }
-  if (order.status !== 'pending') return order;
-  if (Date.now() - order.createdAt.getTime() < VERIFY_FALLBACK_MS) return order;
+  if (order.status !== 'pending') return { order, money: 'unknown' };
+  if (Date.now() - order.createdAt.getTime() < VERIFY_FALLBACK_MS) return { order, money: 'unknown' };
 
-  const wcStatus = await getWcOrderStatus(order.wcOrderId);
+  const wcStatus = await (opts ? getWcOrderStatus(order.wcOrderId, opts) : getWcOrderStatus(order.wcOrderId));
   if (wcStatus.isPaid) {
     let updated: PaymentOrder | null;
     try {
@@ -773,22 +785,22 @@ async function reconcileIfStale(order: PaymentOrder): Promise<PaymentOrder> {
             wcCurrency: wcStatus.currency,
           },
         });
-        return order;
+        return { order, money: 'in' };
       }
       throw err;
     }
-    if (!updated) return order;
+    if (!updated) return { order, money: 'in' };
     if (updated.source === 'public') await applyPaidSideEffectsPublic(updated, { justPaid: true });
     else if (updated.source === 'package') await applyPaidSideEffectsPackage(updated, { justPaid: true });
     else await applyPaidSideEffectsSession(updated);
-    return updated;
+    return { order: updated, money: 'in' };
   }
   if (wcStatus.status === 'cancelled' || wcStatus.status === 'failed') {
     const updated = await markFailed(order.wcOrderId, { source: 'verify-fallback', wcStatus });
     if (updated) await cancelIfStillPending(updated);
-    return updated ?? order;
+    return { order: updated ?? order, money: 'not_in' };
   }
-  return order;
+  return { order, money: 'not_in' };
 }
 
 export async function checkPublicPaymentStatus(appointmentId: number): Promise<PaymentStatusView> {
@@ -1009,4 +1021,70 @@ export async function checkPackagePaymentStatus(purchaseId: string): Promise<Pac
     purchaseStatus: purchase?.status ?? 'cancelled',
     scheduleToken: open ? scheduleTokenFor(purchaseId) : null,
   };
+}
+
+/**
+ * Order paket yang masih menunggu di WooCommerce setelah selama ini dianggap tidak pernah dibayar. Jauh
+ * di atas batal otomatis plugin (1 jam), jadi hanya order yang job batalnya hilang yang sampai ke sini.
+ */
+const PACKAGE_ORDER_GIVE_UP_MS = 24 * 60 * 60 * 1000;
+/** Dipanggil berurutan di rekonsiliasi per jam: satu order yang menggantung tidak boleh menahan sisanya. */
+const RECOVERY_WC_TIMEOUT_MS = 20_000;
+
+/**
+ * none      = tidak ada order hidup (mis. checkout sedang dibuka), atau pembeliannya keburu berubah.
+ * activated = uangnya masuk dan pembeliannya sekarang aktif.
+ * released  = tidak dibayar; order ditutup dan pembeliannya dibatalkan.
+ * waiting   = belum dibayar, masih boleh ditunggu.
+ * stuck     = uangnya masuk tapi pembeliannya tidak bisa diaktifkan (dicatat sebagai error di sini).
+ */
+export type PackagePaymentRecovery = 'none' | 'activated' | 'released' | 'waiting' | 'stuck';
+
+/**
+ * Pembelian pending_payment yang batal-tak-dibayarnya ditolak karena ada order: webhook lunasnya hilang,
+ * atau efek sampingnya gagal sesudah order `paid`. Jalurnya sama dengan checkPackagePaymentStatus
+ * (verifikasi ke WooCommerce, lalu efek samping), ditambah batas akhir untuk order yang tidak pernah
+ * dibayar. Kalau klien tetap membayar order yang sudah ditutup di sini, uangnya tercatat sebagai
+ * dibayar-setelah-batal. Melempar bila WooCommerce atau DB gagal: tanpa jawaban, tidak ada yang dibatalkan.
+ */
+export async function recoverStalePackagePayment(purchaseId: string, now: Date = new Date()): Promise<PackagePaymentRecovery> {
+  // Order lunas lebih dulu: bisa ada order lebih baru yang masih pending.
+  const order =
+    (await findPaidOrderForPurchase(purchaseId)) ??
+    (await prisma.paymentOrder.findFirst({ where: { packagePurchaseId: purchaseId, status: 'pending' }, orderBy: { createdAt: 'desc' } }));
+  if (!order) return 'none';
+
+  const stuck = async (err?: unknown): Promise<PackagePaymentRecovery> => {
+    await logging.error('package: pembayaran pembelian sudah masuk tapi pembeliannya tidak bisa diaktifkan — periksa manual', err, {
+      resource: 'package_purchase',
+      resourceId: purchaseId,
+      metadata: { wcOrderId: order.wcOrderId, paymentOrderId: order.id },
+    });
+    return 'stuck';
+  };
+
+  let verified: Awaited<ReturnType<typeof verifyOrder>>;
+  try {
+    verified = await verifyOrder(order, { timeoutMs: RECOVERY_WC_TIMEOUT_MS });
+  } catch (err) {
+    // Order lunas dan pembelian masih pending: efek sampingnya yang gagal, bukan pengecekannya.
+    const paid = order.status === 'paid' || (await findPaidOrderForPurchase(purchaseId)) !== null;
+    if (paid && (await findPurchase(purchaseId))?.status === 'pending_payment') return stuck(err);
+    throw err;
+  }
+
+  if (
+    verified.money === 'not_in' &&
+    verified.order.status === 'pending' &&
+    now.getTime() - order.createdAt.getTime() >= PACKAGE_ORDER_GIVE_UP_MS
+  ) {
+    // markExpired hanya dari pending: webhook lunas yang datang bersamaan menang.
+    const expired = await markExpired(order.wcOrderId);
+    if (expired) await cancelIfStillPending(expired);
+  }
+
+  const status = (await findPurchase(purchaseId))?.status;
+  if (status === 'pending_payment') return verified.money === 'in' ? stuck() : 'waiting';
+  if (status === 'cancelled') return verified.money === 'in' ? 'none' : 'released';
+  return status === undefined ? 'none' : 'activated';
 }

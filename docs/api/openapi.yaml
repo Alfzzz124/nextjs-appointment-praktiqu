@@ -1794,7 +1794,7 @@ paths:
       summary: Active package quota of a client (Janji Manual)
       description: >-
         Pembelian active dalam cakupan staf dengan item tersedia bersisa > 0, kedaluwarsa paling dulu di atas.
-        Kosong = tidak ada pilihan "Pakai kuota paket".
+        Kosong = tidak ada pilihan "Pakai kuota paket". 400 `invalid_client_id`.
       security:
         - bearerAuth: []
       parameters:
@@ -5489,7 +5489,11 @@ paths:
       tags:
         - internal
       summary: Hourly reconciliation of package session quota (cron)
-      description: Header `x-cron-secret` = CRON_SECRET. Tanpa CRON_SECRET → 503 (gagal tertutup).
+      description: >-
+        Header `x-cron-secret` = CRON_SECRET. Tanpa CRON_SECRET → 503 (gagal tertutup). `paymentsChecked` =
+        pembelian basi berorder pending/paid yang dicek ke WooCommerce (paling banyak 20 per lari);
+        `paymentsRecovered` = di antaranya yang jadi aktif; `paymentsStuck` = uangnya masuk tapi tidak bisa
+        diaktifkan, periksa manual. `lockedOut: true` = lari lain masih berjalan, tidak ada yang dikerjakan.
       parameters:
         - schema:
             type: string
@@ -5515,7 +5519,21 @@ paths:
                         type: number
                       confirmed:
                         type: number
+                      cancelledSwept:
+                        type: number
                       unpaidCancelled:
+                        type: number
+                      paymentsChecked:
+                        type: number
+                      paymentsRecovered:
+                        type: number
+                      paymentsStuck:
+                        type: number
+                      confirmationsRetried:
+                        type: number
+                      skipped:
+                        type: number
+                      orphaned:
                         type: number
                       expired:
                         type: number
@@ -5525,12 +5543,23 @@ paths:
                         type: number
                       failed:
                         type: number
+                      lockedOut:
+                        type: boolean
+                        enum:
+                          - true
                     required:
                       - checked
                       - returned
                       - consumed
                       - confirmed
+                      - cancelledSwept
                       - unpaidCancelled
+                      - paymentsChecked
+                      - paymentsRecovered
+                      - paymentsStuck
+                      - confirmationsRetried
+                      - skipped
+                      - orphaned
                       - expired
                       - remindersSent
                       - completed
@@ -6755,7 +6784,7 @@ paths:
       description: >-
         Cakupan sama dengan layanan: super semua, admin dan resepsionis kliniknya, psikolog miliknya, pemilik
         klinik lewat OWNER_ROUTES. Di luar cakupan → 404 `purchase_not_found`. Akun tanpa tautan WordPress →
-        403. Terbaru dulu. `q` mencari nama atau email klien. `perPage` ≤ 50 (bawaan 50).
+        403. Terbaru dulu. `q` mencari nama atau email klien. `perPage` ≤ 50 (bawaan 50). 422 `invalid_query`.
       security:
         - bearerAuth: []
       parameters:
@@ -7049,7 +7078,7 @@ paths:
       description: >-
         Cakupan sama dengan layanan: super semua, admin dan resepsionis kliniknya, psikolog miliknya, pemilik
         klinik lewat OWNER_ROUTES. Di luar cakupan → 404 `purchase_not_found`. Akun tanpa tautan WordPress →
-        403. `refundPreview` dan `lastDate` hanya untuk pembelian active.
+        403. `refundPreview` dan `lastDate` hanya untuk pembelian active. 400 `invalid_purchase_id`.
       security:
         - bearerAuth: []
       parameters:
@@ -7400,13 +7429,15 @@ paths:
         - package-purchases
       summary: Cancel a package purchase (admin, super admin)
       description: >-
-        pending_payment → batal tanpa refund (409 `payment_in_progress` bila pembayaran berjalan). active →
-        batal; sesi yang tidak memakai kuota dibatalkan dan dikembalikan; refund = harga − nilai sesi yang
-        memakai kuota (consumed, sudah check-in/check-out, atau sudah mulai dan tidak sedang menunggu
-        persetujuan psikolog), NEEDED bila > 0. `meta.failedAppointmentIds` = janji yang gagal dibatalkan
-        lewat plugin (diulang rekonsiliasi). Status lain → 409 `purchase_not_cancellable`. Peran selain
-        admin/super → 403. 503 `purchase_view_failed`: pembelian SUDAH dibatalkan, muat ulang, jangan kirim
-        ulang.
+        pending_payment → batal tanpa refund, janji yang menunggu persetujuan ikut dibatalkan (409
+        `payment_in_progress` bila pembayaran berjalan). active → batal; sesi yang tidak memakai kuota
+        dibatalkan dan dikembalikan; refund = harga − nilai sesi yang memakai kuota (consumed, sudah
+        check-in/check-out, atau sudah mulai dan pernah terkonfirmasi), NEEDED bila > 0. Janji yang masih
+        PENDING tidak pernah memakai kuota, apa pun jamnya. `meta.failedAppointmentIds` = janji yang gagal
+        dibatalkan lewat plugin (diulang rekonsiliasi). Status lain → 409 `purchase_not_cancellable`. Peran
+        selain admin/super → 403. 503 `purchase_view_failed`: pembelian SUDAH dibatalkan, muat ulang, jangan
+        kirim ulang. 400 `invalid_purchase_id`/`invalid_json`; 422 `validation_failed` (`reason` 3–500
+        karakter).
       security:
         - bearerAuth: []
       parameters:
@@ -7839,7 +7870,8 @@ paths:
       summary: Mark a package refund as done (admin, super admin)
       description: >-
         Hanya bila refundStatus NEEDED (409 `refund_not_needed`). Badan boleh kosong. 503
-        `purchase_view_failed`: refund SUDAH ditandai selesai, muat ulang, jangan kirim ulang.
+        `purchase_view_failed`: refund SUDAH ditandai selesai, muat ulang, jangan kirim ulang. 400
+        `invalid_purchase_id`/`invalid_json`; 422 `validation_failed` (`note` ≤ 500, tanpa field lain).
       security:
         - bearerAuth: []
       parameters:
@@ -7860,6 +7892,7 @@ paths:
                   type: string
                   nullable: true
                   maxLength: 500
+              additionalProperties: false
       responses:
         '200':
           description: Refund done
@@ -8259,8 +8292,8 @@ paths:
       summary: Resend the package confirmation email (same link)
       description: >-
         Hanya pembelian active (409 `purchase_not_active`). Tautan yang sama, tidak bisa dicabut. 3 kali per
-        pembelian per jam (429 `resend_rate_limited`, header Retry-After). 422 `client_has_no_email`, 502
-        `confirmation_email_failed`.
+        pembelian per jam (429 `resend_rate_limited`, header Retry-After). 400 `invalid_purchase_id`, 422
+        `client_has_no_email`, 502 `confirmation_email_failed`.
       security:
         - bearerAuth: []
       parameters:
@@ -8472,7 +8505,8 @@ paths:
         `booking_in_progress` dan `upstream_write_rejected` (plugin menolak, atau janjinya dibatalkan saat
         dijadwalkan); 422 `validation_failed`/`idempotency_key_reused`; 503
         `purchase_view_failed`/`session_key_not_recorded` berarti sesi TERSIMPAN: kirim ulang dengan
-        Idempotency-Key yang sama.
+        Idempotency-Key yang sama. 503 `upstream_write_failed`/`upstream_misconfigured`/`service_unavailable`:
+        plugin atau DB sementara gagal. 400 `invalid_purchase_id`/`invalid_json`/`invalid_idempotency_key`.
       security:
         - bearerAuth: []
       parameters:
@@ -9195,7 +9229,7 @@ paths:
       description: >-
         Rentang ≤ 31 hari, dipotong di `lastDate`. Kosong bila pembelian tidak active atau layanannya tidak
         tersedia. Aturan slot publik (termasuk jeda 60 menit). 404 `item_not_found` bila item bukan milik
-        pembelian.
+        pembelian. 400 `invalid_purchase_id`/`invalid_item`/`invalid_range`.
       security:
         - bearerAuth: []
       parameters:
@@ -18797,7 +18831,8 @@ paths:
         SUPER_ADMIN, CLINIC_ADMIN and RECEPTIONIST within their clinic; PROFESSIONAL for own sessions. Client
         and psychologist are emailed the new time. Refusals are problem+json with the code in `title`:
         slot_taken, session_changed, same_slot, slot_in_past, not_reschedulable, session_already_started,
-        unavailable, schedule_busy, forbidden, upstream_write_failed.
+        unavailable, schedule_busy, forbidden, upstream_write_failed, and beyond_validity: a package session
+        cannot move past the last day of its purchase's validity (`detail`, in Indonesian, names that day).
       requestBody:
         required: true
         content:
@@ -18838,7 +18873,7 @@ paths:
         '409':
           description: slot_taken, session_changed, not_reschedulable, session_already_started
         '422':
-          description: Validation error, or slot_in_past
+          description: Validation error, slot_in_past, or beyond_validity (package session)
         '503':
           description: schedule_busy, upstream_write_failed
       security:

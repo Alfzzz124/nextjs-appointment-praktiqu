@@ -13,10 +13,12 @@
  *   - Sesi scheduled milik pembelian cancelled (pembatalan janjinya gagal saat pelepasan):
  *     janji PENDING/BOOKED dibatalkan lalu sesi → returned; janji yang sudah batal → returned;
  *     janji yang ditahan untuk persetujuan psikolog dibiarkan (kuota tidak pernah dikembalikan
- *     untuk janji yang masih hidup). Pembelian lunas yang dibatalkan staf mengikuti aturan refundnya
+ *     untuk janji yang masih hidup), kecuali staf yang membatalkan pembeliannya. Pembelian lunas yang dibatalkan staf mengikuti aturan refundnya
  *     (sessionUsesQuota): sesi yang memakai kuota diselesaikan dengan aturan biasa, sisanya — termasuk
  *     yang menunggu persetujuan — dibatalkan dan returned.
- *   - Pembelian pending_payment yang lewat TTL + 15 menit → dilepas (cadangan job tak-dibayar).
+ *   - Pembelian pending_payment yang lewat TTL + 15 menit → dilepas (cadangan job tak-dibayar). Kalau
+ *     ditolak karena ada ordernya, ordernya dicek ke WooCommerce (recoverStalePackagePayment): lunas →
+ *     diaktifkan, tidak pernah dibayar → dilepas.
  *   - Fase 3 (spec 2026-12-18 §3): pembelian active yang kuotanya habis terpakai → completed, yang lewat
  *     masa berlaku → expired, lalu email pengingat H-14/H-3.
  */
@@ -26,6 +28,7 @@ import { DEFAULT_TIMEZONE } from '@/lib/time';
 import {
   PURCHASE_STATUS,
   SESSION_QUOTA_STATUS,
+  STAFF_CANCEL_REASON,
   acquireReconcileLease,
   listActivePurchasesNeedingConfirmation,
   releaseReconcileLease,
@@ -34,6 +37,7 @@ import {
   listScheduledSessions,
   listScheduledSessionsOfCancelledPurchases,
   listStaleUnpaidPurchaseIds,
+  deferStaleUnpaidPurchase,
   resolveSession,
   findSessionByAppointment,
   completePurchase,
@@ -49,6 +53,7 @@ import {
 import { SESSION_STATUS, listSessionsByIds, type SessionRow } from '@/repositories/wp/sessions.repo';
 import { APPROVAL_STATE, cancelApproved, findApproval, findApprovals } from '@/services/approval/store';
 import { minutesUntil } from '@/services/booking/booking-policy';
+import { recoverStalePackagePayment } from '@/services/payments/payment.service';
 import { unpaidBookingTtlMinutes } from '@/services/public/unpaid-booking';
 import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
 import { settlePackageSession } from './session-hooks';
@@ -66,6 +71,12 @@ export type ReconcileResult = {
   /** Sesi milik pembelian cancelled yang dikembalikan ke kuota oleh sapuan ini. */
   cancelledSwept: number;
   unpaidCancelled: number;
+  /** Pembelian basi berorder pending/paid yang pembayarannya dicek lari ini (paling banyak PAYMENT_CHECKS_PER_RUN). */
+  paymentsChecked: number;
+  /** Di antaranya: ternyata lunas, dan pembeliannya sekarang aktif. */
+  paymentsRecovered: number;
+  /** Di antaranya: uangnya masuk tapi pembeliannya tidak bisa diaktifkan (perlu diperiksa manual). */
+  paymentsStuck: number;
   /** Pembelian aktif yang email konfirmasinya diulang (applyPaidSideEffectsPackage). */
   confirmationsRetried: number;
   /** Sesi di main loop yang dilewati: janjinya hilang di KiviCare, atau PENDING yang jamnya baru lewat / tanpa jam. */
@@ -88,6 +99,8 @@ const LOCK_TTL_MS = 30 * 60_000;
 
 const BATCH = 500;
 const STALE_GRACE_MINUTES = 15;
+/** Tiap pengecekan = satu panggilan WooCommerce, berurutan; sisanya jam berikutnya. */
+const PAYMENT_CHECKS_PER_RUN = 20;
 /** Janji PENDING yang jam mulainya sudah lewat selama ini tidak pernah terkonfirmasi → dibatalkan. */
 const UNCONFIRMED_CANCEL_AFTER_MINUTES = 24 * 60;
 // expired ikut: sesinya dibayar dan dijadwalkan dalam masa berlaku, jadi konfirmasi yang gagal tetap diulang.
@@ -127,7 +140,11 @@ async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Prom
       }
       if (row.status === SESSION_STATUS.PENDING || row.status === SESSION_STATUS.BOOKED) {
         const approval = !refundedAt && row.status === SESSION_STATUS.PENDING ? await findApproval(id) : null;
-        if (approval && (approval.state === APPROVAL_STATE.AWAITING || approval.state === APPROVAL_STATE.APPROVED)) {
+        // Batal staf sebelum lunas: yang masih menunggu persetujuan ikut dibatalkan, sama dengan releaseSessions.
+        const held =
+          approval?.state === APPROVAL_STATE.APPROVED ||
+          (approval?.state === APPROVAL_STATE.AWAITING && s.cancelReason !== STAFF_CANCEL_REASON);
+        if (approval && held) {
           await logging.warn('package: janji pembelian batal masih ditahan untuk persetujuan — kuota tidak dikembalikan', {
             resource: 'session',
             resourceId: String(id),
@@ -213,6 +230,25 @@ async function retryConfirmations(result: ReconcileResult, now: Date): Promise<v
   }
 }
 
+/** Pembelian basi yang ditolak dibatalkan. Yang belum selesai dipindah ke belakang antrean, juga saat galat. */
+async function recoverPayment(purchaseId: string, now: Date, result: ReconcileResult): Promise<void> {
+  result.paymentsChecked += 1;
+  let settled = false;
+  try {
+    const outcome = await recoverStalePackagePayment(purchaseId, now);
+    settled = outcome !== 'waiting' && outcome !== 'stuck';
+    if (outcome === 'activated') result.paymentsRecovered += 1;
+    else if (outcome === 'released') result.unpaidCancelled += 1;
+    else if (outcome === 'stuck') result.paymentsStuck += 1;
+  } finally {
+    if (!settled) {
+      await deferStaleUnpaidPurchase(purchaseId, now).catch((err) =>
+        logging.error('package: memindah pembelian basi ke belakang antrean gagal', err, { resource: 'package_purchase', resourceId: purchaseId }),
+      );
+    }
+  }
+}
+
 /** Satu lari sekaligus: lihat acquireReconcileLease untuk alasan memilih lease di DB, bukan GET_LOCK. */
 export async function reconcilePackageSessions(now: Date = new Date()): Promise<ReconcileResult> {
   const token = await acquireReconcileLease(now, LOCK_TTL_MS);
@@ -236,6 +272,9 @@ const emptyResult = (): ReconcileResult => ({
   confirmed: 0,
   cancelledSwept: 0,
   unpaidCancelled: 0,
+  paymentsChecked: 0,
+  paymentsRecovered: 0,
+  paymentsStuck: 0,
   confirmationsRetried: 0,
   skipped: 0,
   orphaned: 0,
@@ -317,6 +356,7 @@ async function runReconcile(now: Date): Promise<ReconcileResult> {
     for (const purchaseId of await listStaleUnpaidPurchaseIds(before, 100)) {
       try {
         if (await cancelPurchaseIfUnpaid(purchaseId, 'unpaid', now)) result.unpaidCancelled += 1;
+        else if (result.paymentsChecked < PAYMENT_CHECKS_PER_RUN) await recoverPayment(purchaseId, now, result);
       } catch (err) {
         result.failed += 1;
         await logging.error('package: pelepasan pembelian basi gagal', err, { resource: 'package_purchase', resourceId: purchaseId });

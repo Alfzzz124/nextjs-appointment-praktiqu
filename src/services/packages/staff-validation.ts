@@ -37,6 +37,9 @@ export const refundDoneBodySchema = z
   })
   .strict();
 
+/** Bentuk dokumen badan yang sama, tanpa preprocess (generator OpenAPI tidak bisa membacanya). */
+export const refundDoneBodyDocSchema = z.object({ note: z.string().max(500).nullable().optional() }).strict();
+
 /** Panjang maksimum header Idempotency-Key Janji Manual dari kuota (kolom kunci varchar 191). */
 export const IDEMPOTENCY_KEY_MAX = 128;
 

@@ -86,6 +86,7 @@ import {
   PURCHASE_STATUSES,
   cancelPurchaseBodySchema,
   packageQuotaResponseSchema,
+  refundDoneBodyDocSchema,
   resendLinkResponseSchema,
   staffCancelResponseSchema,
   staffPurchaseListResponseSchema,
@@ -1182,7 +1183,11 @@ registry.registerPath({
   path: '/api/v1/internal/package-sessions/reconcile',
   tags: ['internal'],
   summary: 'Hourly reconciliation of package session quota (cron)',
-  description: 'Header `x-cron-secret` = CRON_SECRET. Tanpa CRON_SECRET → 503 (gagal tertutup).',
+  description:
+    'Header `x-cron-secret` = CRON_SECRET. Tanpa CRON_SECRET → 503 (gagal tertutup). `paymentsChecked` = pembelian basi ' +
+    'berorder pending/paid yang dicek ke WooCommerce (paling banyak 20 per lari); `paymentsRecovered` = di antaranya yang ' +
+    'jadi aktif; `paymentsStuck` = uangnya masuk tapi tidak bisa diaktifkan, periksa manual. `lockedOut: true` = lari lain ' +
+    'masih berjalan, tidak ada yang dikerjakan.',
   request: { headers: z.object({ 'x-cron-secret': z.string() }) },
   responses: { 200: json(reconcileResponseSchema, 'Summary'), 401: problem, 500: problem, 503: problem },
 });
@@ -1201,7 +1206,6 @@ const staffPurchaseListQueryDocSchema = z.object({
   page: z.number().int().min(1).optional(),
   perPage: z.number().int().min(1).max(50).optional(),
 });
-const refundDoneBodyDocSchema = z.object({ note: z.string().max(500).nullable().optional() });
 const STAFF_SCOPE_NOTE =
   'Cakupan sama dengan layanan: super semua, admin dan resepsionis kliniknya, psikolog miliknya, pemilik klinik ' +
   'lewat OWNER_ROUTES. Di luar cakupan → 404 `purchase_not_found`. Akun tanpa tautan WordPress → 403.';
@@ -1211,7 +1215,7 @@ registry.registerPath({
   path: '/api/v1/package-purchases',
   tags: ['package-purchases'],
   summary: 'List package purchases (Paket Klien)',
-  description: `${STAFF_SCOPE_NOTE} Terbaru dulu. \`q\` mencari nama atau email klien. \`perPage\` ≤ 50 (bawaan 50).`,
+  description: `${STAFF_SCOPE_NOTE} Terbaru dulu. \`q\` mencari nama atau email klien. \`perPage\` ≤ 50 (bawaan 50). 422 \`invalid_query\`.`,
   security: auth,
   request: { query: staffPurchaseListQueryDocSchema },
   responses: { 200: json(staffPurchaseListResponseSchema, 'Purchases'), 401: problem, 403: problem, 422: problem },
@@ -1222,7 +1226,7 @@ registry.registerPath({
   path: '/api/v1/package-purchases/{id}',
   tags: ['package-purchases'],
   summary: 'One package purchase with sessions and refund',
-  description: `${STAFF_SCOPE_NOTE} \`refundPreview\` dan \`lastDate\` hanya untuk pembelian active.`,
+  description: `${STAFF_SCOPE_NOTE} \`refundPreview\` dan \`lastDate\` hanya untuk pembelian active. 400 \`invalid_purchase_id\`.`,
   security: auth,
   request: { params: z.object({ id: purchaseIdParam }) },
   responses: { 200: json(staffPurchaseResponseSchema, 'Purchase'), 400: problem, 401: problem, 403: problem, 404: problem },
@@ -1235,7 +1239,7 @@ registry.registerPath({
   summary: 'Resend the package confirmation email (same link)',
   description:
     'Hanya pembelian active (409 `purchase_not_active`). Tautan yang sama, tidak bisa dicabut. 3 kali per pembelian ' +
-    'per jam (429 `resend_rate_limited`, header Retry-After). 422 `client_has_no_email`, 502 `confirmation_email_failed`.',
+    'per jam (429 `resend_rate_limited`, header Retry-After). 400 `invalid_purchase_id`, 422 `client_has_no_email`, 502 `confirmation_email_failed`.',
   security: auth,
   request: { params: z.object({ id: purchaseIdParam }) },
   responses: { 200: json(resendLinkResponseSchema, 'Sent'), 400: problem, 401: problem, 403: problem, 404: problem, 409: problem, 422: problem, 429: problem, 502: problem, 503: problem },
@@ -1247,12 +1251,14 @@ registry.registerPath({
   tags: ['package-purchases'],
   summary: 'Cancel a package purchase (admin, super admin)',
   description:
-    'pending_payment → batal tanpa refund (409 `payment_in_progress` bila pembayaran berjalan). active → batal; sesi yang ' +
-    'tidak memakai kuota dibatalkan dan dikembalikan; refund = harga − nilai sesi yang memakai kuota (consumed, sudah ' +
-    'check-in/check-out, atau sudah mulai dan tidak sedang menunggu persetujuan psikolog), NEEDED bila > 0. ' +
+    'pending_payment → batal tanpa refund, janji yang menunggu persetujuan ikut dibatalkan (409 `payment_in_progress` bila ' +
+    'pembayaran berjalan). active → batal; sesi yang tidak memakai kuota dibatalkan dan dikembalikan; refund = harga − ' +
+    'nilai sesi yang memakai kuota (consumed, sudah check-in/check-out, atau sudah mulai dan pernah terkonfirmasi), ' +
+    'NEEDED bila > 0. Janji yang masih PENDING tidak pernah memakai kuota, apa pun jamnya. ' +
     '`meta.failedAppointmentIds` = janji yang gagal dibatalkan lewat plugin (diulang rekonsiliasi). Status lain → 409 ' +
     '`purchase_not_cancellable`. Peran selain admin/super → 403. 503 `purchase_view_failed`: pembelian SUDAH dibatalkan, ' +
-    'muat ulang, jangan kirim ulang.',
+    'muat ulang, jangan kirim ulang. 400 `invalid_purchase_id`/`invalid_json`; 422 `validation_failed` (`reason` 3–500 ' +
+    'karakter).',
   security: auth,
   request: {
     params: z.object({ id: purchaseIdParam }),
@@ -1268,7 +1274,8 @@ registry.registerPath({
   summary: 'Mark a package refund as done (admin, super admin)',
   description:
     'Hanya bila refundStatus NEEDED (409 `refund_not_needed`). Badan boleh kosong. 503 `purchase_view_failed`: refund ' +
-    'SUDAH ditandai selesai, muat ulang, jangan kirim ulang.',
+    'SUDAH ditandai selesai, muat ulang, jangan kirim ulang. 400 `invalid_purchase_id`/`invalid_json`; 422 ' +
+    '`validation_failed` (`note` ≤ 500, tanpa field lain).',
   security: auth,
   request: {
     params: z.object({ id: purchaseIdParam }),
@@ -1284,7 +1291,8 @@ registry.registerPath({
   summary: 'Bookable slots for one purchased item (staff)',
   description:
     'Rentang ≤ 31 hari, dipotong di `lastDate`. Kosong bila pembelian tidak active atau layanannya tidak tersedia. Aturan ' +
-    'slot publik (termasuk jeda 60 menit). 404 `item_not_found` bila item bukan milik pembelian.',
+    'slot publik (termasuk jeda 60 menit). 404 `item_not_found` bila item bukan milik pembelian. 400 `invalid_purchase_id`/' +
+    '`invalid_item`/`invalid_range`.',
   security: auth,
   request: { params: z.object({ id: purchaseIdParam }), query: z.object({ purchaseItemId: z.string(), ...rangeQuery }) },
   responses: { 200: json(linkSlotsResponseSchema, 'Slots'), 400: problem, 401: problem, 403: problem, 404: problem, 503: problem },
@@ -1303,7 +1311,8 @@ registry.registerPath({
     'token janji temu booking publik, untuk nomor register FE. Juga 409 `booking_in_progress` dan ' +
     '`upstream_write_rejected` (plugin menolak, atau janjinya dibatalkan saat dijadwalkan); 422 `validation_failed`/' +
     '`idempotency_key_reused`; 503 `purchase_view_failed`/`session_key_not_recorded` berarti sesi TERSIMPAN: kirim ulang ' +
-    'dengan Idempotency-Key yang sama.',
+    'dengan Idempotency-Key yang sama. 503 `upstream_write_failed`/`upstream_misconfigured`/' +
+    '`service_unavailable`: plugin atau DB sementara gagal. 400 `invalid_purchase_id`/`invalid_json`/`invalid_idempotency_key`.',
   security: auth,
   request: {
     params: z.object({ id: purchaseIdParam }),
@@ -1330,7 +1339,7 @@ registry.registerPath({
   summary: 'Active package quota of a client (Janji Manual)',
   description:
     'Pembelian active dalam cakupan staf dengan item tersedia bersisa > 0, kedaluwarsa paling dulu di atas. Kosong = ' +
-    'tidak ada pilihan "Pakai kuota paket".',
+    'tidak ada pilihan "Pakai kuota paket". 400 `invalid_client_id`.',
   security: auth,
   request: { params: z.object({ id: clientIdParam }) },
   responses: { 200: json(packageQuotaResponseSchema, 'Quota'), 400: problem, 401: problem, 403: problem },

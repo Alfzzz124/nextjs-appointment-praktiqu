@@ -226,6 +226,24 @@ describe('pembelian yang dibatalkan staf (fase 3)', () => {
 });
 
 describe('dibatalkan admin selagi pembayaran diproses', () => {
+  it('batal di antara baca dan aktivasi (belum pernah lunas): uangnya dicatat harus dikembalikan', async () => {
+    repo.findPurchase.mockResolvedValueOnce(purchase('pending_payment')).mockResolvedValue({ ...purchase('cancelled'), cancelReason: 'staff', purchasedAt: null });
+    repo.activatePurchase.mockResolvedValue(false);
+    repo.markRefundOwed.mockResolvedValue(true);
+    pac.refundRecipient.mockResolvedValue(null);
+    await applyPaidSideEffectsPackage(ORDER, { justPaid: true }, NOW);
+    expect(repo.markRefundOwed).toHaveBeenCalledWith(PUR, new Prisma.Decimal(1_500_000));
+    expect(appts.confirmPackageAppointment).not.toHaveBeenCalled();
+    expect(email.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('diaktifkan pemanggil lain lalu dibatalkan staf: refund penuh tidak ditandai', async () => {
+    repo.findPurchase.mockResolvedValueOnce(purchase('pending_payment')).mockResolvedValue({ ...purchase('cancelled'), cancelReason: 'staff', purchasedAt: NOW });
+    repo.activatePurchase.mockResolvedValue(false);
+    await applyPaidSideEffectsPackage(ORDER, { justPaid: true }, NOW);
+    expect(repo.markRefundOwed).not.toHaveBeenCalled();
+  });
+
   it('sesi yang gagal dikonfirmasi karena sudah batal tidak dikirim ke klien sebagai paket aktif', async () => {
     repo.findPurchase.mockResolvedValueOnce(purchase('active')).mockResolvedValue(purchase('cancelled'));
     appts.confirmPackageAppointment.mockResolvedValue('skipped');

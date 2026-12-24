@@ -14,13 +14,14 @@ import { logging } from '@/lib/logging';
 import {
   PURCHASE_STATUS,
   SESSION_QUOTA_STATUS,
+  STAFF_CANCEL_REASON,
   cancelPurchaseIfNoPayment,
   findPurchase,
   resolveSession,
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
 import { SESSION_STATUS, listSessionsByIds } from '@/repositories/wp/sessions.repo';
-import { findApprovals } from '@/services/approval/store';
+import { APPROVAL_STATE, findApprovals } from '@/services/approval/store';
 import { unpaidBookingTtlMinutes } from '@/services/public/unpaid-booking';
 import { cancelPackageAppointment } from './appointments';
 
@@ -53,9 +54,10 @@ export async function schedulePackageUnpaidCancel(purchaseId: string, now: Date 
  * Batalkan janji PENDING atau BOOKED (mis. staf menandainya lunas) yang tidak ditahan untuk
  * persetujuan, lalu kembalikan sesinya; sama dengan sapuan pembelian batal di rekonsiliasi.
  * Janji yang ditahan atau sudah CHECK_IN/CHECK_OUT dibiarkan scheduled (janji hidup tidak
- * boleh kehilangan kuotanya).
+ * boleh kehilangan kuotanya). `releaseAwaiting` (batal staf): janji yang masih menunggu persetujuan
+ * ikut dibatalkan, karena pembeliannya tidak pernah lunas dan sudah diputuskan batal.
  */
-export async function releaseSessions(purchase: PurchaseRow, now: Date): Promise<void> {
+export async function releaseSessions(purchase: PurchaseRow, now: Date, releaseAwaiting = false): Promise<void> {
   const scheduled = purchase.items.flatMap((i) => i.sessions.filter((s) => s.status === SESSION_QUOTA_STATUS.SCHEDULED));
   if (scheduled.length === 0) return;
   const ids = scheduled.map((s) => Number(s.appointmentId));
@@ -68,7 +70,8 @@ export async function releaseSessions(purchase: PurchaseRow, now: Date): Promise
     const id = Number(s.appointmentId);
     const row = rows.get(id);
     if (row && (row.status === SESSION_STATUS.PENDING || row.status === SESSION_STATUS.BOOKED)) {
-      if (approvals.has(id)) {
+      const approval = approvals.get(id);
+      if (approval && !(releaseAwaiting && approval.state === APPROVAL_STATE.AWAITING)) {
         // Janji masih hidup: kuotanya tidak boleh kembali. Sesi dibiarkan scheduled.
         await logging.warn('package: janji ditahan persetujuan, tidak dilepas bersama pembelian', {
           resource: 'session',
@@ -113,7 +116,7 @@ export async function cancelPurchaseIfUnpaid(
 
   // Ditolak karena checkout sedang dibuka: rekonsiliasi per jam mencobanya lagi.
   if (!(await cancelPurchaseIfNoPayment(purchaseId, reason, now))) return false;
-  await releaseSessions(purchase, now);
+  await releaseSessions(purchase, now, reason === STAFF_CANCEL_REASON);
   await logging.audit('package_purchase.cancelled', {
     userId: null,
     resource: 'package_purchase',

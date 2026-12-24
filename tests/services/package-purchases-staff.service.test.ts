@@ -38,7 +38,7 @@ const log = vi.hoisted(() => ({ audit: vi.fn(), logging: { audit: vi.fn(), warn:
 vi.mock('@/lib/logging', () => log);
 
 import * as staff from '@/services/packages/staff.service';
-import { staffPurchaseListQuerySchema } from '@/services/packages/staff-validation';
+import { staffPurchaseDetailSchema, staffPurchaseListQuerySchema, staffPurchaseRowSchema } from '@/services/packages/staff-validation';
 import { ConfirmationEmailFailedError, PurchaseViewFailedError, ResendRateLimitedError } from '@/services/packages/errors';
 
 const NOW = new Date('2026-12-18T03:00:00Z'); // 10:00 WIB
@@ -191,6 +191,13 @@ describe('getStaffPurchase', () => {
     expect((await staff.getStaffPurchase(PUR, scope(4n, null), NOW)).refundPreview).toBe('1125000');
   });
 
+  it('refundPreview: sesi PENDING yang jamnya lewat tanpa catatan persetujuan ikut dikembalikan', async () => {
+    const before = (await staff.getStaffPurchase(PUR, scope(4n, null), NOW)).refundPreview;
+    const rows = (await sessions.listSessionsByIds([])) as Array<{ id: number; status: string }>;
+    sessions.listSessionsByIds.mockResolvedValue(rows.map((r) => (r.id === 902 ? { ...r, status: 'PENDING' } : r)));
+    const after = (await staff.getStaffPurchase(PUR, scope(4n, null), NOW)).refundPreview;
+    expect([before, after]).toEqual(['750000', '1125000']);
+  });
   it('refund selesai: penutup dan catatan; bukan active → tanpa refundPreview dan lastDate', async () => {
     repo.findPurchase.mockResolvedValue(
       purchase({ status: 'cancelled', refundAmount: new Prisma.Decimal(750000), refundStatus: 'DONE', refundNote: 'transfer BCA', refundedAt: NOW, refundClosedBy: 77n }),
@@ -200,6 +207,32 @@ describe('getStaffPurchase', () => {
     expect(store.findWpUserContact).toHaveBeenCalledWith(77);
     expect(d.refundPreview).toBeNull();
     expect(d.lastDate).toBeNull();
+  });
+});
+
+describe('keluaran nyata cocok dengan skema kontrak (strict)', () => {
+  const unpaid = { status: 'pending_payment', purchasedAt: null, expiresAt: null };
+  const closed = {
+    status: 'cancelled', cancelReason: 'staff', cancelledAt: NOW, refundStatus: 'DONE', refundAmount: new Prisma.Decimal(750000),
+    refundNote: 'transfer', refundedAt: NOW, refundClosedBy: 24n,
+  };
+  it.each([
+    ['active', {}],
+    ['pending_payment, janjinya hilang di KiviCare', unpaid],
+    ['refund ditutup', closed],
+    ['USD', { currency: 'USD', priceUsd: new Prisma.Decimal('100.00') }],
+  ])('%s', async (_label, over) => {
+    if (over === unpaid) {
+      sessions.listSessionsByIds.mockResolvedValue([]);
+      patients.findPatientsByIds.mockResolvedValue([]);
+    }
+    const p = purchase(over);
+    repo.findPurchase.mockResolvedValue(p);
+    repo.listPurchasesForStaff.mockResolvedValue({ rows: [p], total: 1 });
+    const d = await staff.getStaffPurchase(PUR, scope(4n, null), NOW);
+    expect(staffPurchaseDetailSchema.parse(d)).toEqual(d);
+    const row = (await staff.listStaffPurchases(query(), scope(4n, null))).data[0];
+    expect(staffPurchaseRowSchema.parse(row)).toEqual(row);
   });
 });
 

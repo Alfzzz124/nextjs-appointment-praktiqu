@@ -16,6 +16,7 @@
  */
 import { DEFAULT_TIMEZONE } from '@/lib/time';
 import { logging } from '@/lib/logging';
+import { findDoctorById } from '@/repositories/wp/doctors.repo';
 import { findSessionById } from '@/repositories/wp/sessions.repo';
 import {
   PURCHASE_STATUS,
@@ -25,7 +26,7 @@ import {
   resolveSession,
 } from '@/repositories/package-purchases.repo';
 import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
-import { isBeforeCancelCutoff } from './policy';
+import { isBeforeCancelCutoff, purchaseLastValidDate } from './policy';
 import { awaitingApprovalIds, sessionUsesQuota, staffRefundedAt } from './refund';
 
 /**
@@ -96,6 +97,18 @@ export async function settlePackageSessionSafe(
     });
     return null;
   }
+}
+
+/**
+ * Tanggal terakhir (YYYY-MM-DD, zona psikolog) sesi paket boleh berlangsung, atau null: bukan janji
+ * paket, atau pembeliannya tanpa masa berlaku. Hanya masa berlaku; batas pemesanan publik tidak ikut.
+ * Galat pencarian sengaja merambat: sesi paket tidak boleh lolos melewati masa berlaku.
+ */
+export async function packageLastValidDate(appointmentId: number): Promise<string | null> {
+  const purchase = (await findSessionByAppointment(appointmentId))?.purchaseItem.purchase;
+  if (!purchase?.expiresAt) return null;
+  const doctor = await findDoctorById(purchase.doctorId);
+  return purchaseLastValidDate(purchase.expiresAt, doctor?.timezone || DEFAULT_TIMEZONE);
 }
 
 /** "Lunas via paket?" Galat dibaca tidak, supaya jalur batal tetap berjalan seperti sebelumnya. */

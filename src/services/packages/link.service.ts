@@ -29,11 +29,10 @@ import { findMappingsByIds, type ClinicServiceRow } from '@/repositories/wp/serv
 import { SESSION_STATUS, findSessionById } from '@/repositories/wp/sessions.repo';
 import { isBeingConfirmed } from '@/services/approval/service';
 import { findApproval, findWpUserContact } from '@/services/approval/store';
-import { localDate } from '@/services/booking/booking-policy';
 import type { PublicDaySlots } from '@/services/public/public-catalog.service';
 import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
 import type { PackageError } from './errors';
-import { PACKAGE_CANCEL_CUTOFF_MINUTES, isBeforeCancelCutoff, lastSchedulableDate } from './policy';
+import { PACKAGE_CANCEL_CUTOFF_MINUTES, isBeforeCancelCutoff, lastSchedulableDate, purchaseLastValidDate } from './policy';
 import { settlePackageSession } from './session-hooks';
 import { checkPackageSlot, hhmmss, packageSlotsForRange, plusMinutes, slotProblem } from './slots';
 import type { LinkSessionInput } from './public-validation';
@@ -102,7 +101,7 @@ export async function purchaseForToken(token: string): Promise<PurchaseRow | nul
 export async function lastDateFor(purchase: PurchaseRow, now: Date): Promise<{ tz: string; lastDate: string }> {
   const doctor = await findDoctorById(purchase.doctorId);
   const tz = doctor?.timezone || DEFAULT_TIMEZONE;
-  return { tz, lastDate: lastSchedulableDate(now, purchase.expiresAt ? localDate(purchase.expiresAt, tz) : null, tz) };
+  return { tz, lastDate: lastSchedulableDate(now, purchaseLastValidDate(purchase.expiresAt, tz), tz) };
 }
 
 export async function usableMapping(purchase: PurchaseRow, mappingId: bigint): Promise<ClinicServiceRow | null> {

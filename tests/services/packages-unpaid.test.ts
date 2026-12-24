@@ -139,6 +139,21 @@ describe('cancelPurchaseIfUnpaid: kegagalan dan janji ditahan', () => {
     expect(repo.resolveSession).not.toHaveBeenCalled();
     expect(log.logging.warn).toHaveBeenCalled();
   });
+  it('batal staf: janji yang menunggu persetujuan ikut dibatalkan dan kuotanya kembali; yang sudah APPROVED tetap dibiarkan', async () => {
+    repo.findPurchase.mockResolvedValue(twoScheduled());
+    sessions.listSessionsByIds.mockResolvedValue([{ id: 901, status: 'PENDING' }, { id: 903, status: 'PENDING' }]);
+    appts.cancelPackageAppointment.mockResolvedValue(undefined);
+    store.findApprovals.mockResolvedValue(new Map([[901, { state: 'AWAITING' }], [903, { state: 'APPROVED' }]]));
+    expect(await cancelPurchaseIfUnpaid(PUR, 'staff', NOW)).toBe(true);
+    expect(appts.cancelPackageAppointment.mock.calls).toEqual([[901, null, NOW]]);
+    expect(repo.resolveSession.mock.calls).toEqual([['s1', 'returned', NOW]]);
+  });
+  it('alasan lain: janji AWAITING tetap ditahan', async () => {
+    store.findApprovals.mockResolvedValue(new Map([[901, { state: 'AWAITING' }]]));
+    await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW);
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+    expect(repo.resolveSession).not.toHaveBeenCalled();
+  });
   it('pemanggilan kedua yang terlambat (cancelPurchaseIfNoPayment false): tidak ada yang disentuh', async () => {
     repo.cancelPurchaseIfNoPayment.mockResolvedValue(false);
     expect(await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW)).toBe(false);

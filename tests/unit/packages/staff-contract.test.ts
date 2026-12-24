@@ -1,6 +1,9 @@
 /**
  * "Kontrak API staf" (rencana BE fase 3) = tipe TS staff-view / staff.service = skema zod OpenAPI.
- * Skema .strict(): field yang ditambah di tipe tapi tidak di skema (atau sebaliknya) gagal di sini.
+ * Fixture bertipe TS dan skemanya .strict(), jadi field yang ditambah di tipe tapi tidak di skema (atau
+ * sebaliknya) gagal di sini; `emptyDetail` memastikan setiap field nullable boleh null. Keluaran nyata
+ * staffRows/staffDetail dicocokkan dengan skema yang sama di tests/services/package-purchases-staff.service.test.ts
+ * dan tests/integration/packages/fase-3.test.ts.
  */
 import { describe, expect, it } from 'vitest';
 import type { LinkScheduled } from '@/services/packages/link.service';
@@ -12,11 +15,14 @@ import {
 } from '@/services/packages/public-validation';
 import type { PurchaseCreated } from '@/services/packages/purchase.service';
 import type { QuotaPurchase } from '@/services/packages/staff.service';
+import type { ReconcileResult } from '@/services/packages/reconcile.service';
 import type { PurchaseView } from '@/services/packages/view';
 import type { StaffPurchaseDetail } from '@/services/packages/staff-view';
 import {
   packageQuotaResponseSchema,
   quotaPurchaseSchema,
+  refundDoneBodyDocSchema,
+  refundDoneBodySchema,
   resendLinkResponseSchema,
   staffCancelResponseSchema,
   staffPurchaseDetailSchema,
@@ -59,6 +65,41 @@ const detail: StaffPurchaseDetail = {
   lastDate: '2027-02-16',
 };
 
+/** Baru dibuat, belum dibayar, janjinya hilang di KiviCare: semua field nullable bernilai null. */
+const emptyDetail: StaffPurchaseDetail = {
+  ...detail,
+  buyer: { patientId: 522, name: '', email: '', mobile: null },
+  status: 'pending_payment',
+  purchasedAt: null,
+  expiresAt: null,
+  cancelledAt: null,
+  cancelReason: null,
+  priceUsd: null,
+  refundAmount: null,
+  sessions: [{ ...detail.sessions[0], date: null, startTime: null, appointmentStatus: null, quotaStatus: 'scheduled', origin: 'checkout', resolvedAt: null }],
+  refund: { status: 'NONE', amount: null, note: null, refundedAt: null, closedBy: null },
+  refundPreview: null,
+  lastDate: null,
+};
+
+/** Dibatalkan staf, refundnya sudah ditutup, pembelian USD: field nullable yang kosong di `detail` terisi. */
+const refundedDetail: StaffPurchaseDetail = {
+  ...detail,
+  buyer: { ...detail.buyer, mobile: '+628111111' },
+  status: 'cancelled',
+  cancelledAt: '2026-12-18T03:00:00.000Z',
+  cancelReason: 'staff',
+  currency: 'USD',
+  priceUsd: '100.00',
+  refundStatus: 'DONE',
+  refundAmount: '66.67',
+  refund: {
+    status: 'DONE', amount: '66.67', note: 'transfer 19 Des', refundedAt: '2026-12-19T03:00:00.000Z', closedBy: { id: 24, name: 'Admin Klinik' },
+  },
+  refundPreview: null,
+  lastDate: null,
+};
+
 const quota: QuotaPurchase = {
   purchaseId: 'clpembelian000000000000001',
   packageName: 'Paket Terapi 4 Sesi',
@@ -70,8 +111,8 @@ const quota: QuotaPurchase = {
 };
 
 describe('kontrak API staf', () => {
-  it('rincian lolos skema strict', () => {
-    expect(staffPurchaseDetailSchema.parse(detail)).toEqual(detail);
+  it.each([['active', detail], ['semua nullable null', emptyDetail], ['refund ditutup', refundedDetail]])('rincian lolos skema strict: %s', (_label, d) => {
+    expect(staffPurchaseDetailSchema.parse(d)).toEqual(d);
   });
   it('baris = rincian tanpa field khusus rincian', () => {
     const { sessions: _s, refund: _r, refundPreview: _p, lastDate: _l, ...row } = detail;
@@ -140,9 +181,22 @@ describe('kontrak respons publik paket', () => {
     expect(linkScheduledResponseSchema.parse({ data: register })).toEqual({ data: register });
   });
 
-  it('rekonsiliasi membawa tiga angka fase 3', () => {
-    const data = { checked: 1, returned: 0, consumed: 0, confirmed: 0, unpaidCancelled: 0, expired: 2, remindersSent: 3, completed: 4, failed: 0 };
+  it('rekonsiliasi: semua angka hasilnya, dan lockedOut bila lari lain masih berjalan', () => {
+    const data: Required<ReconcileResult> = {
+      checked: 1, returned: 0, consumed: 0, confirmed: 0, cancelledSwept: 5, unpaidCancelled: 0, paymentsChecked: 6, paymentsRecovered: 7, paymentsStuck: 8,
+      confirmationsRetried: 9, skipped: 10, orphaned: 11, expired: 2, remindersSent: 3, completed: 4, failed: 0, lockedOut: true,
+    };
     expect(reconcileResponseSchema.parse({ data })).toEqual({ data });
+    const { lockedOut: _l, ...normal } = data;
+    expect(reconcileResponseSchema.parse({ data: normal })).toEqual({ data: normal });
+  });
+
+  it('badan refund-done di dokumen menolak field asing, sama dengan runtime', () => {
+    for (const schema of [refundDoneBodySchema, refundDoneBodyDocSchema]) {
+      expect(schema.safeParse({ note: 'ok' }).success).toBe(true);
+      expect(schema.safeParse({}).success).toBe(true);
+      expect(schema.safeParse({ note: 'ok', lain: 1 }).success).toBe(false);
+    }
   });
 });
 

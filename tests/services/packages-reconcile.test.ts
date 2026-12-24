@@ -24,7 +24,10 @@ const repo = vi.hoisted(() => ({
   expirePurchase: vi.fn(),
   listReminderCandidates: vi.fn(),
   markRemindersSent: vi.fn(),
+  deferStaleUnpaidPurchase: vi.fn(),
 }));
+const payments = vi.hoisted(() => ({ recoverStalePackagePayment: vi.fn() }));
+vi.mock('@/services/payments/payment.service', () => payments);
 const paid = vi.hoisted(() => ({ applyPaidSideEffectsPackage: vi.fn() }));
 vi.mock('@/services/packages/paid.service', () => paid);
 vi.mock('@/repositories/package-purchases.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/package-purchases.repo')>()), ...repo }));
@@ -87,6 +90,8 @@ beforeEach(() => {
   repo.expirePurchase.mockResolvedValue(true);
   repo.listReminderCandidates.mockResolvedValue([]);
   repo.markRemindersSent.mockResolvedValue(undefined);
+  repo.deferStaleUnpaidPurchase.mockResolvedValue(undefined);
+  payments.recoverStalePackagePayment.mockResolvedValue('none');
   reminders.deliverPackageReminder.mockResolvedValue('sent');
 });
 
@@ -99,7 +104,8 @@ describe('reconcilePackageSessions', () => {
     expect(appts.confirmPackageAppointment.mock.calls[0][0]).toMatchObject({ id: 903 });
     expect(repo.listStaleUnpaidPurchaseIds).toHaveBeenCalledWith(new Date(NOW.getTime() - 75 * 60_000), 100);
     expect(unpaid.cancelPurchaseIfUnpaid).toHaveBeenCalledWith('clbasi00000000000000000001', 'unpaid', NOW);
-    expect(r).toEqual({ checked: 4, returned: 1, consumed: 1, confirmed: 1, cancelledSwept: 0, unpaidCancelled: 1, confirmationsRetried: 0, skipped: 0, orphaned: 0, failed: 0, expired: 0, remindersSent: 0, completed: 0 });
+    expect(r).toEqual({ checked: 4, returned: 1, consumed: 1, confirmed: 1, cancelledSwept: 0, unpaidCancelled: 1, confirmationsRetried: 0, skipped: 0, orphaned: 0, failed: 0, expired: 0, remindersSent: 0, completed: 0, paymentsChecked: 0, paymentsRecovered: 0, paymentsStuck: 0 });
+    expect(payments.recoverStalePackagePayment).not.toHaveBeenCalled();
   });
 
   it('asal sesi diteruskan ke konfirmasi: sesi staf tidak boleh ditahan untuk persetujuan', async () => {
@@ -180,6 +186,37 @@ describe.each(['active', 'expired'])('PENDING yang belum terkonfirmasi, pembelia
     const r = await run([{ id: 903, ...at('2026-12-01') }, { id: 904, ...at('2026-12-01') }]);
     expect(hooks.settlePackageSession.mock.calls).toEqual([[904, 'cancelled_unbooked', NOW]]);
     expect(r).toMatchObject({ failed: 1, returned: 1 });
+  });
+});
+
+describe('pembelian basi yang tidak bisa dibatalkan karena ada ordernya', () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `clorder${String(i).padStart(18, '0')}`);
+  beforeEach(() => {
+    repo.listScheduledSessions.mockResolvedValue([]);
+    unpaid.cancelPurchaseIfUnpaid.mockResolvedValue(false);
+  });
+
+  it('pembayarannya dicek satu per satu; hasilnya dihitung, yang belum pulih dipindah ke belakang antrean', async () => {
+    const [a, b, c, d, e] = ids(5);
+    repo.listStaleUnpaidPurchaseIds.mockResolvedValue([a, b, c, d, e]);
+    payments.recoverStalePackagePayment
+      .mockResolvedValueOnce('activated').mockResolvedValueOnce('released').mockResolvedValueOnce('waiting')
+      .mockResolvedValueOnce('stuck').mockRejectedValueOnce(new Error('WC down'));
+    const r = await reconcilePackageSessions(NOW);
+    expect(payments.recoverStalePackagePayment.mock.calls).toEqual([[a, NOW], [b, NOW], [c, NOW], [d, NOW], [e, NOW]]);
+    expect(r).toMatchObject({ paymentsChecked: 5, paymentsRecovered: 1, unpaidCancelled: 1, paymentsStuck: 1, failed: 1 });
+    expect(repo.deferStaleUnpaidPurchase.mock.calls).toEqual([[c, NOW], [d, NOW], [e, NOW]]);
+    expect(log.logging.error).toHaveBeenCalledWith(expect.any(String), expect.any(Error), expect.objectContaining({ resourceId: e }));
+  });
+
+  it('paling banyak 20 pengecekan per lari; yang belum kebagian tidak dipindah, tapi batal-tak-dibayar tetap dicoba untuk semua', async () => {
+    repo.listStaleUnpaidPurchaseIds.mockResolvedValue(ids(25));
+    payments.recoverStalePackagePayment.mockResolvedValue('waiting');
+    const r = await reconcilePackageSessions(NOW);
+    expect(unpaid.cancelPurchaseIfUnpaid).toHaveBeenCalledTimes(25);
+    expect(payments.recoverStalePackagePayment).toHaveBeenCalledTimes(20);
+    expect(repo.deferStaleUnpaidPurchase).toHaveBeenCalledTimes(20);
+    expect(r.paymentsChecked).toBe(20);
   });
 });
 
@@ -349,6 +386,27 @@ describe('sapuan pembelian yang dibatalkan staf (spec 2026-12-18 §2 butir 5)', 
     expect(appts.cancelPackageAppointment).toHaveBeenCalledWith(966, null, NOW);
     expect(hooks.settlePackageSession).not.toHaveBeenCalled();
     expect(r).toMatchObject({ returned: 2, cancelledSwept: 2, consumed: 0, failed: 0 });
+  });
+
+  it('PENDING tanpa catatan persetujuan yang jamnya lewat (sudah direfund): dibatalkan dan returned', async () => {
+    repo.listScheduledSessions.mockResolvedValue([]);
+    repo.listScheduledSessionsOfCancelledPurchases.mockResolvedValue([staffRow(969)]);
+    sessions.listSessionsByIds.mockResolvedValue([
+      { id: 969, status: 'PENDING', slotDate: '2026-12-09', startTime: '07:00:00', timezone: 'Asia/Jakarta' },
+    ]);
+    const r = await reconcilePackageSessions(NOW);
+    expect(appts.cancelPackageAppointment.mock.calls).toEqual([[969, null, NOW]]);
+    expect(r).toMatchObject({ returned: 1, cancelledSwept: 1, consumed: 0 });
+  });
+
+  it('dibatalkan staf sebelum pernah lunas, masih menunggu persetujuan: dibatalkan; yang APPROVED tetap ditahan', async () => {
+    repo.listScheduledSessions.mockResolvedValue([]);
+    repo.listScheduledSessionsOfCancelledPurchases.mockResolvedValue([{ ...staffRow(970), purchasedAt: null }, { ...staffRow(971), purchasedAt: null }]);
+    sessions.listSessionsByIds.mockResolvedValue([{ id: 970, status: 'PENDING', ...at() }, { id: 971, status: 'PENDING', ...at() }]);
+    approvals.findApproval.mockImplementation(async (id: number) => ({ state: id === 970 ? 'AWAITING' : 'APPROVED' }));
+    const r = await reconcilePackageSessions(NOW);
+    expect(appts.cancelPackageAppointment.mock.calls).toEqual([[970, null, NOW]]);
+    expect(r).toMatchObject({ returned: 1, cancelledSwept: 1 });
   });
 
   it('dibatalkan staf sebelum pernah lunas: sesi yang sudah lewat jam pun dilepas', async () => {

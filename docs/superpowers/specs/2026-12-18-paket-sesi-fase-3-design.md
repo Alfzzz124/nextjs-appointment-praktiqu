@@ -35,7 +35,7 @@ SQL manual baru `prisma/manual/2026-12-18-paket-sesi-fase-3.sql`. Semua kolom ta
 
 Ditambah indeks `(refundStatus)`.
 
-**Backfill dalam SQL yang sama:** `UPDATE package_purchases SET refundStatus = 'NEEDED' WHERE refundAmount IS NOT NULL AND refundStatus = 'NONE'`.
+**Backfill dalam SQL yang sama:** `UPDATE package_purchases SET refundStatus = 'NEEDED' WHERE refundAmount > 0 AND refundStatus = 'NONE'`. Syarat `> 0` membuatnya aman diulang: batal staf tanpa refund menulis `refundAmount = 0` dengan status `NONE`, dan `DONE` tidak tersentuh. Berkas SQL-nya sendiri dijalankan sekali: `ALTER` yang diulang gagal di kolom ganda.
 
 **Penanda refund:** `markRefundOwed` (fase 2) kini mengisi `refundAmount` dan `refundStatus = 'NEEDED'` sekaligus. Kondisinya tetap hanya sekali, yaitu saat `refundAmount` masih NULL.
 

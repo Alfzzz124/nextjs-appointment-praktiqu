@@ -321,7 +321,7 @@ export type CancelledPurchaseSessionRow = {
  * dibatalkan. Dipakai rekonsiliasi per jam. Janji yang sapuan pasti lewati (CHECK_IN, atau hilang di
  * KiviCare) disaring di SQL supaya tidak memegang jendela `limit`. CHECK_OUT dan PENDING yang ditahan
  * untuk persetujuan hanya ikut untuk pembelian lunas yang dibatalkan staf: yang pertama consumed, yang
- * kedua sudah direfund dan harus dibatalkan.
+ * kedua sudah direfund dan harus dibatalkan. Batal staf sebelum lunas: hanya yang masih AWAITING.
  */
 export async function listScheduledSessionsOfCancelledPurchases(limit = 100): Promise<CancelledPurchaseSessionRow[]> {
   const rows = await prisma.$queryRaw<Array<CancelledPurchaseSessionRow>>`
@@ -339,6 +339,7 @@ export async function listScheduledSessionsOfCancelledPurchases(limit = 100): Pr
          OR (a.status = ${APPOINTMENT_STATUS.PENDING} AND COALESCE(sa.state, '') NOT IN ('AWAITING', 'APPROVED'))
          OR (p.cancelReason = ${STAFF_CANCEL_REASON} AND p.purchasedAt IS NOT NULL
              AND a.status IN (${APPOINTMENT_STATUS.PENDING}, ${APPOINTMENT_STATUS.CHECK_OUT}))
+         OR (p.cancelReason = ${STAFF_CANCEL_REASON} AND a.status = ${APPOINTMENT_STATUS.PENDING} AND sa.state = 'AWAITING')
        )
      ORDER BY s.createdAt ASC
      LIMIT ${limit}`;
@@ -432,14 +433,27 @@ export async function markPurchaseRefundDone(id: string, by: bigint, note: strin
   return count === 1;
 }
 
+/**
+ * Pembelian pending_payment yang lewat batas bayar. Urutannya antrean (`updatedAt`), bukan umur: yang
+ * sudah dicoba dan belum selesai dipindah ke belakang oleh deferStaleUnpaidPurchase, jadi pembelian yang
+ * macet tidak menyumbat kepala daftar.
+ */
 export async function listStaleUnpaidPurchaseIds(createdBefore: Date, limit: number): Promise<string[]> {
   const rows = await prisma.packagePurchase.findMany({
     where: { status: PURCHASE_STATUS.PENDING_PAYMENT, createdAt: { lt: createdBefore } },
     select: { id: true },
-    orderBy: { createdAt: 'asc' },
+    orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
     take: limit,
   });
   return rows.map((r) => r.id);
+}
+
+/** Ke belakang antrean listStaleUnpaidPurchaseIds. Hanya menyentuh pembelian yang masih pending_payment. */
+export async function deferStaleUnpaidPurchase(id: string, at: Date): Promise<void> {
+  await prisma.packagePurchase.updateMany({
+    where: { id, status: PURCHASE_STATUS.PENDING_PAYMENT },
+    data: { updatedAt: at },
+  });
 }
 
 export async function findPaidOrderForPurchase(purchaseId: string): Promise<PaymentOrder | null> {
