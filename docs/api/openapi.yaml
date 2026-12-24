@@ -14408,7 +14408,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Appointment not awaiting payment, or payment already initiated
+          description: >-
+            `appointment_not_pending`, `payment_already_initiated`, or `paid_by_package` (the appointment is a
+            session of a package, so no separate payment is needed and no order is created).
           content:
             application/json:
               schema:

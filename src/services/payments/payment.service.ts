@@ -489,6 +489,11 @@ export async function initiatePublicPayment(
   const appt = await findSessionById(appointmentId);
   if (!appt) throw new AppointmentNotFoundError();
   if (appt.status !== SESSION_STATUS.PENDING) throw new AppointmentNotPendingError();
+  // Paket sesi: token janji ini juga beredar untuk sesi paket. Galat pencarian sengaja merambat
+  // (seperti di ensureSessionPayment), jangan gagal-terbuka ke tagihan terpisah.
+  if (await isPackageAppointment(appointmentId)) {
+    throw new PaidByPackageError(`Appointment ${appointmentId} belongs to a session package`);
+  }
 
   const orderKey = String(appointmentId);
   const existing = await getPaymentOrderByAppointment(orderKey);
