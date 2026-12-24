@@ -51,6 +51,7 @@ import { withMeetingUrls } from './meeting-url';
 import { APPROVAL_STATE, findApproval, findApprovals } from '@/services/approval/store';
 import { closeOpenOrdersOnCancel } from '@/services/payments/close-orders-on-cancel';
 import { flagRefundOnCancel, type Canceller } from '@/services/payments/refund-on-cancel';
+import { findSessionByAppointment } from '@/repositories/package-purchases.repo';
 import { settlePackageSessionSafe } from '@/services/packages/session-hooks';
 import {
   approveAwaiting,
@@ -608,7 +609,14 @@ export async function transitionSession(args: TransitionArgs): Promise<SessionWi
     );
   }
 
-  if (target === SESSION_STATUS.BOOKED && approval === null && (await shouldHoldForApproval(row))) {
+  if (
+    target === SESSION_STATUS.BOOKED &&
+    approval === null &&
+    (await shouldHoldForApproval(row)) &&
+    // A package session staff scheduled never waits for approval (spec 2026-12-18 decision 4).
+    // It is PENDING only because writing BOOKED failed when it was scheduled.
+    (await findSessionByAppointment(sessionId))?.origin !== 'staff'
+  ) {
     // "Mark as paid" for a psychologist who approves their own bookings: the payment is
     // now known, so the booking joins their queue instead of skipping it — unless the
     // session has already started, in which case it is booked as before.

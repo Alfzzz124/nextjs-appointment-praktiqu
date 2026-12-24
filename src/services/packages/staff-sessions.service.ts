@@ -16,14 +16,16 @@ import {
   findPaidOrderForPurchase,
   findPurchase,
   recordSession,
+  returnRefundedSession,
 } from '@/repositories/package-purchases.repo';
 import { createAppointment } from '@/repositories/wp/appointments.write';
-import { SESSION_STATUS, listSessionsByIds } from '@/repositories/wp/sessions.repo';
+import { SESSION_STATUS, findSessionById, listSessionsByIds } from '@/repositories/wp/sessions.repo';
 import type { PublicDaySlots } from '@/services/public/public-catalog.service';
 import type { ServiceScope } from '@/services/service-catalog/scope';
 import { bookStaffPackageAppointment, cancelPackageAppointment } from './appointments';
 import type { PackageError } from './errors';
 import { lastDateFor, usableMapping } from './link.service';
+import { settlePackageSession } from './session-hooks';
 import { checkStaffPackageSlot, hhmmss, packageSlotsForRange, plusMinutes, slotProblem, type StaffSlotVerdict } from './slots';
 import { NOT_ACTIVE, loadInScope } from './staff.service';
 import type { StaffSessionInput } from './staff-validation';
@@ -41,6 +43,12 @@ const CANCELLED_MEANWHILE: PackageError = {
   _tag: 'conflict',
   code: 'upstream_write_rejected',
   message: 'Janji ini dibatalkan sebelum sempat dikonfirmasi. Muat ulang rincian paket, lalu jadwalkan lagi bila perlu.',
+};
+
+const STATUS_UNKNOWN: PackageError = {
+  _tag: 'conflict',
+  code: 'upstream_write_rejected',
+  message: 'Status janji ini berubah saat dijadwalkan. Muat ulang rincian paket sebelum mencoba lagi.',
 };
 
 export const STAFF_SCHEDULED_ACTION = 'package_session.staff_scheduled';
@@ -64,6 +72,41 @@ async function releaseOrphan(appointmentId: number, purchaseId: string, now: Dat
       resource: 'session',
       resourceId: String(appointmentId),
       metadata: { appointmentId, purchaseId },
+    });
+  }
+}
+
+/**
+ * Janjinya sudah bukan PENDING saat hendak di-BOOKED: dibatalkan (null = tidak bisa dipastikan), atau
+ * masih hidup karena sudah di-check-in/check-out.
+ */
+async function cancelledBeforeBooked(appointmentId: number, purchaseId: string): Promise<boolean | null> {
+  try {
+    const row = await findSessionById(appointmentId);
+    return row ? row.status === SESSION_STATUS.CANCELLED : null;
+  } catch (err) {
+    await logging.error('package: membaca janji yang gagal di-BOOKED gagal', err, {
+      resource: 'package_purchase',
+      resourceId: purchaseId,
+      metadata: { appointmentId },
+    });
+    return null;
+  }
+}
+
+/**
+ * Kuota sesi yang janjinya dibatalkan sebelum sempat di-BOOKED kembali sekarang juga, supaya kiriman
+ * ulang tidak mendapat quota_exhausted. Tidak melempar: rekonsiliasi per jam menyusul.
+ */
+async function returnUnbookedSession(appointmentId: number, quotaSessionId: string, purchaseId: string, now: Date): Promise<void> {
+  try {
+    // null: jalur batal lain sudah menyelesaikannya, mungkin sebagai consumed (di dalam 24 jam).
+    if ((await settlePackageSession(appointmentId, 'cancelled_unbooked', now)) === null) await returnRefundedSession(quotaSessionId, now);
+  } catch (err) {
+    await logging.error('package: mengembalikan kuota Janji Manual yang dibatalkan gagal; menunggu rekonsiliasi', err, {
+      resource: 'package_purchase',
+      resourceId: purchaseId,
+      metadata: { appointmentId },
     });
   }
 }
@@ -197,7 +240,14 @@ export async function scheduleByStaff(
   }
   // Admin membatalkan pembelian setelah sesi ini tercatat: pembatalan itu juga melepas sesi ini.
   if (status === PURCHASE_STATUS.CANCELLED) throw NOT_ACTIVE;
-  if (outcome === 'skipped') throw status === PURCHASE_STATUS.ACTIVE ? CANCELLED_MEANWHILE : NOT_ACTIVE;
+  if (outcome === 'skipped') {
+    const cancelled = await cancelledBeforeBooked(created.id, p.id);
+    if (cancelled === null) throw STATUS_UNKNOWN;
+    if (cancelled) {
+      await returnUnbookedSession(created.id, rec.session.id, p.id, now);
+      throw status === PURCHASE_STATUS.ACTIVE ? CANCELLED_MEANWHILE : NOT_ACTIVE;
+    }
+  }
   return { appointmentId: created.id };
 }
 

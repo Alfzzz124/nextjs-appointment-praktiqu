@@ -30,7 +30,7 @@ beforeEach(() => {
 describe('checkStaffPackageSlot', () => {
   it('30 menit lagi, dalam jadwal: ok (staf tidak terkena jeda 60 menit booking publik); Google dibaca langsung', async () => {
     expect(await checkStaffPackageSlot(target, slot(), NOW)).toBe('ok');
-    expect(gen.generateSlots).toHaveBeenCalledWith(34, '2026-12-18', 3002, 4);
+    expect(gen.generateSlots).toHaveBeenCalledWith(34, '2026-12-18', 3002, 4, { durationMinutes: 60 });
     expect(google.googleBusyForRange).toHaveBeenCalledWith(expect.objectContaining({ professionalId: 34, cache: false }));
   });
 

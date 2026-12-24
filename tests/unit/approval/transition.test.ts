@@ -46,6 +46,13 @@ vi.mock('@/services/session/reminder-schedule', async (orig) => ({
   syncSessionReminders: (...a: unknown[]) => schedule.syncSessionReminders(...a),
 }));
 
+// Paket sesi: baris kuota janji ini, null untuk booking biasa.
+const paket = vi.hoisted(() => ({ findSessionByAppointment: vi.fn() }));
+vi.mock('@/repositories/package-purchases.repo', async (orig) => ({
+  ...(await orig<typeof import('@/repositories/package-purchases.repo')>()),
+  ...paket,
+}));
+
 const log = vi.hoisted(() => ({
   logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn(), activity: vi.fn(), system: vi.fn() },
 }));
@@ -150,6 +157,7 @@ beforeEach(() => {
   approvalStore.findApproval.mockResolvedValue(null);
   approvalStore.findApprovals.mockResolvedValue(new Map());
   settings.requiresApproval.mockResolvedValue(false);
+  paket.findSessionByAppointment.mockResolvedValue(null);
   approval.approveAwaiting.mockResolvedValue(undefined);
   approval.rejectAwaiting.mockResolvedValue(undefined);
   approval.closeOnCancel.mockResolvedValue(true);
@@ -279,6 +287,29 @@ describe('a PENDING booking without a record', () => {
     await transitionSession({ actor: ADMIN as never, sessionId: 7, target: SESSION_STATUS.BOOKED });
 
     expect(approval.holdForApproval).toHaveBeenCalledWith({ row: row(), paymentOrderId: null, actorId: 'u_admin' });
+    expect(writes.setAppointmentStatus).not.toHaveBeenCalled();
+  });
+
+  it('"mark as paid" on a package session staff scheduled books it: staff sessions never wait for approval', async () => {
+    actAs(ADMIN, 24n);
+    settings.requiresApproval.mockResolvedValue(true);
+    paket.findSessionByAppointment.mockResolvedValue({ id: 's1', origin: 'staff' });
+
+    await transitionSession({ actor: ADMIN as never, sessionId: 7, target: SESSION_STATUS.BOOKED });
+
+    expect(paket.findSessionByAppointment).toHaveBeenCalledWith(7);
+    expect(approval.holdForApproval).not.toHaveBeenCalled();
+    expect(writes.setAppointmentStatus).toHaveBeenCalledWith(7, 1);
+  });
+
+  it.each(['link', 'checkout'])('"mark as paid" on a package session from %s is still queued', async (origin) => {
+    actAs(ADMIN, 24n);
+    settings.requiresApproval.mockResolvedValue(true);
+    paket.findSessionByAppointment.mockResolvedValue({ id: 's1', origin });
+
+    await transitionSession({ actor: ADMIN as never, sessionId: 7, target: SESSION_STATUS.BOOKED });
+
+    expect(approval.holdForApproval).toHaveBeenCalledTimes(1);
     expect(writes.setAppointmentStatus).not.toHaveBeenCalled();
   });
 

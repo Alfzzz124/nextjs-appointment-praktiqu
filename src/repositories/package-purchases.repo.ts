@@ -252,9 +252,9 @@ export async function resolveSession(sessionId: string, status: 'consumed' | 're
 }
 
 /**
- * consumed → returned untuk sesi yang nilainya sudah direfund oleh batal staf. Hanya untuk kalah
- * balapan: pemanggil lain membaca pembelian ini selagi masih active dan menandai sesinya consumed
- * (aturan 24 jam) setelah refund dihitung.
+ * consumed → returned untuk sesi yang nilainya sudah direfund oleh batal staf, atau Janji Manual yang
+ * dibatalkan sebelum sempat di-BOOKED. Hanya untuk kalah balapan: pemanggil lain sudah menandai
+ * sesinya consumed dengan aturan 24 jam.
  */
 export async function returnRefundedSession(sessionId: string, at: Date): Promise<boolean> {
   const { count } = await prisma.packagePurchaseSession.updateMany({

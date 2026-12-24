@@ -264,12 +264,17 @@ export async function removeOffDay(doctorId: number, offDayId: number): Promise<
  * A service too long for any one session may run on through the breaks — but only for a
  * psychologist who approves their own bookings, since every booking of theirs waits for
  * them to say yes before it is confirmed. Never past their last working minute of the day.
+ *
+ * `opts.durationMinutes` replaces the service's current duration. A session package keeps
+ * the duration it was bought with, and its appointment is written that long. Leave it out
+ * to use the service's own.
  */
 export async function generateSlots(
   doctorId: number,
   date: string,
   serviceId: number,
   clinicId: number,
+  opts: { durationMinutes?: number } = {},
 ): Promise<BookableSlot[]> {
   const doctor = await findDoctorById(BigInt(doctorId));
   if (!doctor || doctor.status !== PROFESSIONAL_STATUS.ACTIVE) return [];
@@ -313,7 +318,7 @@ export async function generateSlots(
         slotDurationMinutes: w.slotDurationMinutes,
       })),
     blocked,
-    durationMinutes: service.durationMinutes ?? undefined,
+    durationMinutes: opts.durationMinutes ?? service.durationMinutes ?? undefined,
     crossBreaks: await requiresApproval(doctorId),
   });
 

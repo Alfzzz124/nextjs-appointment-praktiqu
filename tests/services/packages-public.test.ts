@@ -109,7 +109,7 @@ describe('checkPackageSlot', () => {
   it('tidak ada di slot yang tersedia', async () => {
     avail.generateSlots.mockResolvedValue([{ date: '2026-12-10', startTime: '11:00:00', endTime: '12:00:00' }]);
     expect(await checkPackageSlot(target, at('2026-12-10', '10:00:00'), now)).toBe('taken');
-    expect(avail.generateSlots).toHaveBeenCalledWith(34, '2026-12-10', 3002, 4);
+    expect(avail.generateSlots).toHaveBeenCalledWith(34, '2026-12-10', 3002, 4, { durationMinutes: 60 });
   });
   it('Google sibuk (tanpa cache)', async () => {
     avail.generateSlots.mockResolvedValue([{ date: '2026-12-10', startTime: '10:00:00', endTime: '11:00:00' }]);

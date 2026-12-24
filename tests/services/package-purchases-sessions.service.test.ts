@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Actor } from '@/lib/auth';
 import type { ServiceScope } from '@/services/service-catalog/scope';
 
-const repo = vi.hoisted(() => ({ findPurchase: vi.fn(), recordSession: vi.fn(), findPaidOrderForPurchase: vi.fn() }));
+const repo = vi.hoisted(() => ({ findPurchase: vi.fn(), recordSession: vi.fn(), findPaidOrderForPurchase: vi.fn(), returnRefundedSession: vi.fn() }));
 vi.mock('@/repositories/package-purchases.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/package-purchases.repo')>()), ...repo }));
 const services = vi.hoisted(() => ({ findMappingsByIds: vi.fn() }));
 vi.mock('@/repositories/wp/services.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/wp/services.repo')>()), ...services }));
@@ -18,10 +18,13 @@ const writes = vi.hoisted(() => ({ createAppointment: vi.fn() }));
 vi.mock('@/repositories/wp/appointments.write', () => writes);
 const appts = vi.hoisted(() => ({ cancelPackageAppointment: vi.fn(), bookStaffPackageAppointment: vi.fn() }));
 vi.mock('@/services/packages/appointments', () => appts);
-const sessions = vi.hoisted(() => ({ listSessionsByIds: vi.fn() }));
+const hooks = vi.hoisted(() => ({ settlePackageSession: vi.fn() }));
+vi.mock('@/services/packages/session-hooks', () => hooks);
+const sessions = vi.hoisted(() => ({ listSessionsByIds: vi.fn(), findSessionById: vi.fn() }));
 vi.mock('@/repositories/wp/sessions.repo', async (orig) => ({
   ...(await orig<typeof import('@/repositories/wp/sessions.repo')>()),
   listSessionsByIds: (...a: unknown[]) => sessions.listSessionsByIds(...a),
+  findSessionById: (...a: unknown[]) => sessions.findSessionById(...a),
 }));
 const log = vi.hoisted(() => ({ audit: vi.fn(), logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
@@ -55,6 +58,9 @@ beforeEach(() => {
   writes.createAppointment.mockResolvedValue({ id: 950, status: 2 });
   appts.cancelPackageAppointment.mockResolvedValue(undefined);
   appts.bookStaffPackageAppointment.mockResolvedValue('booked');
+  sessions.findSessionById.mockResolvedValue({ id: 950, status: 'CANCELLED' });
+  hooks.settlePackageSession.mockResolvedValue('returned');
+  repo.returnRefundedSession.mockResolvedValue(true);
 });
 
 describe('scheduleByStaff', () => {
@@ -172,7 +178,44 @@ describe('scheduleByStaff', () => {
   it('janjinya dibatalkan orang lain, pembelian masih active: 409 upstream_write_rejected, bukan "terjadwal"', async () => {
     appts.bookStaffPackageAppointment.mockResolvedValue('skipped');
     await expect(scheduleByStaff(PUR, SCOPE, ACTOR, input(), NOW)).rejects.toMatchObject({ _tag: 'conflict', code: 'upstream_write_rejected' });
+    // Kuotanya langsung kembali: kiriman ulang untuk sesi terakhir tidak boleh mendapat quota_exhausted.
+    expect(hooks.settlePackageSession).toHaveBeenCalledWith(950, 'cancelled_unbooked', NOW);
+    expect(repo.returnRefundedSession).not.toHaveBeenCalled();
   });
+
+  it('jalur batal lain sudah lebih dulu menghitungnya consumed: dikembalikan', async () => {
+    appts.bookStaffPackageAppointment.mockResolvedValue('skipped');
+    hooks.settlePackageSession.mockResolvedValue(null);
+    await expect(scheduleByStaff(PUR, SCOPE, ACTOR, input(), NOW)).rejects.toMatchObject({ code: 'upstream_write_rejected' });
+    expect(repo.returnRefundedSession).toHaveBeenCalledWith('ses-baru', NOW);
+  });
+
+  it('mengembalikan kuota gagal: tetap 409 dan dicatat (rekonsiliasi menyusul)', async () => {
+    appts.bookStaffPackageAppointment.mockResolvedValue('skipped');
+    hooks.settlePackageSession.mockRejectedValue(new Error('db down'));
+    await expect(scheduleByStaff(PUR, SCOPE, ACTOR, input(), NOW)).rejects.toMatchObject({ code: 'upstream_write_rejected' });
+    expect(log.logging.error).toHaveBeenCalled();
+  });
+
+  it.each(['CHECK_IN', 'CHECK_OUT'])('janjinya sudah %s (bukan batal): sukses, kuota tidak dikembalikan', async (status) => {
+    appts.bookStaffPackageAppointment.mockResolvedValue('skipped');
+    sessions.findSessionById.mockResolvedValue({ id: 950, status });
+    expect(await scheduleByStaff(PUR, SCOPE, ACTOR, input(), NOW)).toEqual({ appointmentId: 950 });
+    expect(hooks.settlePackageSession).not.toHaveBeenCalled();
+    expect(repo.returnRefundedSession).not.toHaveBeenCalled();
+  });
+
+  it.each([['hilang', async () => null], ['gagal dibaca', async () => { throw new Error('db down'); }]])(
+    'status janjinya tidak diketahui (%s): 409 tanpa menyebut dibatalkan, kuota tidak dikembalikan',
+    async (_nama, read) => {
+      appts.bookStaffPackageAppointment.mockResolvedValue('skipped');
+      sessions.findSessionById.mockImplementation(read);
+      const err = await scheduleByStaff(PUR, SCOPE, ACTOR, input(), NOW).catch((e) => e);
+      expect(err).toMatchObject({ _tag: 'conflict', code: 'upstream_write_rejected' });
+      expect(err.message).not.toMatch(/batal/i);
+      expect(hooks.settlePackageSession).not.toHaveBeenCalled();
+    },
+  );
 
   it('membaca ulang pembelian gagal: sesi yang sudah BOOKED tetap sukses; yang konflik tetap ditolak', async () => {
     repo.findPurchase.mockResolvedValueOnce(purchase()).mockRejectedValueOnce(new Error('db down'));

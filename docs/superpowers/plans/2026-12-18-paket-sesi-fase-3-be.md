@@ -336,7 +336,7 @@ Header opsional `Idempotency-Key` (1–128 karakter). Badan:
 | 409 | `quota_exhausted` | sisa kuota item habis (juga dua staf bersamaan) |
 | 409 | `slot_taken` (+slot) | jam tidak ada di jadwal, terisi, Google sibuk, atau bentrok janji |
 | 409 | `booking_in_progress` | `Idempotency-Key` yang sama masih berjalan; header `Retry-After: 2` |
-| 409 | `upstream_write_rejected` | plugin menolak penulisan |
+| 409 | `upstream_write_rejected` | plugin menolak penulisan, atau janjinya dibatalkan di KiviCare saat dijadwalkan (kuota kembali; muat ulang rincian, lalu jadwalkan lagi) |
 | 422 | `validation_failed` | badan tidak sah (termasuk `notes` > 1000), atau `purchaseItemId` bukan milik pembelian |
 | 422 | `service_unavailable` | layanan item nonaktif/dihapus/pindah |
 | 422 | `beyond_validity` (+slot) | tanggal > `lastDate` |

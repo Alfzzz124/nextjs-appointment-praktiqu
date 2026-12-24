@@ -55,7 +55,11 @@ async function freeInSchedule(
   target: SlotTarget,
   slot: { date: string; startTime: string; timeZone: string },
 ): Promise<'ok' | 'taken'> {
-  const free = await generateSlots(target.doctorId, slot.date, target.serviceId, target.clinicId);
+  // Durasi sesinya, bukan durasi layanan saat ini: janjinya dibuat sepanjang itu, dan
+  // packageSlotsForRange menawarkan jamnya dengan durasi yang sama.
+  const free = await generateSlots(target.doctorId, slot.date, target.serviceId, target.clinicId, {
+    durationMinutes: target.durationMinutes,
+  });
   const hhmm = slot.startTime.slice(0, 5);
   if (!free.some((s) => s.startTime.slice(0, 5) === hhmm)) return 'taken';
 

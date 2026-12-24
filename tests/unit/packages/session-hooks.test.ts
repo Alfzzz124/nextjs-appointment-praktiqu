@@ -84,6 +84,10 @@ describe('settlePackageSession', () => {
     repo.findSessionByAppointment.mockResolvedValue(link());
     expect(await settlePackageSession(7, 'cancelled_unactivated', new Date('2026-12-10T08:00:00+07:00'))).toBe('returned');
   });
+  it('dibatalkan sebelum sempat di-BOOKED (Janji Manual), dalam 24 jam → returned', async () => {
+    repo.findSessionByAppointment.mockResolvedValue(link());
+    expect(await settlePackageSession(7, 'cancelled_unbooked', new Date('2026-12-10T08:00:00+07:00'))).toBe('returned');
+  });
   describe('pembelian lunas yang dibatalkan staf: refund saat itu yang menentukan, bukan batas 24 jam', () => {
     const staffCancelled = (cancelledAt: string, over: Record<string, unknown> = {}) => ({
       ...link(),

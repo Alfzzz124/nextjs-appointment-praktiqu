@@ -31,8 +31,10 @@ import { awaitingApprovalIds, sessionUsesQuota, staffRefundedAt } from './refund
 /**
  * 'cancelled_unactivated': dipakai jalur yang baru saja mengaktifkan pembelian (confirmScheduledSessions):
  * saat itu baris pembelian sudah active, jadi status pending_payment tidak lagi terbaca dari DB.
+ * 'cancelled_unbooked': Janji Manual yang dibatalkan sebelum sempat di-BOOKED (staff-sessions.service). Sesinya
+ * tidak pernah terkonfirmasi, jadi batas 24 jam tidak berlaku.
  */
-export type SettleEvent = 'cancelled' | 'cancelled_unactivated' | 'rejected' | 'checked_out';
+export type SettleEvent = 'cancelled' | 'cancelled_unactivated' | 'cancelled_unbooked' | 'rejected' | 'checked_out';
 export type SettledStatus = 'consumed' | 'returned';
 
 export async function settlePackageSession(
@@ -46,7 +48,7 @@ export async function settlePackageSession(
   const refundedAt = staffRefundedAt(link.purchaseItem.purchase);
   let next: SettledStatus;
   if (event === 'checked_out') next = 'consumed';
-  else if (event === 'rejected' || event === 'cancelled_unactivated') next = 'returned';
+  else if (event === 'rejected' || event === 'cancelled_unactivated' || event === 'cancelled_unbooked') next = 'returned';
   else if (link.purchaseItem.purchase.status === PURCHASE_STATUS.PENDING_PAYMENT) {
     // Pembelian belum pernah lunas: sesi ini tidak pernah memakai kuota, berapa pun jaraknya ke jam mulai.
     next = 'returned';
