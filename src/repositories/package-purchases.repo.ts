@@ -299,16 +299,21 @@ export async function findPaidOrderForPurchase(purchaseId: string): Promise<Paym
   });
 }
 
-/** Klaim pembukaan checkout paket dianggap masih berjalan selama ini (pola IN_PROGRESS_STALE_MS). */
-export const PAYMENT_CLAIM_STALE_MS = 2 * 60_000;
-const PAYMENT_CLAIM_FINGERPRINT = '0'.repeat(64);
+/**
+ * Klaim pembukaan checkout paket dianggap masih berjalan selama ini. HARUS lebih lama dari panggilan
+ * WooCommerce yang paling lambat: fetch createWcOrder tidak punya timeout sendiri (dipakai bersama
+ * booking biasa) dan baru menyerah di ~300 d (batas bawaan undici). Klaim yang basi lebih cepat
+ * diambil alih selagi permintaan pertama masih menunggu, dan lahirlah order kedua.
+ */
+export const PAYMENT_CLAIM_STALE_MS = 6 * 60_000;
 
 export function paymentClaimKey(purchaseId: string): string {
   return `paket-bayar:${purchaseId}`;
 }
 
 export type PaymentClaim =
-  | { ok: true; key: string }
+  /** `token` menandai pemilik klaim; dibutuhkan untuk melepasnya. */
+  | { ok: true; key: string; token: string }
   | { ok: false; reason: 'not_found' | 'not_pending' | 'already_initiated' };
 
 /**
@@ -338,16 +343,19 @@ export async function claimPackagePayment(purchaseId: string, now: Date): Promis
         select: { id: true },
       });
       if (live) return { ok: false, reason: 'already_initiated' } as const;
-      if (held) await tx.bookingIdempotencyKey.update({ where: { key }, data: { createdAt: now } });
-      else await tx.bookingIdempotencyKey.create({ data: { key, fingerprint: PAYMENT_CLAIM_FINGERPRINT, createdAt: now } });
-      return { ok: true, key } as const;
+      // Disimpan di kolom fingerprint (Char 64); diganti saat klaim basi diambil alih.
+      const token = randomBytes(32).toString('hex');
+      if (held) await tx.bookingIdempotencyKey.update({ where: { key }, data: { fingerprint: token, createdAt: now } });
+      else await tx.bookingIdempotencyKey.create({ data: { key, fingerprint: token, createdAt: now } });
+      return { ok: true, key, token } as const;
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
   );
 }
 
-export async function releasePackagePaymentClaim(key: string): Promise<void> {
-  await prisma.bookingIdempotencyKey.deleteMany({ where: { key } });
+/** Hanya menghapus klaim milik `token`: permintaan lambat tidak boleh melepas klaim pengambil alih. */
+export async function releasePackagePaymentClaim(key: string, token: string): Promise<void> {
+  await prisma.bookingIdempotencyKey.deleteMany({ where: { key, fingerprint: token } });
 }
 
 /** Email konfirmasi dicatat terkirim sekali; update bersyarat supaya dua proses tidak saling menimpa. */

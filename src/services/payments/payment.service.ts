@@ -981,8 +981,8 @@ export async function initiatePackagePayment(
       chargedCurrency: wcOrder.chargedCurrency,
     };
   } finally {
-    await releasePackagePaymentClaim(claim.key).catch((err) =>
-      logging.error('package: klaim checkout gagal dilepas (basi sendiri setelah 2 menit)', err, {
+    await releasePackagePaymentClaim(claim.key, claim.token).catch((err) =>
+      logging.error('package: klaim checkout gagal dilepas (basi sendiri setelah 6 menit)', err, {
         resource: 'package_purchase',
         resourceId: purchaseId,
       }),

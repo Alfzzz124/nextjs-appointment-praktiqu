@@ -57,7 +57,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   process.env.APP_PUBLIC_URL = 'https://fe.test';
   repo.findPurchase.mockResolvedValue(purchase());
-  repo.claimPackagePayment.mockResolvedValue({ ok: true, key: `paket-bayar:${PUR}` });
+  repo.claimPackagePayment.mockResolvedValue({ ok: true, key: `paket-bayar:${PUR}`, token: 'token-milik-permintaan-ini' });
   repo.releasePackagePaymentClaim.mockResolvedValue(undefined);
   db.paymentOrder.findFirst.mockResolvedValue(null);
   db.paymentOrder.create.mockImplementation(async ({ data }: { data: unknown }) => data);
@@ -110,14 +110,14 @@ describe('initiatePackagePayment', () => {
 
   it('klaim dilepas setelah order tercatat, dan juga saat WooCommerce gagal', async () => {
     await initiatePackagePayment(PUR, 'xendit');
-    expect(repo.releasePackagePaymentClaim).toHaveBeenCalledWith(`paket-bayar:${PUR}`);
+    expect(repo.releasePackagePaymentClaim).toHaveBeenCalledWith(`paket-bayar:${PUR}`, 'token-milik-permintaan-ini');
     expect(repo.releasePackagePaymentClaim.mock.invocationCallOrder[0]).toBeGreaterThan(db.paymentOrder.create.mock.invocationCallOrder[0]);
 
     repo.releasePackagePaymentClaim.mockClear();
     db.paymentOrder.create.mockClear();
     wp.createWcOrder.mockRejectedValueOnce(new Error('WC down'));
     await expect(initiatePackagePayment(PUR, 'xendit')).rejects.toThrow('WC down');
-    expect(repo.releasePackagePaymentClaim).toHaveBeenCalledWith(`paket-bayar:${PUR}`);
+    expect(repo.releasePackagePaymentClaim).toHaveBeenCalledWith(`paket-bayar:${PUR}`, 'token-milik-permintaan-ini');
     expect(db.paymentOrder.create).not.toHaveBeenCalled();
   });
 

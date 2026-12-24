@@ -201,13 +201,43 @@ describe('inisiasi pembayaran bersamaan (spec 2026-12-18 §5.1)', () => {
     expect(await prisma.bookingIdempotencyKey.count({ where: { key: `paket-bayar:${p.id}` } })).toBe(0);
   });
 
-  it('klaim segar menolak; klaim basi (proses mati) diambil alih', async () => {
+  it('klaim segar menolak sampai lewat 6 menit; klaim basi (proses mati) diambil alih', async () => {
     const p = await purchase();
+    const key = `paket-bayar:${p.id}`;
     const t0 = new Date();
-    expect(await claimPackagePayment(p.id, t0)).toEqual({ ok: true, key: `paket-bayar:${p.id}` });
-    expect(await claimPackagePayment(p.id, new Date(t0.getTime() + 60_000))).toEqual({ ok: false, reason: 'already_initiated' });
-    expect(await claimPackagePayment(p.id, new Date(t0.getTime() + 3 * 60_000))).toEqual({ ok: true, key: `paket-bayar:${p.id}` });
-    await releasePackagePaymentClaim(`paket-bayar:${p.id}`);
+    const at = (ms: number) => new Date(t0.getTime() + ms);
+    const mine = { ok: true, key, token: expect.any(String) };
+    expect(await claimPackagePayment(p.id, t0)).toEqual(mine);
+    // Di atas ~300 d: fetch createWcOrder baru menyerah sendiri di situ.
+    expect(await claimPackagePayment(p.id, at(5 * 60_000))).toEqual({ ok: false, reason: 'already_initiated' });
+    expect(await claimPackagePayment(p.id, at(6 * 60_000 - 1000))).toEqual({ ok: false, reason: 'already_initiated' });
+    expect(await claimPackagePayment(p.id, at(6 * 60_000 + 1000))).toEqual(mine);
     expect(await claimPackagePayment('clbelumpernahada000000001', t0)).toEqual({ ok: false, reason: 'not_found' });
+  });
+
+  it('melepas klaim hanya menghapus milik sendiri, bukan milik yang mengambil alih', async () => {
+    const p = await purchase();
+    const key = `paket-bayar:${p.id}`;
+    const t0 = new Date();
+    const lama = await claimPackagePayment(p.id, t0);
+    const baru = await claimPackagePayment(p.id, new Date(t0.getTime() + 7 * 60_000));
+    if (!('token' in lama) || !('token' in baru)) throw new Error('setup gagal');
+    expect(baru.token).not.toBe(lama.token);
+    await releasePackagePaymentClaim(key, lama.token);
+    expect(await prisma.bookingIdempotencyKey.count({ where: { key } })).toBe(1);
+    await releasePackagePaymentClaim(key, baru.token);
+    expect(await prisma.bookingIdempotencyKey.count({ where: { key } })).toBe(0);
+  });
+
+  it('createWcOrder gagal sangat lama sesudah klaimnya diambil alih: klaim pengambil alih tetap ada', async () => {
+    process.env.APP_PUBLIC_URL = 'https://fe.test';
+    const p = await purchase();
+    wp.createWcOrder.mockReset();
+    wp.createWcOrder.mockImplementation(async () => {
+      expect(await claimPackagePayment(p.id, new Date(Date.now() + 7 * 60_000))).toMatchObject({ ok: true });
+      throw new Error('WC timeout');
+    });
+    await expect(initiatePackagePayment(p.id, 'xendit')).rejects.toThrow('WC timeout');
+    expect(await prisma.bookingIdempotencyKey.count({ where: { key: `paket-bayar:${p.id}` } })).toBe(1);
   });
 });
