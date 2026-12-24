@@ -28,7 +28,7 @@ vi.mock('@/repositories/wp/sessions.repo', async (orig) => ({
   ...(await orig<typeof import('@/repositories/wp/sessions.repo')>()),
   listSessionsByIds: (...a: unknown[]) => sessions.listSessionsByIds(...a),
 }));
-const store = vi.hoisted(() => ({ findWpUserContact: vi.fn() }));
+const store = vi.hoisted(() => ({ findWpUserContact: vi.fn(), findApprovals: vi.fn() }));
 vi.mock('@/services/approval/store', async (orig) => ({ ...(await orig<typeof import('@/services/approval/store')>()), ...store }));
 const paid = vi.hoisted(() => ({ deliverPackageConfirmation: vi.fn() }));
 vi.mock('@/services/packages/paid.service', () => paid);
@@ -86,6 +86,7 @@ beforeEach(() => {
     { id: 904, slotDate: '2026-12-05', startTime: '10:00:00', timezone: 'Asia/Jakarta', status: 'CANCELLED' },
   ]);
   store.findWpUserContact.mockResolvedValue({ email: 'admin@klinik.test', name: 'Admin Klinik' });
+  store.findApprovals.mockResolvedValue(new Map());
 });
 
 describe('listStaffPurchases: cakupan dan filter', () => {
@@ -178,6 +179,13 @@ describe('getStaffPurchase', () => {
     expect(d.refundPreview).toBe('750000');
     expect(d.lastDate).toBe('2027-02-16');
     expect(d.refund).toEqual({ status: 'NONE', amount: null, note: null, refundedAt: null, closedBy: null });
+  });
+
+  it('refundPreview: sesi lewat jam yang masih menunggu persetujuan ikut dikembalikan; persetujuan dibaca sekali', async () => {
+    store.findApprovals.mockResolvedValue(new Map([[902, { state: 'AWAITING', decidedAt: null }]]));
+    expect((await staff.getStaffPurchase(PUR, scope(4n, null), NOW)).refundPreview).toBe('1125000');
+    expect(store.findApprovals).toHaveBeenCalledTimes(1);
+    expect(store.findApprovals).toHaveBeenCalledWith([902, 903]);
   });
 
   it('refund selesai: penutup dan catatan; bukan active → tanpa refundPreview dan lastDate', async () => {

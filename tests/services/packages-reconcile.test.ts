@@ -29,7 +29,7 @@ vi.mock('@/repositories/wp/sessions.repo', async (orig) => ({
 const hooks = vi.hoisted(() => ({ settlePackageSession: vi.fn() }));
 vi.mock('@/services/packages/session-hooks', () => hooks);
 const appts = vi.hoisted(() => ({ confirmPackageAppointment: vi.fn(), cancelPackageAppointment: vi.fn() }));
-const approvals = vi.hoisted(() => ({ findApproval: vi.fn() }));
+const approvals = vi.hoisted(() => ({ findApproval: vi.fn(), findApprovals: vi.fn() }));
 vi.mock('@/services/approval/store', async (orig) => ({ ...(await orig<typeof import('@/services/approval/store')>()), ...approvals }));
 vi.mock('@/services/packages/appointments', () => appts);
 const unpaid = vi.hoisted(() => ({ cancelPurchaseIfUnpaid: vi.fn() }));
@@ -63,6 +63,7 @@ beforeEach(() => {
   repo.findSessionByAppointment.mockImplementation(async (id: number) => ({ id: `s${id}`, status: 'scheduled' }));
   repo.resolveSession.mockResolvedValue(true);
   approvals.findApproval.mockResolvedValue(null);
+  approvals.findApprovals.mockResolvedValue(new Map());
   appts.cancelPackageAppointment.mockResolvedValue(undefined);
   repo.acquireReconcileLease.mockResolvedValue('tok');
   repo.releaseReconcileLease.mockResolvedValue(undefined);
@@ -217,7 +218,7 @@ describe('sapuan pembelian yang dibatalkan staf (spec 2026-12-18 §2 butir 5)', 
   const CANCELLED_AT = new Date('2026-12-09T01:00:00Z'); // 08:00 WIB
   const staffRow = (appointmentId: number) => ({
     appointmentId: BigInt(appointmentId), purchaseItemId: 'it1', purchaseId: 'clpembelian000000000000001',
-    cancelReason: 'staff', cancelledAt: CANCELLED_AT,
+    cancelReason: 'staff', cancelledAt: CANCELLED_AT, purchasedAt: new Date('2026-12-01T01:00:00Z') as Date | null,
   });
 
   it('sesi yang sudah mulai saat dibatalkan diselesaikan dengan aturan biasa; yang belum mulai tetap dilepas', async () => {
@@ -237,6 +238,37 @@ describe('sapuan pembelian yang dibatalkan staf (spec 2026-12-18 §2 butir 5)', 
     expect(appts.cancelPackageAppointment).toHaveBeenCalledTimes(1);
     expect(appts.cancelPackageAppointment).toHaveBeenCalledWith(964, null, NOW);
     expect(r).toMatchObject({ consumed: 2, returned: 1, cancelledSwept: 1, failed: 0 });
+  });
+
+  it('menunggu persetujuan saat dibatalkan (refundnya sudah dihitung): dibatalkan dan returned walau jamnya lewat', async () => {
+    repo.listScheduledSessions.mockResolvedValue([]);
+    repo.listScheduledSessionsOfCancelledPurchases.mockResolvedValue([staffRow(966), staffRow(967)]);
+    const started = { slotDate: '2026-12-09', startTime: '07:00:00', timezone: 'Asia/Jakarta' };
+    sessions.listSessionsByIds.mockResolvedValue([
+      { id: 966, status: 'PENDING', ...started }, // pembatalan lewat plugin gagal
+      { id: 967, status: 'CANCELLED', ...started }, // janji batal, tapi sesinya gagal ditandai
+    ]);
+    approvals.findApprovals.mockResolvedValue(new Map([
+      [966, { state: 'AWAITING', decidedAt: null }],
+      [967, { state: 'CANCELLED', decidedAt: CANCELLED_AT }],
+    ]));
+    const r = await reconcilePackageSessions(NOW);
+    expect(approvals.findApprovals).toHaveBeenCalledTimes(1);
+    expect(appts.cancelPackageAppointment).toHaveBeenCalledTimes(1);
+    expect(appts.cancelPackageAppointment).toHaveBeenCalledWith(966, null, NOW);
+    expect(hooks.settlePackageSession).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ returned: 2, cancelledSwept: 2, consumed: 0, failed: 0 });
+  });
+
+  it('dibatalkan staf sebelum pernah lunas: sesi yang sudah lewat jam pun dilepas', async () => {
+    repo.listScheduledSessions.mockResolvedValue([]);
+    repo.listScheduledSessionsOfCancelledPurchases.mockResolvedValue([{ ...staffRow(968), purchasedAt: null }]);
+    sessions.listSessionsByIds.mockResolvedValue([
+      { id: 968, status: 'PENDING', slotDate: '2026-12-09', startTime: '07:00:00', timezone: 'Asia/Jakarta' },
+    ]);
+    const r = await reconcilePackageSessions(NOW);
+    expect(appts.cancelPackageAppointment).toHaveBeenCalledWith(968, null, NOW);
+    expect(r).toMatchObject({ returned: 1, consumed: 0 });
   });
 
   it('di-check-out sebelum jam mulainya: tetap consumed, tidak tertahan di jendela sapuan', async () => {

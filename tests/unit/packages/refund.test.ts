@@ -4,12 +4,16 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Prisma } from '@prisma/client';
-import { keptAmounts, moneyString, purchaseCurrency, refundAmountFor, sessionStarted } from '@/services/packages/refund';
+import type { SessionStatus } from '@/repositories/wp/sessions.repo';
+import {
+  awaitingApprovalIds, keptAmounts, moneyString, purchaseCurrency, refundAmountFor, sessionStarted, sessionUsesQuota,
+} from '@/services/packages/refund';
 
 const NOW = new Date('2026-12-18T03:00:00Z'); // 10:00 WIB
 const d = (v: string) => new Prisma.Decimal(v);
 const ses = (appointmentId: number, status: string, amount: string) => ({ appointmentId: BigInt(appointmentId), status, amount: d(amount) });
-const row = (slotDate: string | null, startTime: string | null) => ({ slotDate, startTime, timezone: 'Asia/Jakarta' });
+const row = (slotDate: string | null, startTime: string | null, status: SessionStatus = 'BOOKED') => ({ slotDate, startTime, timezone: 'Asia/Jakarta', status });
+const NONE = new Set<number>();
 
 describe('sessionStarted', () => {
   it('tepat pada jam mulai atau sesudahnya: sudah mulai; semenit sebelumnya: belum', () => {
@@ -28,6 +32,45 @@ describe('sessionStarted', () => {
   });
 });
 
+describe('sessionUsesQuota: sesi yang tetap terpakai saat staf membatalkan', () => {
+  const past = ['2026-12-17', '09:00:00'] as const;
+  const future = ['2026-12-22', '10:00:00'] as const;
+  const uses = (quota: string, r: ReturnType<typeof row> | undefined, awaiting = false) => sessionUsesQuota(quota, r, awaiting, NOW);
+
+  it('consumed selalu terpakai; returned tidak pernah', () => {
+    expect(uses('consumed', undefined)).toBe(true);
+    expect(uses('returned', row(...past, 'CHECK_OUT'))).toBe(false);
+  });
+  it('CHECK_IN / CHECK_OUT terpakai berapa pun jamnya', () => {
+    expect(uses('scheduled', row(...future, 'CHECK_IN'))).toBe(true);
+    expect(uses('scheduled', row(...future, 'CHECK_OUT'))).toBe(true);
+    expect(uses('scheduled', row(...past, 'CHECK_IN'))).toBe(true);
+  });
+  it('sudah mulai: terpakai, kecuali masih menunggu persetujuan psikolog', () => {
+    expect(uses('scheduled', row(...past, 'BOOKED'))).toBe(true);
+    expect(uses('scheduled', row(...past, 'CANCELLED'))).toBe(true);
+    expect(uses('scheduled', row(...past, 'PENDING'), true)).toBe(false);
+  });
+  it('belum mulai atau janjinya hilang: tidak terpakai', () => {
+    expect(uses('scheduled', row(...future, 'BOOKED'))).toBe(false);
+    expect(uses('scheduled', undefined)).toBe(false);
+  });
+});
+
+describe('awaitingApprovalIds: menunggu persetujuan pada saat tertentu', () => {
+  const at = NOW;
+  const ms = (n: number) => new Date(NOW.getTime() + n);
+  it('AWAITING, atau baru diputuskan pada/sesudah saat itu (ditutup oleh pembatalannya sendiri)', () => {
+    const ids = awaitingApprovalIds(new Map([
+      [1, { state: 'AWAITING', decidedAt: null }],
+      [2, { state: 'CANCELLED', decidedAt: at }],
+      [3, { state: 'REJECTED', decidedAt: ms(60_000) }],
+      [4, { state: 'APPROVED', decidedAt: ms(-1) }],
+    ]), at);
+    expect([...ids]).toEqual([1, 2, 3]);
+  });
+});
+
 describe('refund IDR', () => {
   const p = {
     currency: 'IDR', price: 1_500_000, priceUsd: null,
@@ -39,7 +82,7 @@ describe('refund IDR', () => {
   ]);
 
   it('consumed dan sesi yang sudah mulai dihitung terpakai; yang akan datang dan returned tidak', () => {
-    const kept = keptAmounts(p, rows, NOW);
+    const kept = keptAmounts(p, rows, NONE, NOW);
     expect(kept.map((k) => k.toFixed(0))).toEqual(['375000', '375000']);
     expect(refundAmountFor(p, kept).toFixed(0)).toBe('750000');
   });

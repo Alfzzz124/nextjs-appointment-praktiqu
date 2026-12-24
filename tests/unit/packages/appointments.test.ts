@@ -5,7 +5,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_STATUS, type SessionRow } from '@/repositories/wp/sessions.repo';
 
-const writes = vi.hoisted(() => ({ cancelAppointment: vi.fn(), setAppointmentStatus: vi.fn() }));
+const writes = vi.hoisted(() => ({
+  cancelAppointment: vi.fn(),
+  setAppointmentStatus: vi.fn(),
+  isStatusConflict: (err: unknown) => (err as { code?: string })?.code === 'praktiqu_status_conflict',
+}));
 vi.mock('@/repositories/wp/appointments.write', () => writes);
 const approval = vi.hoisted(() => ({
   closeOnCancel: vi.fn(), shouldHoldForApproval: vi.fn(), holdForApproval: vi.fn(), completeApproval: vi.fn(),
@@ -53,8 +57,17 @@ describe('cancelPackageAppointment', () => {
 describe('confirmPackageAppointment', () => {
   it('tanpa persetujuan: BOOKED dengan data pembayaran paket, lalu pengingat', async () => {
     expect(await confirmPackageAppointment(row(), ORDER, NOW)).toBe('booked');
-    expect(writes.setAppointmentStatus).toHaveBeenCalledWith(901, 1, { gateway: 'xendit', wcOrderId: 4001, transactionId: 'tx1' });
+    expect(writes.setAppointmentStatus).toHaveBeenCalledWith(901, 1, { gateway: 'xendit', wcOrderId: 4001, transactionId: 'tx1' }, { expectStatus: 2 });
     expect(reminders.syncSessionReminders).toHaveBeenCalled();
+  });
+  it('janji sudah bukan PENDING saat ditulis (dibatalkan admin): skipped, tanpa pengingat', async () => {
+    writes.setAppointmentStatus.mockRejectedValueOnce({ code: 'praktiqu_status_conflict' });
+    expect(await confirmPackageAppointment(row(), ORDER, NOW)).toBe('skipped');
+    expect(reminders.syncSessionReminders).not.toHaveBeenCalled();
+  });
+  it('galat plugin lain tetap dilempar', async () => {
+    writes.setAppointmentStatus.mockRejectedValueOnce(new Error('plugin mati'));
+    await expect(confirmPackageAppointment(row(), ORDER, NOW)).rejects.toThrow('plugin mati');
   });
   it('psikolog ber-approval: ditahan, email tanpa janji refund', async () => {
     approval.shouldHoldForApproval.mockResolvedValue(true);

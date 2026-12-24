@@ -5,9 +5,9 @@
  *   pending_payment → jalur batal-tak-dibayar fase 2 (cancelReason 'staff'): janji PENDING dilepas,
  *                     tanpa refund. Pembayaran yang sedang berjalan → 409 payment_in_progress.
  *   active          → di bawah kunci baris: status cancelled (cancelReason 'staff') + refund = harga −
- *                     nilai sesi yang memakai kuota (refund.ts). Sesudahnya sesi scheduled yang belum
- *                     mulai dibatalkan satu per satu → returned. Sesi yang sudah mulai dibiarkan;
- *                     rekonsiliasi per jam menyelesaikannya.
+ *                     nilai sesi yang memakai kuota (sessionUsesQuota di refund.ts). Sesudahnya sesi
+ *                     scheduled lainnya dibatalkan satu per satu → returned. Sesi yang memakai kuota
+ *                     dibiarkan; rekonsiliasi per jam menyelesaikannya.
  *   lainnya         → 409 purchase_not_cancellable.
  *
  * Satu janji yang gagal dibatalkan dicatat dan tidak menggagalkan pembatalan: sapuan pembelian
@@ -25,10 +25,11 @@ import {
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
 import { SESSION_STATUS, listSessionsByIds, type SessionRow } from '@/repositories/wp/sessions.repo';
+import { findApprovals } from '@/services/approval/store';
 import type { ServiceScope } from '@/services/service-catalog/scope';
 import { cancelPackageAppointment } from './appointments';
 import type { PackageError } from './errors';
-import { keptAmounts, refundAmountFor, sessionStarted } from './refund';
+import { awaitingApprovalIds, keptAmounts, refundAmountFor, sessionUsesQuota } from './refund';
 import { loadInScope } from './staff.service';
 import { staffDetail, type StaffPurchaseDetail } from './staff-view';
 import { cancelPurchaseIfUnpaid } from './unpaid';
@@ -56,17 +57,29 @@ async function appointmentRows(p: PurchaseRow): Promise<Map<number, SessionRow>>
   return new Map((ids.length > 0 ? await listSessionsByIds(ids) : []).map((r) => [r.id, r] as const));
 }
 
+/** Keadaan janji saat refund dihitung. Refund dan pembatalan janji memutuskan dari data yang sama ini. */
+type QuotaContext = { rows: Map<number, SessionRow>; awaiting: Set<number> };
+
+async function quotaContext(p: PurchaseRow, now: Date): Promise<QuotaContext> {
+  const rows = await appointmentRows(p);
+  return { rows, awaiting: awaitingApprovalIds(await findApprovals(scheduledOf(p).map((s) => Number(s.appointmentId))), now) };
+}
+
 /**
- * Sesi scheduled yang belum mulai: janji dibatalkan lewat plugin, lalu sesi → returned. Mengembalikan
- * janji yang gagal. Tidak pernah melempar: pembatalan dan refundnya sudah tertulis, jadi galat di sini
- * hanya dilaporkan dan diulang sapuan per jam. `before` = janji yang terbaca sebelum transaksi.
+ * Sesi scheduled yang tidak memakai kuota (sessionUsesQuota): janji dibatalkan lewat plugin, lalu sesi
+ * → returned. Mengembalikan janji yang gagal. Tidak pernah melempar: pembatalan dan refundnya sudah
+ * tertulis, jadi galat di sini hanya dilaporkan dan diulang sapuan per jam. `before` = keadaan yang dipakai menghitung refundnya.
  */
-async function releaseFutureSessions(
+async function releaseUnusedSessions(
   p: PurchaseRow,
-  before: Map<number, SessionRow>,
+  before: QuotaContext,
   actorId: string,
   now: Date,
 ): Promise<number[]> {
+  const release = scheduledOf(p).filter((s) => {
+    const id = Number(s.appointmentId);
+    return !sessionUsesQuota(s.status, before.rows.get(id), before.awaiting.has(id), now);
+  });
   let rows: Map<number, SessionRow>;
   try {
     rows = await appointmentRows(p); // dibaca ulang: sesi yang tercatat bersamaan belum ada di `before`
@@ -75,15 +88,12 @@ async function releaseFutureSessions(
       resource: 'package_purchase',
       resourceId: p.id,
     });
-    return scheduledOf(p)
-      .map((s) => Number(s.appointmentId))
-      .filter((id) => !sessionStarted(before.get(id), now));
+    return release.map((s) => Number(s.appointmentId));
   }
   const failed: number[] = [];
-  for (const s of scheduledOf(p)) {
+  for (const s of release) {
     const id = Number(s.appointmentId);
     const row = rows.get(id);
-    if (row && sessionStarted(row, now)) continue; // sudah mulai: diselesaikan rekonsiliasi
     if (row && (row.status === SESSION_STATUS.PENDING || row.status === SESSION_STATUS.BOOKED)) {
       try {
         await cancelPackageAppointment(id, actorId, now);
@@ -97,7 +107,7 @@ async function releaseFutureSessions(
         continue;
       }
     } else if (row && row.status !== SESSION_STATUS.CANCELLED) {
-      await logging.warn('package: janji belum mulai tapi sudah CHECK_IN/CHECK_OUT — dibiarkan', {
+      await logging.warn('package: janji di-check-in/out selagi pembeliannya dibatalkan (nilainya sudah ikut direfund) — dibiarkan', {
         resource: 'session',
         resourceId: String(id),
         metadata: { purchaseId: p.id, status: row.status },
@@ -129,14 +139,16 @@ async function audit(actor: Actor, id: string, metadata: Record<string, unknown>
 }
 
 async function cancelActive(p: PurchaseRow, actor: Actor, reason: string, now: Date): Promise<StaffCancelOutcome> {
-  // Janji WP dibaca SEBELUM transaksi: di dalamnya hanya klien tx (pool produksi bisa 1 koneksi).
+  // Janji WP dan persetujuan dibaca SEBELUM transaksi: di dalamnya hanya klien tx (pool produksi bisa 1 koneksi).
   // Sesi yang tercatat bersamaan dan tidak ada di peta ini belum mulai (penjadwalan selalu ke masa
   // depan), jadi memang tidak ikut terpakai.
-  const rows = await appointmentRows(p);
-  const res = await cancelActivePurchaseLocked(p.id, now, (locked) => refundAmountFor(locked, keptAmounts(locked, rows, now)));
+  const before = await quotaContext(p, now);
+  const res = await cancelActivePurchaseLocked(p.id, now, (locked) =>
+    refundAmountFor(locked, keptAmounts(locked, before.rows, before.awaiting, now)),
+  );
   if (!res.ok) throw NOT_CANCELLABLE;
 
-  const failed = await releaseFutureSessions(res.purchase, rows, actor.id, now);
+  const failed = await releaseUnusedSessions(res.purchase, before, actor.id, now);
   await audit(actor, p.id, {
     from: PURCHASE_STATUS.ACTIVE,
     reason,

@@ -10,7 +10,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
-import { acquireReconcileLease, releaseReconcileLease, listActivePurchasesNeedingConfirmation, markConfirmationSent, activatePurchase, insertPurchase, countScheduledSessionsWithoutAppointment, listScheduledSessions, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase } from '@/repositories/package-purchases.repo';
+import { acquireReconcileLease, releaseReconcileLease, listActivePurchasesNeedingConfirmation, markConfirmationSent, activatePurchase, insertPurchase, countScheduledSessionsWithoutAppointment, listScheduledSessions, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase, cancelActivePurchaseLocked } from '@/repositories/package-purchases.repo';
 import { getRevenueChart, getStatistics } from '@/services/billing/dashboard.service';
 import { claimIdempotencyKey, completeIdempotencyKeyForPurchase } from '@/services/public/booking-idempotency.service';
 
@@ -113,20 +113,32 @@ describe('listScheduledSessionsOfCancelledPurchases', () => {
     expect(await cancelPendingPurchase(p.id, 'unpaid', new Date())).toBe(true);
     const rows = (await listScheduledSessionsOfCancelledPurchases(1000)).filter((r) => r.purchaseId === p.id);
     expect(rows).toEqual([
-      { appointmentId: BigInt(BASE + 71), purchaseItemId: p.items[0].id, purchaseId: p.id, cancelReason: 'unpaid', cancelledAt: expect.any(Date) },
+      { appointmentId: BigInt(BASE + 71), purchaseItemId: p.items[0].id, purchaseId: p.id, cancelReason: 'unpaid', cancelledAt: expect.any(Date), purchasedAt: null },
     ]);
   });
 
-  it('janji CHECK_OUT hanya ikut untuk pembelian yang dibatalkan staf', async () => {
-    const seen = async (appt: number, reason: string) => {
-      const p = await purchaseWith([{ quantity: 1, allocatedAmount: '1500000', allocatedLast: '1500000' }]);
-      await appointment(appt, 3);
-      await recordSession({ purchaseItemId: p.items[0].id, appointmentId: appt, origin: 'checkout', openStatuses: ['pending_payment'] });
-      await cancelPendingPurchase(p.id, reason, new Date());
-      return (await listScheduledSessionsOfCancelledPurchases(1000)).filter((r) => r.purchaseId === p.id).map((r) => Number(r.appointmentId));
+  it('CHECK_OUT dan PENDING yang ditahan persetujuan hanya ikut untuk pembelian lunas yang dibatalkan staf', async () => {
+    const seen = async (base: number, cancel: (id: string) => Promise<unknown>) => {
+      const p = await purchaseWith([{ quantity: 4, allocatedAmount: '375000', allocatedLast: '375000' }]);
+      for (const [n, status, approval] of [[0, 3, null], [1, 2, 'AWAITING'], [2, 2, 'APPROVED'], [3, 4, null]] as const) {
+        await appointment(base + n, status);
+        if (approval) {
+          await prisma.sessionApproval.create({
+            data: { appointmentId: BigInt(base + n), doctorWpUserId: D, clinicId: C, state: approval, requestedAt: new Date() },
+          });
+        }
+        await recordSession({ purchaseItemId: p.items[0].id, appointmentId: base + n, origin: 'checkout', openStatuses: ['pending_payment'] });
+      }
+      await cancel(p.id);
+      return (await listScheduledSessionsOfCancelledPurchases(1000)).filter((r) => r.purchaseId === p.id).map((r) => Number(r.appointmentId) - base).sort();
     };
-    expect(await seen(BASE + 73, 'staff')).toEqual([BASE + 73]);
-    expect(await seen(BASE + 74, 'unpaid')).toEqual([]);
+    const afterPaid = async (id: string) => {
+      await activatePurchase(id, new Date(), null);
+      await cancelActivePurchaseLocked(id, new Date(), () => new Prisma.Decimal(0));
+    };
+    expect(await seen(BASE + 310, afterPaid)).toEqual([0, 1, 2]);
+    expect(await seen(BASE + 320, (id) => cancelPendingPurchase(id, 'staff', new Date()))).toEqual([]);
+    expect(await seen(BASE + 330, (id) => cancelPendingPurchase(id, 'unpaid', new Date()))).toEqual([]);
   });
 });
 

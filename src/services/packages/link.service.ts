@@ -210,7 +210,7 @@ export async function scheduleFromLink(
     throw (rec as { reason: string }).reason === 'quota_exhausted' ? QUOTA : NOT_ACTIVE;
   }
 
-  // Sesi sudah tercatat dan menghabiskan kuota: mulai dari sini tidak ada yang boleh melempar,
+  // Sesi sudah tercatat dan menghabiskan kuota: mulai dari sini galat tidak boleh dilempar,
   // karena 500 mengundang klien mengulang dan menghabiskan kuota lagi. Janji PENDING yang
   // tertinggal pada pembelian aktif dikonfirmasi ulang oleh rekonsiliasi per jam (Task 11).
   try {
@@ -231,8 +231,11 @@ export async function scheduleFromLink(
     });
   }
 
+  let cancelledMeanwhile = false;
   try {
-    return await freshView(p, now);
+    const fresh = (await findPurchase(p.id)) ?? p;
+    cancelledMeanwhile = fresh.status === PURCHASE_STATUS.CANCELLED;
+    if (!cancelledMeanwhile) return await purchaseView(fresh, now);
   } catch (err) {
     await logging.error('package: membangun tampilan setelah menjadwalkan gagal', err, {
       resource: 'package_purchase',
@@ -240,6 +243,9 @@ export async function scheduleFromLink(
       metadata: { appointmentId: created.id },
     });
   }
+  // Admin membatalkan pembelian setelah sesi ini tercatat: pembatalan itu juga melepas sesi ini, jadi
+  // klien tidak boleh diberi tahu "terjadwal".
+  if (cancelledMeanwhile) throw NOT_ACTIVE;
   return scheduledFallbackView(p, item, created.id, input.date, start.slice(0, 5), now);
 }
 

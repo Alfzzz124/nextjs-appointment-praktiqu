@@ -2,21 +2,27 @@
 /**
  * Refund pembatalan staf (spec 2026-12-18 §2). Murni.
  *
- * refundAmount = harga − nilai sesi yang memakai kuota: sesi consumed, ditambah sesi scheduled yang
- * jam mulainya sudah lewat (sedang berlangsung atau belum di-check-out). Yang kedua dibiarkan oleh
- * pembatalan dan selalu diselesaikan rekonsiliasi menjadi consumed, jadi tidak ikut dikembalikan.
+ * refundAmount = harga − nilai sesi yang memakai kuota (sessionUsesQuota). Aturan yang sama menentukan
+ * janji mana yang dibatalkan (staff-cancel.service.ts), refundPreview (staff-view.ts), dan apa yang
+ * dilakukan sapuan per jam terhadap sisanya (reconcile.service.ts).
  * Dihitung dalam satuan terkecil (rupiah atau sen), dalam mata uang pembelian.
  */
 import { Prisma } from '@prisma/client';
 import { DEFAULT_TIMEZONE } from '@/lib/time';
 import type { SessionQuotaStatus } from '@/repositories/package-purchases.repo';
+import type { SessionStatus } from '@/repositories/wp/sessions.repo';
+import type { ApprovalState } from '@/services/approval/store';
 import { minutesUntil } from '@/services/booking/booking-policy';
 import { fromMinor, toMinor, type PurchaseCurrency } from './allocation';
 
 const CONSUMED: SessionQuotaStatus = 'consumed';
 const SCHEDULED: SessionQuotaStatus = 'scheduled';
+const CHECK_IN: SessionStatus = 'CHECK_IN';
+const CHECK_OUT: SessionStatus = 'CHECK_OUT';
+const AWAITING: ApprovalState = 'AWAITING';
 
 export type StartRow = { slotDate: string | null; startTime: string | null; timezone: string };
+export type QuotaRow = StartRow & { status: SessionStatus };
 
 type RefundPurchase = {
   currency: string;
@@ -35,13 +41,54 @@ export function sessionStarted(row: StartRow | undefined, now: Date): boolean {
   return minutesUntil(row.slotDate, row.startTime, now, row.timezone || DEFAULT_TIMEZONE) <= 0;
 }
 
-/** Nilai sesi yang tetap terpakai walau pembelian dibatalkan sekarang. `rows` dikunci appointmentId. */
-export function keptAmounts(p: RefundPurchase, rows: Map<number, StartRow>, now: Date): Prisma.Decimal[] {
+/**
+ * Sesi yang tetap terpakai bila staf membatalkan pembelian pada `at`: tidak direfund dan janjinya tidak
+ * dibatalkan. Yaitu sesi consumed, atau sesi scheduled yang
+ *   - janjinya CHECK_IN / CHECK_OUT, berapa pun jamnya (sesinya nyata berjalan), atau
+ *   - jam mulainya sudah lewat dan TIDAK sedang menunggu persetujuan psikolog.
+ * Sesi scheduled lainnya dibatalkan, returned, dan direfund; termasuk yang lewat jam selagi AWAITING:
+ * ia tidak pernah terkonfirmasi, jadi tidak pernah terjadi.
+ */
+export function sessionUsesQuota(
+  quotaStatus: string,
+  row: QuotaRow | undefined,
+  awaitingApproval: boolean,
+  at: Date,
+): boolean {
+  if (quotaStatus === CONSUMED) return true;
+  if (quotaStatus !== SCHEDULED) return false;
+  if (row?.status === CHECK_IN || row?.status === CHECK_OUT) return true;
+  return sessionStarted(row, at) && !awaitingApproval;
+}
+
+/**
+ * Janji yang menunggu persetujuan psikolog pada `at`. Persetujuan yang diputuskan pada atau sesudah `at`
+ * ikut: pembatalan paket sendiri menutupnya dengan waktu `at`, dan sapuan harus tetap mengenalinya.
+ */
+export function awaitingApprovalIds(
+  approvals: Map<number, { state: string; decidedAt: Date | null }>,
+  at: Date,
+): Set<number> {
+  return new Set(
+    [...approvals]
+      .filter(([, a]) => a.state === AWAITING || (a.decidedAt !== null && a.decidedAt.getTime() >= at.getTime()))
+      .map(([id]) => id),
+  );
+}
+
+/** Nilai sesi yang tetap terpakai walau pembelian dibatalkan sekarang. `rows`/`awaiting` dikunci appointmentId. */
+export function keptAmounts(
+  p: RefundPurchase,
+  rows: Map<number, QuotaRow>,
+  awaiting: ReadonlySet<number>,
+  now: Date,
+): Prisma.Decimal[] {
   return p.items
     .flatMap((i) => i.sessions)
-    .filter(
-      (s) => s.status === CONSUMED || (s.status === SCHEDULED && sessionStarted(rows.get(Number(s.appointmentId)), now)),
-    )
+    .filter((s) => {
+      const id = Number(s.appointmentId);
+      return sessionUsesQuota(s.status, rows.get(id), awaiting.has(id), now);
+    })
     .map((s) => s.amount);
 }
 

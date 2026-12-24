@@ -20,10 +20,10 @@ import { findPatientsByIds, type WpPatient } from '@/repositories/wp/patients.re
 import { findMappingsByIds, type ClinicServiceRow } from '@/repositories/wp/services.repo';
 import { listSessionsByIds, type SessionStatus } from '@/repositories/wp/sessions.repo';
 import { formatUsd } from '@/repositories/wp/usd-price-marker';
-import { findWpUserContact } from '@/services/approval/store';
+import { findApprovals, findWpUserContact } from '@/services/approval/store';
 import { localDate } from '@/services/booking/booking-policy';
 import { lastSchedulableDate } from './policy';
-import { keptAmounts, moneyString, purchaseCurrency, refundAmountFor } from './refund';
+import { awaitingApprovalIds, keptAmounts, moneyString, purchaseCurrency, refundAmountFor } from './refund';
 import { professionalNameOf } from './view';
 
 export type StaffPurchaseItem = {
@@ -205,6 +205,10 @@ export async function staffDetail(p: PurchaseRow, now: Date = new Date()): Promi
 
   const tz = l.doctors.get(p.doctorId.toString())?.timezone || DEFAULT_TIMEZONE;
   const active = p.status === PURCHASE_STATUS.ACTIVE;
+  const scheduledIds = pairs
+    .filter((x) => x.session.status === SESSION_QUOTA_STATUS.SCHEDULED)
+    .map((x) => Number(x.session.appointmentId));
+  const awaiting = active ? awaitingApprovalIds(await findApprovals(scheduledIds), now) : new Set<number>();
   const closer = p.refundClosedBy !== null ? await findWpUserContact(Number(p.refundClosedBy)) : null;
   return {
     ...row,
@@ -216,7 +220,7 @@ export async function staffDetail(p: PurchaseRow, now: Date = new Date()): Promi
       refundedAt: p.refundedAt ? p.refundedAt.toISOString() : null,
       closedBy: p.refundClosedBy !== null ? { id: Number(p.refundClosedBy), name: closer?.name ?? '' } : null,
     },
-    refundPreview: active ? moneyString(refundAmountFor(p, keptAmounts(p, appts, now)), row.currency) : null,
+    refundPreview: active ? moneyString(refundAmountFor(p, keptAmounts(p, appts, awaiting, now)), row.currency) : null,
     lastDate: active ? lastSchedulableDate(now, p.expiresAt ? localDate(p.expiresAt, tz) : null, tz) : null,
   };
 }

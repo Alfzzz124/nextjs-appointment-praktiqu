@@ -81,7 +81,8 @@ export type ConfirmationDelivery = 'sent' | 'no_email' | 'failed';
 export async function deliverPackageConfirmation(purchaseId: string, now: Date = new Date()): Promise<ConfirmationDelivery> {
   try {
     const purchase = await findPurchase(purchaseId);
-    if (!purchase) return 'failed';
+    // Dibatalkan di antara pemanggil dan sini: tautannya sudah mati, jangan kabari klien paketnya aktif.
+    if (!purchase || purchase.status === PURCHASE_STATUS.CANCELLED) return 'failed';
     const contact = await findWpUserContact(Number(purchase.patientId));
     if (!contact) {
       await logging.warn('package: klien tanpa email — konfirmasi paket tidak terkirim', {

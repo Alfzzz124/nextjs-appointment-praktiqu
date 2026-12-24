@@ -17,6 +17,8 @@ vi.mock('@/repositories/wp/sessions.repo', async (orig) => ({
 }));
 const appts = vi.hoisted(() => ({ cancelPackageAppointment: vi.fn() }));
 vi.mock('@/services/packages/appointments', () => appts);
+const store = vi.hoisted(() => ({ findApprovals: vi.fn() }));
+vi.mock('@/services/approval/store', async (orig) => ({ ...(await orig<typeof import('@/services/approval/store')>()), ...store }));
 const unpaid = vi.hoisted(() => ({ cancelPurchaseIfUnpaid: vi.fn() }));
 vi.mock('@/services/packages/unpaid', () => unpaid);
 const view = vi.hoisted(() => ({ staffDetail: vi.fn() }));
@@ -49,6 +51,7 @@ beforeEach(() => {
   repo.findPurchase.mockResolvedValue(purchase());
   repo.resolveSession.mockResolvedValue(true);
   sessions.listSessionsByIds.mockResolvedValue(rows);
+  store.findApprovals.mockResolvedValue(new Map());
   appts.cancelPackageAppointment.mockResolvedValue(undefined);
   view.staffDetail.mockImplementation(async (p: { id: string; status: string }) => ({ id: p.id, status: p.status }));
   repo.cancelActivePurchaseLocked.mockImplementation(async (_id: string, _at: Date, refundFor: (p: unknown) => Prisma.Decimal) => {
@@ -77,6 +80,27 @@ describe('active', () => {
       }),
     );
     expect(out).toEqual({ purchase: { id: PUR, status: 'active' }, failedAppointmentIds: [] });
+  });
+
+  const refund = async () => (await repo.cancelActivePurchaseLocked.mock.results[0].value).refundAmount.toFixed(0);
+
+  it('sudah lewat jam tapi masih AWAITING: dikembalikan, dibatalkan, dan returned', async () => {
+    store.findApprovals.mockResolvedValue(new Map([[902, { state: 'AWAITING', decidedAt: null }]]));
+    sessions.listSessionsByIds.mockResolvedValue([{ ...rows[0], status: 'PENDING' }, rows[1]]);
+    await cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW);
+    expect(await refund()).toBe('1125000');
+    expect(appts.cancelPackageAppointment.mock.calls.map((c) => c[0])).toEqual([902, 903]);
+    expect(repo.resolveSession.mock.calls.map((c) => [c[0], c[1]])).toEqual([['s902', 'returned'], ['s903', 'returned']]);
+    expect(store.findApprovals).toHaveBeenCalledTimes(1);
+    expect(store.findApprovals.mock.invocationCallOrder[0]).toBeLessThan(repo.cancelActivePurchaseLocked.mock.invocationCallOrder[0]);
+  });
+
+  it.each(['CHECK_IN', 'CHECK_OUT'])('%s sebelum jam mulai: tidak dikembalikan dan tidak dibatalkan', async (status) => {
+    sessions.listSessionsByIds.mockResolvedValue([rows[0], { ...rows[1], status }]);
+    await cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW);
+    expect(await refund()).toBe('375000');
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+    expect(repo.resolveSession).not.toHaveBeenCalled();
   });
 
   it('janji WP dibaca SEBELUM transaksi (tidak ada query di luar tx di dalam callback)', async () => {

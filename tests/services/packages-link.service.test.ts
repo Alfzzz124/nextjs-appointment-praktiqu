@@ -134,6 +134,13 @@ describe('scheduleFromLink', () => {
     expect(log.logging.error).toHaveBeenCalledWith(expect.any(String), expect.any(Error), expect.objectContaining({ resource: 'package_purchase' }));
   });
 
+  it.each(['skipped', 'held', 'booked'])('admin membatalkan pembelian selagi sesi dikonfirmasi (%s): 409, bukan "terjadwal"', async (outcome) => {
+    appts.confirmPackageAppointment.mockResolvedValue(outcome);
+    repo.findPurchase.mockResolvedValue(purchase({ status: 'cancelled' }));
+    await expect(scheduleFromLink(TOKEN, input, NOW)).rejects.toMatchObject({ _tag: 'conflict', code: 'purchase_not_active' });
+    expect(view.purchaseView).not.toHaveBeenCalled();
+  });
+
   it('janji tidak terbaca setelah tercatat: peringatan, bukan galat', async () => {
     sessions.findSessionById.mockResolvedValue(null);
     await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({ id: PUR });

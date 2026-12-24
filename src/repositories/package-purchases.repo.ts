@@ -278,19 +278,22 @@ export type CancelledPurchaseSessionRow = {
   purchaseId: string;
   cancelReason: string | null;
   cancelledAt: Date | null;
+  /** null = tidak pernah lunas. */
+  purchasedAt: Date | null;
 };
 
 /**
  * Sesi yang masih scheduled padahal pembeliannya sudah cancelled: pembatalan janji PENDING-nya
- * gagal saat pelepasan, atau — untuk batal staf — sesinya sudah mulai saat dibatalkan. Dipakai
- * rekonsiliasi per jam. Janji yang sapuan pasti lewati (CHECK_IN, CHECK_OUT pembelian non-staf,
- * PENDING yang ditahan untuk persetujuan, atau hilang di KiviCare) disaring di SQL supaya tidak
- * memegang jendela `limit`. CHECK_OUT pembelian batal staf ikut: sapuan menyelesaikannya consumed.
+ * gagal saat pelepasan, atau — untuk pembelian lunas yang dibatalkan staf — sesinya memakai kuota saat
+ * dibatalkan. Dipakai rekonsiliasi per jam. Janji yang sapuan pasti lewati (CHECK_IN, atau hilang di
+ * KiviCare) disaring di SQL supaya tidak memegang jendela `limit`. CHECK_OUT dan PENDING yang ditahan
+ * untuk persetujuan hanya ikut untuk pembelian lunas yang dibatalkan staf: yang pertama consumed, yang
+ * kedua sudah direfund dan harus dibatalkan.
  */
 export async function listScheduledSessionsOfCancelledPurchases(limit = 100): Promise<CancelledPurchaseSessionRow[]> {
   const rows = await prisma.$queryRaw<Array<CancelledPurchaseSessionRow>>`
     SELECT s.appointmentId AS appointmentId, s.purchaseItemId AS purchaseItemId, i.purchaseId AS purchaseId,
-           p.cancelReason AS cancelReason, p.cancelledAt AS cancelledAt
+           p.cancelReason AS cancelReason, p.cancelledAt AS cancelledAt, p.purchasedAt AS purchasedAt
       FROM package_purchase_sessions s
       JOIN package_purchase_items i ON i.id = s.purchaseItemId
       JOIN package_purchases p ON p.id = i.purchaseId
@@ -299,10 +302,11 @@ export async function listScheduledSessionsOfCancelledPurchases(limit = 100): Pr
      WHERE s.status = ${SESSION_QUOTA_STATUS.SCHEDULED}
        AND p.status = ${PURCHASE_STATUS.CANCELLED}
        AND (
-         a.status IN (${APPOINTMENT_STATUS.CANCELLED}, ${APPOINTMENT_STATUS.BOOKED}, ${APPOINTMENT_STATUS.PENDING})
-         OR (p.cancelReason = ${STAFF_CANCEL_REASON} AND a.status = ${APPOINTMENT_STATUS.CHECK_OUT})
+         a.status IN (${APPOINTMENT_STATUS.CANCELLED}, ${APPOINTMENT_STATUS.BOOKED})
+         OR (a.status = ${APPOINTMENT_STATUS.PENDING} AND COALESCE(sa.state, '') NOT IN ('AWAITING', 'APPROVED'))
+         OR (p.cancelReason = ${STAFF_CANCEL_REASON} AND p.purchasedAt IS NOT NULL
+             AND a.status IN (${APPOINTMENT_STATUS.PENDING}, ${APPOINTMENT_STATUS.CHECK_OUT}))
        )
-       AND NOT (a.status = ${APPOINTMENT_STATUS.PENDING} AND COALESCE(sa.state, '') IN ('AWAITING', 'APPROVED'))
      ORDER BY s.createdAt ASC
      LIMIT ${limit}`;
   return rows.map((r) => ({
@@ -311,6 +315,7 @@ export async function listScheduledSessionsOfCancelledPurchases(limit = 100): Pr
     purchaseId: r.purchaseId,
     cancelReason: r.cancelReason,
     cancelledAt: r.cancelledAt,
+    purchasedAt: r.purchasedAt,
   }));
 }
 

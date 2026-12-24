@@ -10,7 +10,7 @@
  */
 import type { PaymentOrder } from '@prisma/client';
 import { APPOINTMENT_STATUS } from '@/repositories/wp/appointments.repo';
-import { cancelAppointment, setAppointmentStatus } from '@/repositories/wp/appointments.write';
+import { cancelAppointment, isStatusConflict, setAppointmentStatus } from '@/repositories/wp/appointments.write';
 import { SESSION_STATUS, findSessionById, type SessionRow } from '@/repositories/wp/sessions.repo';
 import { closeOnCancel, completeApproval, holdForApproval, shouldHoldForApproval } from '@/services/approval/service';
 import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
@@ -28,7 +28,11 @@ export async function cancelPackageAppointment(
   await closeOnCancel(appointmentId, actorId, now, false);
 }
 
-/** Sesi paket yang sudah dibayar lewat pembeliannya: persetujuan psikolog, atau BOOKED. Idempoten. */
+/**
+ * Sesi paket yang sudah dibayar lewat pembeliannya: persetujuan psikolog, atau BOOKED. Idempoten.
+ * BOOKED hanya ditulis di atas PENDING (`expectStatus`): janji yang dibatalkan di antara baca dan tulis
+ * (mis. admin membatalkan pembeliannya) tidak boleh hidup lagi. Itu dijawab 'skipped'.
+ */
 export async function confirmPackageAppointment(
   row: SessionRow,
   order: Pick<PaymentOrder, 'id' | 'gateway' | 'wcOrderId' | 'transactionId'>,
@@ -47,11 +51,17 @@ export async function confirmPackageAppointment(
     return 'held';
   }
 
-  await setAppointmentStatus(row.id, APPOINTMENT_STATUS.BOOKED, {
-    gateway: order.gateway,
-    wcOrderId: order.wcOrderId,
-    transactionId: order.transactionId,
-  });
+  try {
+    await setAppointmentStatus(
+      row.id,
+      APPOINTMENT_STATUS.BOOKED,
+      { gateway: order.gateway, wcOrderId: order.wcOrderId, transactionId: order.transactionId },
+      { expectStatus: APPOINTMENT_STATUS.PENDING },
+    );
+  } catch (err) {
+    if (isStatusConflict(err)) return 'skipped';
+    throw err;
+  }
   const booked = await findSessionById(row.id);
   if (booked) await syncSessionReminders(booked);
   return 'booked';

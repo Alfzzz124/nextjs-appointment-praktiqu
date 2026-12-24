@@ -10,8 +10,9 @@
  *   - Sesi scheduled milik pembelian cancelled (pembatalan janjinya gagal saat pelepasan):
  *     janji PENDING/BOOKED dibatalkan lalu sesi → returned; janji yang sudah batal → returned;
  *     janji yang ditahan untuk persetujuan psikolog dibiarkan (kuota tidak pernah dikembalikan
- *     untuk janji yang masih hidup). Pengecualian batal staf: sesi yang sudah mulai saat dibatalkan
- *     tidak dilepas, tapi diselesaikan dengan aturan biasa (spec 2026-12-18 §2 butir 5).
+ *     untuk janji yang masih hidup). Pembelian lunas yang dibatalkan staf mengikuti aturan refundnya
+ *     (sessionUsesQuota): sesi yang memakai kuota diselesaikan dengan aturan biasa, sisanya — termasuk
+ *     yang menunggu persetujuan — dibatalkan dan returned.
  *   - Pembelian pending_payment yang lewat TTL + 15 menit → dilepas (cadangan job tak-dibayar).
  */
 import type { PaymentOrder } from '@prisma/client';
@@ -32,12 +33,12 @@ import {
   findSessionByAppointment,
 } from '@/repositories/package-purchases.repo';
 import { SESSION_STATUS, listSessionsByIds } from '@/repositories/wp/sessions.repo';
-import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
+import { APPROVAL_STATE, findApproval, findApprovals } from '@/services/approval/store';
 import { unpaidBookingTtlMinutes } from '@/services/public/unpaid-booking';
 import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
 import { settlePackageSession } from './session-hooks';
 import { applyPaidSideEffectsPackage } from './paid.service';
-import { sessionStarted } from './refund';
+import { awaitingApprovalIds, sessionUsesQuota } from './refund';
 import { cancelPurchaseIfUnpaid } from './unpaid';
 
 export type ReconcileResult = {
@@ -70,6 +71,10 @@ async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Prom
   if (stuck.length === 0) return;
   const rows = new Map((await listSessionsByIds(stuck.map((s) => Number(s.appointmentId)))).map((r) => [r.id, r]));
 
+  // Pembelian lunas yang dibatalkan staf: refundnya sudah dihitung, jadi keadaan persetujuan saat itu ikut menentukan.
+  const refunded = (s: (typeof stuck)[number]) => s.cancelReason === STAFF_CANCEL_REASON && s.purchasedAt !== null && s.cancelledAt !== null;
+  const approvals = await findApprovals(stuck.filter(refunded).map((s) => Number(s.appointmentId)));
+
   for (const s of stuck) {
     const id = Number(s.appointmentId);
     try {
@@ -82,12 +87,10 @@ async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Prom
         });
         continue;
       }
-      if (
-        s.cancelReason === STAFF_CANCEL_REASON &&
-        (row.status === SESSION_STATUS.CHECK_OUT || (s.cancelledAt && sessionStarted(row, s.cancelledAt)))
-      ) {
-        // Batal staf saat sesi ini sudah mulai (spec 2026-12-18 §2 butir 5): refundnya sudah tidak
-        // menghitung sesi ini, jadi ia diselesaikan dengan aturan biasa, bukan dikembalikan ke kuota.
+      const byStaff = refunded(s);
+      if (byStaff && sessionUsesQuota(SESSION_QUOTA_STATUS.SCHEDULED, row, awaitingApprovalIds(approvals, s.cancelledAt).has(id), s.cancelledAt)) {
+        // Sesi ini memakai kuota saat staf membatalkan (spec 2026-12-18 §2 butir 5) dan tidak direfund,
+        // jadi ia diselesaikan dengan aturan biasa, bukan dikembalikan ke kuota.
         // Batal (setelah batas waktu) atau check-out → consumed; BOOKED/CHECK_IN dibiarkan menunggu.
         // Check-out selalu consumed, juga bila mendahului jam mulai: sesinya nyata terjadi.
         if (row.status === SESSION_STATUS.CANCELLED || row.status === SESSION_STATUS.CHECK_OUT) {
@@ -97,7 +100,7 @@ async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Prom
         continue;
       }
       if (row.status === SESSION_STATUS.PENDING || row.status === SESSION_STATUS.BOOKED) {
-        const approval = row.status === SESSION_STATUS.PENDING ? await findApproval(id) : null;
+        const approval = !byStaff && row.status === SESSION_STATUS.PENDING ? await findApproval(id) : null;
         if (approval && (approval.state === APPROVAL_STATE.AWAITING || approval.state === APPROVAL_STATE.APPROVED)) {
           await logging.warn('package: janji pembelian batal masih ditahan untuk persetujuan — kuota tidak dikembalikan', {
             resource: 'session',

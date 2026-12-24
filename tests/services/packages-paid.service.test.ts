@@ -199,3 +199,13 @@ describe('pembelian yang dibatalkan staf (fase 3)', () => {
     expect(repo.markRefundOwed).toHaveBeenCalledWith(PUR, new Prisma.Decimal(1_500_000));
   });
 });
+
+describe('dibatalkan admin selagi pembayaran diproses', () => {
+  it('sesi yang gagal dikonfirmasi karena sudah batal tidak dikirim ke klien sebagai paket aktif', async () => {
+    repo.findPurchase.mockResolvedValueOnce(purchase('active')).mockResolvedValue(purchase('cancelled'));
+    appts.confirmPackageAppointment.mockResolvedValue('skipped');
+    await applyPaidSideEffectsPackage(ORDER, {}, NOW);
+    expect(email.sendEmail).not.toHaveBeenCalled();
+    expect(repo.markConfirmationSent).not.toHaveBeenCalled();
+  });
+});

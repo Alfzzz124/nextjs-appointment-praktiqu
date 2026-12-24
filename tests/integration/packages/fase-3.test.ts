@@ -25,13 +25,14 @@ import {
   resolveSession,
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
-import { listStaffPurchases } from '@/services/packages/staff.service';
+import { getStaffPurchase, listStaffPurchases } from '@/services/packages/staff.service';
+import { cancelPurchaseByStaff } from '@/services/packages/staff-cancel.service';
 import { staffPurchaseListQuerySchema } from '@/services/packages/staff-validation';
 import { PaymentAlreadyInitiatedError, initiatePackagePayment } from '@/services/payments/payment.service';
 import { cancelPurchaseIfUnpaid } from '@/services/packages/unpaid';
 
-// Hanya rute WooCommerce dan Action Scheduler yang dipalsukan; DB-nya asli.
-const wp = vi.hoisted(() => ({ createWcOrder: vi.fn() }));
+// Hanya panggilan plugin (WooCommerce, janji) dan Action Scheduler yang dipalsukan; DB-nya asli.
+const wp = vi.hoisted(() => ({ createWcOrder: vi.fn(), wpRequestJson: vi.fn() }));
 vi.mock('@/lib/wp-endpoint', async (orig) => ({ ...(await orig<typeof import('@/lib/wp-endpoint')>()), ...wp }));
 vi.mock('@/lib/jobs/client', () => ({ jobs: { enqueue: vi.fn(), cancel: vi.fn() } }));
 
@@ -49,6 +50,7 @@ async function wipe() {
     await prisma.bookingIdempotencyKey.deleteMany({ where: { key: { startsWith: `paket-bayar:${id}` } } });
     await prisma.bookingIdempotencyKey.deleteMany({ where: { key: { startsWith: `paket-staf:${id}:` } } });
   }
+  await prisma.sessionApproval.deleteMany({ where: { doctorWpUserId: { gte: BigInt(BASE), lt: BigInt(END) } } });
   await prisma.$executeRawUnsafe('DELETE FROM wp_kc_appointments WHERE doctor_id >= ? AND doctor_id < ?', BASE, END);
   await prisma.paymentOrder.deleteMany({ where: { wcOrderId: { gte: BASE, lt: END } } });
   await prisma.packagePurchase.deleteMany({ where: { doctorId: { gte: BigInt(BASE), lt: BigInt(END) } } });
@@ -401,5 +403,61 @@ describe('batal staf berbarengan dengan penjadwalan (spec 2026-12-18 §6)', () =
     const zero = await cancelActivePurchaseLocked(q.id, new Date(), () => new Prisma.Decimal(0));
     expect(zero.ok && [zero.purchase.refundStatus, zero.purchase.refundAmount?.toFixed(0)]).toEqual(['NONE', '0']);
     expect(await markRefundOwed(q.id, new Prisma.Decimal(1500000))).toBe(false);
+  });
+});
+
+describe('batal staf ujung ke ujung: refundPreview = refund yang disimpan', () => {
+  it('campuran consumed, sudah mulai, AWAITING lewat jam, check-in/out lebih awal, dan akan datang', async () => {
+    const now = new Date('2026-12-18T03:00:00Z'); // 10:00 WIB
+    const past = '2026-12-17';
+    const future = '2026-12-22';
+    const seeds = [
+      { n: 0, date: past, status: 3, kept: true }, // consumed
+      { n: 1, date: past, status: 1, kept: true }, // sudah mulai, terkonfirmasi
+      { n: 2, date: past, status: 2, approval: true, kept: false }, // lewat jam, masih AWAITING
+      { n: 3, date: future, status: 4, kept: true }, // check-in lebih awal
+      { n: 4, date: future, status: 3, kept: true }, // check-out lebih awal
+      { n: 5, date: future, status: 1, kept: false },
+      { n: 6, date: future, status: 2, approval: true, kept: false },
+    ];
+    const p = await purchase([{ quantity: 8, allocatedAmount: '187500', allocatedLast: '187500' }]);
+    await activatePurchase(p.id, new Date('2026-12-01T03:00:00Z'), null);
+    for (const s of seeds) {
+      const id = BASE + 700 + s.n;
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO wp_kc_appointments
+           (id, clinic_id, doctor_id, patient_id, appointment_start_date, appointment_start_time,
+            appointment_end_date, appointment_end_time, appointment_timezone, visit_type, status, created_at)
+         VALUES (?, ?, ?, ?, ?, '09:00:00', ?, '10:00:00', 'Asia/Jakarta', 'in_clinic', ?, NOW())`,
+        id, Number(C), Number(D), Number(PATIENT), s.date, s.date, s.status,
+      );
+      if (s.approval) {
+        await prisma.sessionApproval.create({
+          data: { appointmentId: BigInt(id), doctorWpUserId: D, clinicId: C, state: 'AWAITING', requestedAt: new Date('2026-12-02T00:00:00Z') },
+        });
+      }
+      const rec = await recordSession({ purchaseItemId: p.items[0].id, appointmentId: id, origin: 'link', openStatuses: ['active'] });
+      if (!rec.ok) throw new Error('setup gagal');
+      if (s.n === 0) await resolveSession(rec.session.id, 'consumed', now);
+    }
+    wp.wpRequestJson.mockImplementation(async (path: string, opts: { body: { status: number } }) => {
+      const id = Number(/^\/appointments\/(\d+)\/status$/.exec(path)![1]);
+      await prisma.$executeRawUnsafe('UPDATE wp_kc_appointments SET status = ? WHERE id = ?', opts.body.status, id);
+      return { id, status: opts.body.status, cancelled: opts.body.status === 0 };
+    });
+    const scope = { clinicId: C, doctorId: null, empty: false };
+    const preview = (await getStaffPurchase(p.id, scope, now)).refundPreview;
+    const out = await cancelPurchaseByStaff(p.id, scope, { id: 'paket-uji-3', role: 'CLINIC_ADMIN', practiceId: null } as never, 'alasan uji', now);
+
+    expect(preview).toBe('750000'); // 1.500.000 − 4 × 187.500
+    expect(out.purchase.refund).toMatchObject({ status: 'NEEDED', amount: preview });
+    expect(out.failedAppointmentIds).toEqual([]);
+    const after = new Map(out.purchase.sessions.map((s) => [s.appointmentId - BASE - 700, s]));
+    for (const s of seeds) {
+      const quota = s.n === 0 ? 'consumed' : s.kept ? 'scheduled' : 'returned';
+      expect([s.n, after.get(s.n)!.quotaStatus, after.get(s.n)!.appointmentStatus === 'CANCELLED']).toEqual([s.n, quota, !s.kept]);
+    }
+    const approvals = await prisma.sessionApproval.findMany({ where: { appointmentId: { in: [BigInt(BASE + 702), BigInt(BASE + 706)] } } });
+    expect(approvals.map((a) => [a.state, a.refundStatus])).toEqual([['CANCELLED', 'NONE'], ['CANCELLED', 'NONE']]);
   });
 });
