@@ -81,6 +81,28 @@ describe('with an Idempotency-Key', () => {
     },
   );
 
+  // The column is utf8mb4_unicode_ci: it also treats accented letters and ignorable
+  // characters as equal to the plain ones, so only printable ASCII is accepted.
+  it.each(['p\u00e0ket-bayar:x', 'pak\u00e9t-staf:clxyz:1', 'paket\u00ad-bayar:x', 'k\u00e9y-1'])(
+    'refuses the non-ASCII key %s before claiming or booking',
+    async (key) => {
+      const res = await POST(req(key));
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ code: 'invalid_idempotency_key' });
+      expect(idem.claimIdempotencyKey).not.toHaveBeenCalled();
+      expect(booking.createPublicAppointment).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', '3f2b8c1e-7a4d-4e9b-9c61-0d5f2a6b8e10'])(
+    'accepts the hash or UUID key %s',
+    async (key) => {
+      const res = await POST(req(key));
+      expect(res.status).toBe(201);
+      expect(idem.completeIdempotencyKey).toHaveBeenCalledWith(key, 99);
+    },
+  );
+
   it('claims before booking, and records the appointment after', async () => {
     const res = await POST(req('k1'));
     expect(res.status).toBe(201);

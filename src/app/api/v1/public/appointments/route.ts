@@ -69,10 +69,15 @@ export async function POST(req: NextRequest) {
    * --------------------------------------------------------------------------- */
   const idempotencyKey = req.headers.get('Idempotency-Key')?.trim() || null;
 
-  // `paket-` keys are claim rows the server writes into the same table (package checkout);
-  // the column compares case-insensitively, so this does too.
-  if (idempotencyKey && /^paket-/i.test(idempotencyKey)) {
-    const p = validationError('invalid_idempotency_key', 'This Idempotency-Key is reserved. Use a new key.');
+  // `paket-` keys are claim rows the server writes into the same table (package checkout).
+  // The column is utf8mb4_unicode_ci, which treats case, accented letters, and ignorable
+  // characters as equal, so a prefix test alone can be walked around ("pàket-bayar:x").
+  // Only printable ASCII is accepted, which leaves case as the one variant to match.
+  if (idempotencyKey && (/[^\x20-\x7e]/.test(idempotencyKey) || /^paket-/i.test(idempotencyKey))) {
+    const p = validationError(
+      'invalid_idempotency_key',
+      'This Idempotency-Key is reserved or has characters outside printable ASCII. Use a new key.',
+    );
     return NextResponse.json(p, { status: p.status });
   }
 
