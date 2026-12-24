@@ -39,7 +39,7 @@ vi.mock('@/lib/logging', () => log);
 
 import * as staff from '@/services/packages/staff.service';
 import { staffPurchaseListQuerySchema } from '@/services/packages/staff-validation';
-import { ConfirmationEmailFailedError, ResendRateLimitedError } from '@/services/packages/errors';
+import { ConfirmationEmailFailedError, PurchaseViewFailedError, ResendRateLimitedError } from '@/services/packages/errors';
 
 const NOW = new Date('2026-12-18T03:00:00Z'); // 10:00 WIB
 const PUR = 'clpembelian000000000000001';
@@ -259,5 +259,52 @@ describe('resendPurchaseLink (spec 2026-12-18 §2)', () => {
     paid.deliverPackageConfirmation.mockResolvedValue('failed');
     await expect(staff.resendPurchaseLink(PUR, scope(null, null), ACTOR, NOW)).rejects.toBeInstanceOf(ConfirmationEmailFailedError);
     expect(log.logging.audit).not.toHaveBeenCalled();
+  });
+});
+
+describe('markPurchaseRefunded (spec 2026-12-18 §2)', () => {
+  beforeEach(() => {
+    repo.findPurchase.mockResolvedValue(purchase({ status: 'cancelled', refundAmount: new Prisma.Decimal(750000), refundStatus: 'NEEDED' }));
+    kc.resolveKcActor.mockResolvedValue({ actor: ACTOR, wpUserId: 77n, clinicId: 4n });
+    repo.markPurchaseRefundDone.mockResolvedValue(true);
+  });
+
+  it('NEEDED → DONE dengan catatan, waktu, dan penutup (wp user id); audit; rincian terbaru dikembalikan', async () => {
+    const d = await staff.markPurchaseRefunded(PUR, scope(4n, null), ACTOR, 'transfer BCA 18/12', NOW);
+    expect(repo.markPurchaseRefundDone).toHaveBeenCalledWith(PUR, 77n, 'transfer BCA 18/12', NOW);
+    expect(log.logging.audit).toHaveBeenCalledWith(
+      'package_purchase.refund_done',
+      expect.objectContaining({
+        userId: 'u-admin',
+        resourceId: PUR,
+        metadata: expect.objectContaining({ refundAmount: '750000.00', currency: 'IDR', note: 'transfer BCA 18/12' }),
+      }),
+    );
+    expect(repo.findPurchase).toHaveBeenCalledTimes(2);
+    expect(d.id).toBe(PUR);
+  });
+
+  it.each(['NONE', 'DONE'])('refundStatus %s: 409 refund_not_needed tanpa menulis', async (refundStatus) => {
+    repo.findPurchase.mockResolvedValue(purchase({ status: 'cancelled', refundStatus }));
+    await expect(staff.markPurchaseRefunded(PUR, scope(null, null), ACTOR, null, NOW)).rejects.toMatchObject({ code: 'refund_not_needed' });
+    expect(repo.markPurchaseRefundDone).not.toHaveBeenCalled();
+  });
+
+  it('admin lain menutupnya lebih dulu (update bersyarat gagal): 409 refund_not_needed, tanpa audit', async () => {
+    repo.markPurchaseRefundDone.mockResolvedValue(false);
+    await expect(staff.markPurchaseRefunded(PUR, scope(null, null), ACTOR, null, NOW)).rejects.toMatchObject({ code: 'refund_not_needed' });
+    expect(log.logging.audit).not.toHaveBeenCalled();
+  });
+
+  it('klinik lain: 404 purchase_not_found', async () => {
+    await expect(staff.markPurchaseRefunded(PUR, scope(5n, null), ACTOR, null, NOW)).rejects.toMatchObject({ code: 'purchase_not_found' });
+  });
+
+  it('refund sudah ditandai tapi rincian gagal dibangun: PurchaseViewFailedError yang meminta muat ulang', async () => {
+    patients.findPatientsByIds.mockRejectedValue(new Error('db putus'));
+    const err = await staff.markPurchaseRefunded(PUR, scope(null, null), ACTOR, null, NOW).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PurchaseViewFailedError);
+    expect((err as PurchaseViewFailedError).detail).toMatch(/SUDAH ditandai.*Muat ulang/);
+    expect(log.logging.audit).toHaveBeenCalledWith('package_purchase.refund_done', expect.anything());
   });
 });

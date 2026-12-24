@@ -28,3 +28,10 @@ export type StaffPurchaseListQuery = z.infer<typeof staffPurchaseListQuerySchema
 export const cancelPurchaseBodySchema = z
   .object({ reason: z.string().trim().min(3, 'Alasan minimal 3 karakter').max(500, 'Alasan paling panjang 500 karakter') })
   .strict();
+
+/** POST …/refund-done. Catatan kosong = tanpa catatan. */
+export const refundDoneBodySchema = z
+  .object({
+    note: z.preprocess(blankAsMissing, z.string().trim().max(500, 'Catatan paling panjang 500 karakter').nullable().optional()),
+  })
+  .strict();

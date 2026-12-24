@@ -14,13 +14,15 @@ import {
   findPurchase,
   listPurchaseAuditTimes,
   listPurchasesForStaff,
+  markPurchaseRefundDone,
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
 import { findWpUserContact } from '@/services/approval/store';
+import { resolveKcActor } from '@/services/billing/kc-actor';
 import { deliverPackageConfirmation } from './paid.service';
 import { findPatientIdsMatching } from '@/repositories/wp/patients.repo';
 import type { ServiceScope } from '@/services/service-catalog/scope';
-import { ConfirmationEmailFailedError, ResendRateLimitedError, type PackageError } from './errors';
+import { ConfirmationEmailFailedError, PurchaseViewFailedError, ResendRateLimitedError, type PackageError } from './errors';
 import { inScope } from './service';
 import { staffDetail, staffRows, type StaffPurchaseDetail, type StaffPurchaseRow } from './staff-view';
 import type { StaffPurchaseListQuery } from './staff-validation';
@@ -136,4 +138,51 @@ export async function resendPurchaseLink(
     metadata: { to: contact.email },
   });
   return { sentTo: contact.email };
+}
+
+/* ------------------------------------------------------------------ */
+/* Tandai refund selesai                                               */
+/* ------------------------------------------------------------------ */
+
+export const REFUND_DONE_ACTION = 'package_purchase.refund_done';
+const REFUND_NOT_NEEDED: PackageError = {
+  _tag: 'conflict',
+  code: 'refund_not_needed',
+  message: 'Tidak ada refund yang perlu ditandai untuk pembelian ini.',
+};
+
+/**
+ * Admin menandai refund pembelian sudah diproses manual (spec 2026-12-18 §2). Peran (admin klinik,
+ * super admin) diperiksa rute dengan canWrite; penutupnya dicatat sebagai wp user id.
+ */
+export async function markPurchaseRefunded(
+  id: string,
+  scope: ServiceScope,
+  actor: Actor,
+  note: string | null,
+  now: Date = new Date(),
+): Promise<StaffPurchaseDetail> {
+  const p = await loadInScope(id, scope);
+  if (p.refundStatus !== PURCHASE_REFUND_STATUS.NEEDED) throw REFUND_NOT_NEEDED;
+  const { wpUserId } = await resolveKcActor(actor);
+  if (!(await markPurchaseRefundDone(p.id, wpUserId, note, now))) throw REFUND_NOT_NEEDED;
+  await logging.audit(REFUND_DONE_ACTION, {
+    userId: actor.id,
+    resource: 'package_purchase',
+    resourceId: p.id,
+    action: REFUND_DONE_ACTION,
+    metadata: { refundAmount: p.refundAmount ? p.refundAmount.toFixed(2) : null, currency: p.currency, note },
+  });
+  // Tandanya sudah tersimpan: gagal membaca ulang tidak boleh jadi 500 yang mengundang admin mengulang.
+  try {
+    return await staffDetail((await findPurchase(p.id)) ?? p, now);
+  } catch (err) {
+    await logging.error('package: rincian pembelian yang refundnya baru ditandai gagal dibangun', err, {
+      resource: 'package_purchase',
+      resourceId: p.id,
+    });
+    throw new PurchaseViewFailedError(
+      'Refund SUDAH ditandai selesai, tetapi rinciannya gagal dimuat. Muat ulang halaman ini; refund tidak perlu ditandai lagi.',
+    );
+  }
 }

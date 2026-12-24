@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServiceScope } from '@/services/service-catalog/scope';
 import { ConfirmationEmailFailedError, PurchaseViewFailedError, ResendRateLimitedError } from '@/services/packages/errors';
+import { KcError } from '@/lib/kc-response';
 import { callRoute, type Role } from '../helpers/staff-request';
 
 vi.mock('@/services/service-catalog/scope', async (orig) => ({
@@ -19,6 +20,7 @@ vi.mock('@/services/packages/staff-cancel.service', () => cancelSvc);
 import { scopeForRequest } from '@/services/service-catalog/scope';
 import * as resend from '@/app/api/v1/package-purchases/[id]/resend-link/route';
 import * as cancel from '@/app/api/v1/package-purchases/[id]/cancel/route';
+import * as refundDone from '@/app/api/v1/package-purchases/[id]/refund-done/route';
 
 const PUR = 'clpembelian000000000000001';
 const SCOPE: ServiceScope = { clinicId: 4n, doctorId: null, empty: false };
@@ -114,5 +116,43 @@ describe('POST …/cancel', () => {
     const res = await actionCall(cancel.POST, 'CLINIC_ADMIN', { action: 'cancel', body: { reason: 'alasan uji' } });
     expect(res.status).toBe(409);
     expect(res.json.code).toBe('purchase_not_cancellable');
+  });
+});
+
+describe('POST …/refund-done', () => {
+  it.each<Role>(['PROFESSIONAL', 'RECEPTIONIST', 'CLIENT'])('%s: 403', async (role) => {
+    const res = await actionCall(refundDone.POST, role, { action: 'refund-done', body: { note: 'transfer' } });
+    expect(res.status).toBe(403);
+    expect(svc.markPurchaseRefunded).not.toHaveBeenCalled();
+  });
+
+  it('admin: catatan dipangkas dan diteruskan; 200 { data }', async () => {
+    svc.markPurchaseRefunded.mockResolvedValue({ id: PUR, refund: { status: 'DONE' } });
+    const res = await actionCall(refundDone.POST, 'CLINIC_ADMIN', { action: 'refund-done', body: { note: '  transfer BCA  ' } });
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ data: { id: PUR, refund: { status: 'DONE' } } });
+    expect(svc.markPurchaseRefunded).toHaveBeenCalledWith(PUR, SCOPE, expect.objectContaining({ role: 'CLINIC_ADMIN' }), 'transfer BCA');
+  });
+
+  it.each([[undefined], [{}], [{ note: '' }], [{ note: null }]])('badan %j: catatan null', async (body) => {
+    svc.markPurchaseRefunded.mockResolvedValue({ id: PUR });
+    const res = await actionCall(refundDone.POST, 'SUPER_ADMIN', { action: 'refund-done', body });
+    expect(res.status).toBe(200);
+    expect(svc.markPurchaseRefunded).toHaveBeenCalledWith(PUR, SCOPE, expect.anything(), null);
+  });
+
+  it('catatan > 500: 422; tidak perlu refund: 409 refund_not_needed', async () => {
+    expect((await actionCall(refundDone.POST, 'CLINIC_ADMIN', { action: 'refund-done', body: { note: 'x'.repeat(501) } })).status).toBe(422);
+    svc.markPurchaseRefunded.mockRejectedValue({ _tag: 'conflict', code: 'refund_not_needed', message: 'x' });
+    const res = await actionCall(refundDone.POST, 'CLINIC_ADMIN', { action: 'refund-done', body: {} });
+    expect(res.status).toBe(409);
+    expect(res.json.code).toBe('refund_not_needed');
+  });
+
+  it('akun tanpa tautan WordPress (KcError): 403 forbidden', async () => {
+    svc.markPurchaseRefunded.mockRejectedValue(new KcError('User is not linked to a WordPress account', 403));
+    const res = await actionCall(refundDone.POST, 'CLINIC_ADMIN', { action: 'refund-done', body: {} });
+    expect(res.status).toBe(403);
+    expect(res.json.code).toBe('forbidden');
   });
 });

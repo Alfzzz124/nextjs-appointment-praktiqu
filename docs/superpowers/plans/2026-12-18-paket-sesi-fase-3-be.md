@@ -298,6 +298,7 @@ Badan: `{ "note"?: string | null }` (dipangkas, ≤ 500; kosong = null). Badan k
 | 404 | `purchase_not_found` | |
 | 409 | `refund_not_needed` | `refundStatus` bukan `NEEDED` |
 | 422 | `validation_failed` | `note` > 500 |
+| 503 | `purchase_view_failed` | refund SUDAH ditandai selesai (dan tercatat), tapi rinciannya gagal dimuat: muat ulang halaman, jangan kirim ulang |
 
 **6. `GET /api/v1/clients/{id}/package-quota`** — kuota paket klien untuk Janji Manual. Semua peran staf; hasil dibatasi cakupan.
 

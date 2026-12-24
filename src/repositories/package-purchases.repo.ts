@@ -403,6 +403,15 @@ export async function markRefundOwed(id: string, amount: Prisma.Decimal): Promis
   return count === 1;
 }
 
+/** NEEDED → DONE, sekali (spec 2026-12-18 §2). False kalau refund tidak sedang NEEDED (mis. admin lain lebih dulu). */
+export async function markPurchaseRefundDone(id: string, by: bigint, note: string | null, at: Date): Promise<boolean> {
+  const { count } = await prisma.packagePurchase.updateMany({
+    where: { id, refundStatus: PURCHASE_REFUND_STATUS.NEEDED },
+    data: { refundStatus: PURCHASE_REFUND_STATUS.DONE, refundNote: note, refundedAt: at, refundClosedBy: by },
+  });
+  return count === 1;
+}
+
 export async function listStaleUnpaidPurchaseIds(createdBefore: Date, limit: number): Promise<string[]> {
   const rows = await prisma.packagePurchase.findMany({
     where: { status: PURCHASE_STATUS.PENDING_PAYMENT, createdAt: { lt: createdBefore } },
