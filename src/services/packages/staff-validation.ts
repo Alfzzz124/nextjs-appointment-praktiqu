@@ -7,17 +7,19 @@ import { z } from 'zod';
 
 export const PURCHASE_STATUSES = ['pending_payment', 'active', 'completed', 'expired', 'cancelled'] as const;
 export const STAFF_PAGE_MAX = 50;
+/** Halaman tertinggi yang skip-nya, (page − 1) × perPage, masih bilangan bulat aman. */
+const PAGE_NUMBER_MAX = Math.floor(Number.MAX_SAFE_INTEGER / STAFF_PAGE_MAX);
 
 /** String kosong (`?q=`) dibaca sebagai tidak dikirim. */
 const blankAsMissing = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
 
 export const staffPurchaseListQuerySchema = z.object({
-  doctorId: z.coerce.number().int().positive().optional(),
+  doctorId: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   status: z.enum(PURCHASE_STATUSES).optional(),
   refund: z.enum(['needed']).optional(),
-  patientId: z.coerce.number().int().positive().optional(),
+  patientId: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   q: z.preprocess(blankAsMissing, z.string().trim().min(2, 'Pencarian minimal 2 huruf').max(100).optional()),
-  page: z.coerce.number().int().min(1).default(1),
+  page: z.coerce.number().int().min(1).max(PAGE_NUMBER_MAX).default(1),
   perPage: z.coerce.number().int().min(1).max(STAFF_PAGE_MAX).default(STAFF_PAGE_MAX),
 });
 export type StaffPurchaseListQuery = z.infer<typeof staffPurchaseListQuerySchema>;

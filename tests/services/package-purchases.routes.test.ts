@@ -45,7 +45,10 @@ describe('GET /api/v1/package-purchases', () => {
     expect(svc.listStaffPurchases).toHaveBeenCalledWith({ status: 'active', refund: 'needed', page: 1, perPage: 50 }, SCOPE);
   });
 
-  it.each(['perPage=51', 'status=lunas', 'refund=done', 'q=a', 'page=0'])('%s: 422 invalid_query', async (qs) => {
+  it.each([
+    'perPage=51', 'status=lunas', 'refund=done', 'q=a', 'page=0',
+    'page=1e20', 'doctorId=9007199254740993', 'patientId=1e20',
+  ])('%s: 422 invalid_query', async (qs) => {
     const res = await callRoute(collection.GET, { method: 'GET', path: `/api/v1/package-purchases?${qs}`, role: 'SUPER_ADMIN' });
     expect(res.status).toBe(422);
     expect(res.json.code).toBe('invalid_query');
@@ -73,5 +76,24 @@ describe('GET /api/v1/package-purchases/{id}', () => {
     expect(res.status).toBe(200);
     expect(res.json).toEqual({ data: { id: PUR } });
     expect(svc.getStaffPurchase).toHaveBeenCalledWith(PUR, SCOPE);
+  });
+});
+
+describe('penerjemah galat rute staf', () => {
+  const call = () =>
+    callRoute(item.GET, { method: 'GET', path: `/api/v1/package-purchases/${PUR}`, role: 'SUPER_ADMIN', params: { id: PUR } });
+
+  it.each([
+    [{ _tag: 'validation', errors: { reason: ['wajib'] } }, 422, { code: 'validation_failed', detail: 'Data tidak sah', fields: { reason: ['wajib'] } }],
+    [{ _tag: 'not_found' }, 404, { code: 'purchase_not_found', detail: 'Pembelian paket tidak ditemukan' }],
+    [{ _tag: 'unprocessable', code: 'slot_in_past', message: 'Lewat', extra: { date: '2026-12-01' } }, 422, { code: 'slot_in_past', detail: 'Lewat', date: '2026-12-01' }],
+    [{ _tag: 'conflict', code: 'purchase_not_active', message: 'Tidak aktif' }, 409, { code: 'purchase_not_active', detail: 'Tidak aktif' }],
+    [{ _tag: 'forbidden', code: 'forbidden', message: 'Tidak boleh' }, 403, { code: 'forbidden', detail: 'Tidak boleh' }],
+    [{ _tag: 'bad_request', code: 'invalid_json', message: 'Rusak' }, 400, { code: 'invalid_json', detail: 'Rusak' }],
+  ])('%o', async (err, status, body) => {
+    svc.getStaffPurchase.mockRejectedValue(err);
+    const res = await call();
+    expect(res.status).toBe(status);
+    expect(res.json).toMatchObject(body);
   });
 });

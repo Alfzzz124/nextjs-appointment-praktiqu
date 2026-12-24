@@ -190,3 +190,15 @@ describe('getStaffPurchase', () => {
     expect(d.lastDate).toBeNull();
   });
 });
+
+describe('rahasia tautan tidak ikut ke staf', () => {
+  it('JSON daftar dan rincian tanpa scheduleTokenHash maupun nilainya', async () => {
+    const list = await staff.listStaffPurchases(query(), scope(null, null));
+    const detail = await staff.getStaffPurchase(PUR, scope(null, null), NOW);
+    expect(list.data).toHaveLength(1);
+    for (const json of [JSON.stringify(list), JSON.stringify(detail)]) {
+      expect(json).not.toContain('scheduleTokenHash');
+      expect(json).not.toContain('a'.repeat(64));
+    }
+  });
+});
