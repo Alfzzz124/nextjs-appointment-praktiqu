@@ -81,7 +81,7 @@ export function reminderPlan(
   const left = p.expiresAt.getTime() - now.getTime();
   if (left <= 0) return null;
   const due3 = p.reminder3SentAt === null && left <= REMINDER_LEAD_DAYS.h3 * DAY_MS;
-  const due14 = p.reminder14SentAt === null && left <= REMINDER_LEAD_DAYS.h14 * DAY_MS;
+  const due14 = p.reminder14SentAt === null && p.reminder3SentAt === null && left <= REMINDER_LEAD_DAYS.h14 * DAY_MS;
   if (due3) return { send: 'h3', mark: p.reminder14SentAt === null ? ['h14', 'h3'] : ['h3'] };
   if (due14) return { send: 'h14', mark: ['h14'] };
   return null;

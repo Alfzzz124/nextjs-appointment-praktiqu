@@ -37,6 +37,9 @@ describe('reminderPlan', () => {
   it('keduanya sudah: tidak ada', () => {
     expect(reminderPlan(p(at(1), at(-13), at(-2)), 1, NOW)).toBeNull();
   });
+  it('H-3 sudah terkirim tanpa tanda H-14: H-14 tidak menyusul', () => {
+    expect(reminderPlan(p(at(2), null, at(-1)), 1, NOW)).toBeNull();
+  });
 });
 
 describe('remainingSessions dan isFullyConsumed', () => {
@@ -49,5 +52,6 @@ describe('remainingSessions dan isFullyConsumed', () => {
     expect(isFullyConsumed([item(2, ['consumed', 'scheduled'])])).toBe(false);
     expect(isFullyConsumed([item(1, ['returned', 'consumed'])])).toBe(true);
     expect(isFullyConsumed([])).toBe(false);
+    expect(isFullyConsumed([item(1, ['consumed']), item(1, [])])).toBe(false);
   });
 });

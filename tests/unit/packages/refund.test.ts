@@ -17,6 +17,10 @@ describe('sessionStarted', () => {
     expect(sessionStarted(row('2026-12-17', '15:00:00'), NOW)).toBe(true);
     expect(sessionStarted(row('2026-12-18', '10:01:00'), NOW)).toBe(false);
   });
+  it('jam mulai dibaca di zona waktu janji, bukan Asia/Jakarta', () => {
+    // 11:00 WIT = 02:00Z (sudah lewat); bila dibaca sebagai WIB = 04:00Z (belum).
+    expect(sessionStarted({ ...row('2026-12-18', '11:00:00'), timezone: 'Asia/Jayapura' }, NOW)).toBe(true);
+  });
   it('tanpa janji, tanggal, atau jam: belum mulai', () => {
     expect(sessionStarted(undefined, NOW)).toBe(false);
     expect(sessionStarted(row(null, '10:00:00'), NOW)).toBe(false);
