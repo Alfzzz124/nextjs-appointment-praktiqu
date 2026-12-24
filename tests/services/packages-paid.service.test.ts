@@ -35,7 +35,7 @@ vi.mock('@/services/payments/paid-after-cancel', () => pac);
 const log = vi.hoisted(() => ({ logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
 
-import { applyPaidSideEffectsPackage } from '@/services/packages/paid.service';
+import { applyPaidSideEffectsPackage, deliverPackageConfirmation } from '@/services/packages/paid.service';
 
 const PUR = 'clpembelian000000000000001';
 const NOW = new Date('2026-12-08T03:00:00Z');
@@ -164,5 +164,22 @@ describe('applyPaidSideEffectsPackage', () => {
     repo.markRefundOwed.mockResolvedValue(false);
     await applyPaidSideEffectsPackage(ORDER, {}, NOW);
     expect(email.sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe('deliverPackageConfirmation (fase 3: juga dipakai kirim ulang tautan)', () => {
+  it('no_email / failed / sent, dan tidak pernah menandai confirmationSentAt', async () => {
+    repo.findPurchase.mockResolvedValue(purchase('active'));
+    view.purchaseView.mockResolvedValue({ packageName: 'Paket Terapi 4 Sesi', professionalName: 'Dianda', sessions: [], items: [{ remaining: 4 }] });
+    bahasa.findPatientLanguage.mockResolvedValue('id');
+    store.findWpUserContact.mockResolvedValueOnce(null);
+    expect(await deliverPackageConfirmation(PUR, NOW)).toBe('no_email');
+    store.findWpUserContact.mockResolvedValue({ email: 'ada@contoh.test', name: 'Ada' });
+    email.sendEmail.mockResolvedValueOnce({ ok: false });
+    expect(await deliverPackageConfirmation(PUR, NOW)).toBe('failed');
+    email.sendEmail.mockResolvedValueOnce({ ok: true });
+    expect(await deliverPackageConfirmation(PUR, NOW)).toBe('sent');
+    expect(email.sendEmail).toHaveBeenLastCalledWith(expect.objectContaining({ to: 'ada@contoh.test', template: 'package_confirmation' }));
+    expect(repo.markConfirmationSent).not.toHaveBeenCalled();
   });
 });

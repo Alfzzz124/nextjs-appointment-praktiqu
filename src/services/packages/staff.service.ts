@@ -6,15 +6,21 @@
  * Cakupan sama dengan layanan (readScopeFor): super semua, admin dan resepsionis kliniknya, psikolog
  * miliknya, pemilik klinik lewat OWNER_ROUTES. Di luar cakupan dijawab sama dengan "tidak ada" (404).
  */
+import type { Actor } from '@/lib/auth';
+import { logging } from '@/lib/logging';
 import {
   PURCHASE_REFUND_STATUS,
+  PURCHASE_STATUS,
   findPurchase,
+  listPurchaseAuditTimes,
   listPurchasesForStaff,
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
+import { findWpUserContact } from '@/services/approval/store';
+import { deliverPackageConfirmation } from './paid.service';
 import { findPatientIdsMatching } from '@/repositories/wp/patients.repo';
 import type { ServiceScope } from '@/services/service-catalog/scope';
-import type { PackageError } from './errors';
+import { ConfirmationEmailFailedError, ResendRateLimitedError, type PackageError } from './errors';
 import { inScope } from './service';
 import { staffDetail, staffRows, type StaffPurchaseDetail, type StaffPurchaseRow } from './staff-view';
 import type { StaffPurchaseListQuery } from './staff-validation';
@@ -79,4 +85,55 @@ export async function listStaffPurchases(query: StaffPurchaseListQuery, scope: S
 
 export async function getStaffPurchase(id: string, scope: ServiceScope, now: Date = new Date()): Promise<StaffPurchaseDetail> {
   return staffDetail(await loadInScope(id, scope), now);
+}
+
+/* ------------------------------------------------------------------ */
+/* Kirim ulang tautan                                                  */
+/* ------------------------------------------------------------------ */
+
+/** Paling banyak 3 kali per pembelian per jam (spec 2026-12-18 §2). */
+export const RESEND_LIMIT_PER_HOUR = 3;
+export const LINK_RESENT_ACTION = 'package_purchase.link_resent';
+const HOUR_MS = 3_600_000;
+const NO_EMAIL: PackageError = {
+  _tag: 'unprocessable',
+  code: 'client_has_no_email',
+  message: 'Klien ini tidak punya email, jadi tautan tidak bisa dikirim.',
+};
+
+/**
+ * Kirim ulang email konfirmasi paket dengan TAUTAN YANG SAMA (keputusan 1 spec fase 3: tautan tidak
+ * bisa dicabut; tautan yang bocor hanya bisa dimatikan dengan membatalkan pembeliannya). Hanya untuk
+ * pembelian active. Semua peran staf dalam cakupan boleh.
+ */
+export async function resendPurchaseLink(
+  id: string,
+  scope: ServiceScope,
+  actor: Actor,
+  now: Date = new Date(),
+): Promise<{ sentTo: string }> {
+  const p = await loadInScope(id, scope);
+  if (p.status !== PURCHASE_STATUS.ACTIVE) throw NOT_ACTIVE;
+
+  const recent = await listPurchaseAuditTimes(LINK_RESENT_ACTION, p.id, new Date(now.getTime() - HOUR_MS));
+  if (recent.length >= RESEND_LIMIT_PER_HOUR) {
+    // Boleh lagi saat kiriman yang membuat jumlahnya mencapai batas keluar dari jendela satu jam.
+    const oldest = recent[recent.length - RESEND_LIMIT_PER_HOUR];
+    throw new ResendRateLimitedError(Math.max(1, Math.ceil((oldest.getTime() + HOUR_MS - now.getTime()) / 1000)));
+  }
+
+  const contact = await findWpUserContact(Number(p.patientId));
+  if (!contact) throw NO_EMAIL;
+  const outcome = await deliverPackageConfirmation(p.id, now);
+  if (outcome === 'no_email') throw NO_EMAIL;
+  if (outcome !== 'sent') throw new ConfirmationEmailFailedError();
+
+  await logging.audit(LINK_RESENT_ACTION, {
+    userId: actor.id,
+    resource: 'package_purchase',
+    resourceId: p.id,
+    action: LINK_RESENT_ACTION,
+    metadata: { to: contact.email },
+  });
+  return { sentTo: contact.email };
 }

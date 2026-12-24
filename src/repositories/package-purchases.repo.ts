@@ -136,6 +136,20 @@ export async function listPurchasesForStaff(f: StaffPurchaseFilter): Promise<{ r
   return { rows, total };
 }
 
+/**
+ * Waktu baris audit `action` untuk pembelian ini sejak `since`, naik. Batas kirim ulang tautan dihitung
+ * dari sini (indeks log_entries (action, occurredAt)), supaya berlaku lintas worker Passenger.
+ */
+export async function listPurchaseAuditTimes(action: string, purchaseId: string, since: Date): Promise<Date[]> {
+  const rows = await prisma.logEntry.findMany({
+    where: { action, resource: 'package_purchase', resourceId: purchaseId, occurredAt: { gte: since } },
+    select: { occurredAt: true },
+    orderBy: { occurredAt: 'asc' },
+    take: 20,
+  });
+  return rows.map((r) => r.occurredAt);
+}
+
 export type RecordSessionResult =
   | { ok: true; session: PackagePurchaseSession }
   | { ok: false; reason: 'quota_exhausted' | 'purchase_not_open' | 'item_not_found' };

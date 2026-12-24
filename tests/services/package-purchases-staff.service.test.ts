@@ -39,6 +39,7 @@ vi.mock('@/lib/logging', () => log);
 
 import * as staff from '@/services/packages/staff.service';
 import { staffPurchaseListQuerySchema } from '@/services/packages/staff-validation';
+import { ConfirmationEmailFailedError, ResendRateLimitedError } from '@/services/packages/errors';
 
 const NOW = new Date('2026-12-18T03:00:00Z'); // 10:00 WIB
 const PUR = 'clpembelian000000000000001';
@@ -200,5 +201,52 @@ describe('rahasia tautan tidak ikut ke staf', () => {
       expect(json).not.toContain('scheduleTokenHash');
       expect(json).not.toContain('a'.repeat(64));
     }
+  });
+});
+
+describe('resendPurchaseLink (spec 2026-12-18 §2)', () => {
+  beforeEach(() => {
+    repo.listPurchaseAuditTimes.mockResolvedValue([]);
+    store.findWpUserContact.mockResolvedValue({ email: 'ada@contoh.test', name: 'Ada' });
+    paid.deliverPackageConfirmation.mockResolvedValue('sent');
+  });
+
+  it('active: email konfirmasi fase 2 (tautan yang sama) dikirim ulang, audit dicatat', async () => {
+    expect(await staff.resendPurchaseLink(PUR, scope(4n, null), ACTOR, NOW)).toEqual({ sentTo: 'ada@contoh.test' });
+    expect(paid.deliverPackageConfirmation).toHaveBeenCalledWith(PUR, NOW);
+    expect(repo.listPurchaseAuditTimes).toHaveBeenCalledWith('package_purchase.link_resent', PUR, new Date(NOW.getTime() - 3_600_000));
+    expect(log.logging.audit).toHaveBeenCalledWith(
+      'package_purchase.link_resent',
+      expect.objectContaining({ userId: 'u-admin', resource: 'package_purchase', resourceId: PUR }),
+    );
+  });
+
+  it.each(['pending_payment', 'expired', 'completed', 'cancelled'])('%s: 409 purchase_not_active', async (status) => {
+    repo.findPurchase.mockResolvedValue(purchase({ status }));
+    await expect(staff.resendPurchaseLink(PUR, scope(null, null), ACTOR, NOW)).rejects.toMatchObject({ code: 'purchase_not_active' });
+    expect(paid.deliverPackageConfirmation).not.toHaveBeenCalled();
+  });
+
+  it('sudah 3 kali dalam sejam: ResendRateLimitedError sampai yang tertua keluar jendela', async () => {
+    repo.listPurchaseAuditTimes.mockResolvedValue([
+      new Date(NOW.getTime() - 50 * 60_000),
+      new Date(NOW.getTime() - 20 * 60_000),
+      new Date(NOW.getTime() - 5 * 60_000),
+    ]);
+    const err = await staff.resendPurchaseLink(PUR, scope(null, null), ACTOR, NOW).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ResendRateLimitedError);
+    expect((err as ResendRateLimitedError).retryAfterSeconds).toBe(600);
+    expect(paid.deliverPackageConfirmation).not.toHaveBeenCalled();
+  });
+
+  it('klien tanpa email: 422 client_has_no_email', async () => {
+    store.findWpUserContact.mockResolvedValue(null);
+    await expect(staff.resendPurchaseLink(PUR, scope(null, null), ACTOR, NOW)).rejects.toMatchObject({ code: 'client_has_no_email' });
+  });
+
+  it('pengirim gagal: ConfirmationEmailFailedError, tanpa audit', async () => {
+    paid.deliverPackageConfirmation.mockResolvedValue('failed');
+    await expect(staff.resendPurchaseLink(PUR, scope(null, null), ACTOR, NOW)).rejects.toBeInstanceOf(ConfirmationEmailFailedError);
+    expect(log.logging.audit).not.toHaveBeenCalled();
   });
 });

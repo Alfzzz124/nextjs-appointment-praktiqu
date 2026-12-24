@@ -70,17 +70,24 @@ export async function confirmScheduledSessions(purchase: PurchaseRow, order: Pay
   return confirmed;
 }
 
-export async function sendPackageConfirmation(purchaseId: string, now: Date = new Date()): Promise<void> {
+export type ConfirmationDelivery = 'sent' | 'no_email' | 'failed';
+
+/**
+ * Kirim email konfirmasi paket (dengan tautan penjadwalan) sekali, tanpa menandai apa pun. Tidak pernah
+ * melempar. Dipakai jalur lunas (lewat sendPackageConfirmation) dan "Kirim ulang tautan" staf
+ * (spec 2026-12-18 §2), yang mengirim TAUTAN YANG SAMA: token tautan deterministik per pembelian.
+ */
+export async function deliverPackageConfirmation(purchaseId: string, now: Date = new Date()): Promise<ConfirmationDelivery> {
   try {
     const purchase = await findPurchase(purchaseId);
-    if (!purchase) return;
+    if (!purchase) return 'failed';
     const contact = await findWpUserContact(Number(purchase.patientId));
     if (!contact) {
       await logging.warn('package: klien tanpa email — konfirmasi paket tidak terkirim', {
         resource: 'package_purchase',
         resourceId: purchaseId,
       });
-      return;
+      return 'no_email';
     }
     const view = await purchaseView(purchase, now);
     const doctor = await findDoctorById(purchase.doctorId);
@@ -111,10 +118,20 @@ export async function sendPackageConfirmation(purchaseId: string, now: Date = ne
     const sent = await sendEmail({ to: contact.email, subject: built.subject, html: built.html, text: built.text, template: 'package_confirmation' });
     if (sent && sent.ok === false) {
       await logging.error('package: email konfirmasi paket ditolak pengirim', sent, { resource: 'package_purchase', resourceId: purchaseId });
-      return;
+      return 'failed';
     }
-    // Ditandai hanya setelah terkirim; gagal kirim membiarkannya NULL supaya panggilan berikutnya mengulang.
-    // Proses yang mati di antara kirim dan tanda ini mengirim satu email dobel: diterima.
+    return 'sent';
+  } catch (err) {
+    await logging.error('package: email konfirmasi paket gagal', err, { resource: 'package_purchase', resourceId: purchaseId });
+    return 'failed';
+  }
+}
+
+export async function sendPackageConfirmation(purchaseId: string, now: Date = new Date()): Promise<void> {
+  if ((await deliverPackageConfirmation(purchaseId, now)) !== 'sent') return;
+  // Ditandai hanya setelah terkirim; gagal kirim membiarkannya NULL supaya panggilan berikutnya mengulang.
+  // Proses yang mati di antara kirim dan tanda ini mengirim satu email dobel: diterima.
+  try {
     await markConfirmationSent(purchaseId, now);
   } catch (err) {
     await logging.error('package: email konfirmasi paket gagal', err, { resource: 'package_purchase', resourceId: purchaseId });
