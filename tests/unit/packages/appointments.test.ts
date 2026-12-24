@@ -28,7 +28,8 @@ vi.mock('@/services/session/reminder-schedule', async (orig) => ({
   syncSessionReminders: (...a: unknown[]) => reminders.syncSessionReminders(...a),
 }));
 
-import { cancelPackageAppointment, confirmPackageAppointment } from '@/services/packages/appointments';
+import { bookStaffPackageAppointment, cancelPackageAppointment, confirmPackageAppointment } from '@/services/packages/appointments';
+import { APPOINTMENT_STATUS } from '@/repositories/wp/appointments.repo';
 
 const NOW = new Date('2026-12-09T03:00:00Z');
 const ORDER = { id: 'po_pkg', gateway: 'xendit', wcOrderId: 4001, transactionId: 'tx1' };
@@ -75,6 +76,12 @@ describe('confirmPackageAppointment', () => {
     expect(approval.holdForApproval).toHaveBeenCalledWith({ row: row(), paymentOrderId: 'po_pkg', now: NOW, paket: true });
     expect(writes.setAppointmentStatus).not.toHaveBeenCalled();
   });
+  it('sesi staf pada psikolog ber-approval (disusul rekonsiliasi): BOOKED, tidak ditahan', async () => {
+    approval.shouldHoldForApproval.mockResolvedValue(true);
+    expect(await confirmPackageAppointment(row(), ORDER, NOW, 'staff')).toBe('booked');
+    expect(approval.holdForApproval).not.toHaveBeenCalled();
+    expect(writes.setAppointmentStatus).toHaveBeenCalledWith(901, 1, expect.anything(), { expectStatus: 2 });
+  });
   it('sudah punya catatan APPROVED yang belum sampai: diselesaikan', async () => {
     store.findApproval.mockResolvedValue({ state: 'APPROVED', appointmentId: 901 });
     expect(await confirmPackageAppointment(row(), ORDER, NOW)).toBe('skipped');
@@ -83,5 +90,29 @@ describe('confirmPackageAppointment', () => {
   it('bukan PENDING: tidak disentuh', async () => {
     expect(await confirmPackageAppointment(row({ status: SESSION_STATUS.BOOKED }), ORDER, NOW)).toBe('skipped');
     expect(writes.setAppointmentStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe('bookStaffPackageAppointment (Janji Manual dari kuota, spec 2026-12-18 keputusan 4)', () => {
+  it('BOOKED dengan data pembayaran order paket, pengingat disinkronkan, tanpa menanyakan persetujuan', async () => {
+    sessions.findSessionById.mockResolvedValue(row({ status: SESSION_STATUS.BOOKED }));
+    expect(await bookStaffPackageAppointment(901, ORDER)).toBe('booked');
+    expect(writes.setAppointmentStatus).toHaveBeenCalledWith(
+      901,
+      APPOINTMENT_STATUS.BOOKED,
+      { gateway: 'xendit', wcOrderId: 4001, transactionId: 'tx1' },
+      { expectStatus: APPOINTMENT_STATUS.PENDING },
+    );
+    expect(reminders.syncSessionReminders).toHaveBeenCalledWith(expect.objectContaining({ id: 901 }));
+    expect(approval.shouldHoldForApproval).not.toHaveBeenCalled();
+    expect(approval.holdForApproval).not.toHaveBeenCalled();
+  });
+
+  it('janji sudah bukan PENDING (dibatalkan di tengah jalan): skipped, tanpa pengingat; galat lain dilempar', async () => {
+    writes.setAppointmentStatus.mockRejectedValueOnce({ code: 'praktiqu_status_conflict' });
+    expect(await bookStaffPackageAppointment(901, ORDER)).toBe('skipped');
+    expect(reminders.syncSessionReminders).not.toHaveBeenCalled();
+    writes.setAppointmentStatus.mockRejectedValueOnce(new Error('plugin mati'));
+    await expect(bookStaffPackageAppointment(901, ORDER)).rejects.toThrow('plugin mati');
   });
 });

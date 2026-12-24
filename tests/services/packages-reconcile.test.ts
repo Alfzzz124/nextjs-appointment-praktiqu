@@ -83,6 +83,12 @@ describe('reconcilePackageSessions', () => {
     expect(r).toEqual({ checked: 4, returned: 1, consumed: 1, confirmed: 1, cancelledSwept: 0, unpaidCancelled: 1, confirmationsRetried: 0, skipped: 0, orphaned: 0, failed: 0 });
   });
 
+  it('asal sesi diteruskan ke konfirmasi: sesi staf tidak boleh ditahan untuk persetujuan', async () => {
+    repo.listScheduledSessions.mockResolvedValue([{ ...ses(903), origin: 'staff' }, { ...ses(904), origin: 'link' }]);
+    await reconcilePackageSessions(NOW);
+    expect(appts.confirmPackageAppointment.mock.calls.map((c) => [c[0].id, c[3]])).toEqual([[903, 'staff'], [904, 'link']]);
+  });
+
   it('satu kegagalan tidak menghentikan sapuan', async () => {
     hooks.settlePackageSession.mockRejectedValueOnce(new Error('db down'));
     const r = await reconcilePackageSessions(NOW);

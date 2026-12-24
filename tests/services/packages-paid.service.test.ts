@@ -84,6 +84,14 @@ describe('applyPaidSideEffectsPackage', () => {
     expect(sent.text).toContain(`https://appointment.praktiqu.test/paket/${scheduleTokenFor(PUR)}`);
   });
 
+  it('replay setelah aktif: asal sesi diteruskan, supaya sesi staf tidak ditahan untuk persetujuan', async () => {
+    const p = purchase('active', new Date());
+    Object.assign(p.items[0].sessions[0], { origin: 'staff' });
+    repo.findPurchase.mockResolvedValue(p);
+    await applyPaidSideEffectsPackage(ORDER, {}, NOW);
+    expect(appts.confirmPackageAppointment).toHaveBeenCalledWith(expect.objectContaining({ id: 901 }), ORDER, NOW, 'staff');
+  });
+
   it('replay setelah aktif: janji batal memakai aturan batas waktu biasa', async () => {
     repo.findPurchase.mockResolvedValue(purchase('active', new Date()));
     await applyPaidSideEffectsPackage(ORDER, {}, NOW);

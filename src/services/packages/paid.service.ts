@@ -29,6 +29,7 @@ import {
   markConfirmationSent,
   markRefundOwed,
   type PurchaseRow,
+  type SessionOrigin,
 } from '@/repositories/package-purchases.repo';
 import { findDoctorById } from '@/repositories/wp/doctors.repo';
 import { findPatientLanguage } from '@/repositories/wp/patient-language.repo';
@@ -48,6 +49,7 @@ export async function confirmScheduledSessions(purchase: PurchaseRow, order: Pay
   const scheduled = purchase.items.flatMap((i) => i.sessions.filter((s) => s.status === SESSION_QUOTA_STATUS.SCHEDULED));
   if (scheduled.length === 0) return 0;
   const rows = await listSessionsByIds(scheduled.map((s) => Number(s.appointmentId)));
+  const origins = new Map(scheduled.map((s) => [Number(s.appointmentId), s.origin as SessionOrigin]));
   let confirmed = 0;
   for (const row of rows) {
     try {
@@ -57,7 +59,7 @@ export async function confirmScheduledSessions(purchase: PurchaseRow, order: Pay
         await settlePackageSessionSafe(row.id, unactivated ? 'cancelled_unactivated' : 'cancelled', now);
         continue;
       }
-      const outcome = await confirmPackageAppointment(row, order, now);
+      const outcome = await confirmPackageAppointment(row, order, now, origins.get(row.id));
       if (outcome !== 'skipped') confirmed += 1;
     } catch (err) {
       // Dicatat, tidak dilempar: panggilan berikutnya (polling, rekonsiliasi) mengulang sesi ini.

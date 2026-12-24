@@ -36,6 +36,7 @@ import { PACKAGE_CANCEL_CUTOFF_MINUTES, isBeforeCancelCutoff, lastSchedulableDat
 import { settlePackageSession } from './session-hooks';
 import { checkPackageSlot, hhmmss, packageSlotsForRange, plusMinutes, slotProblem } from './slots';
 import type { LinkSessionInput } from './public-validation';
+import { mappingUsable } from './staff-view';
 import { purchaseView, type PurchaseView } from './view';
 
 const PURCHASE_NOT_FOUND: PackageError = {
@@ -71,17 +72,15 @@ export async function purchaseForToken(token: string): Promise<PurchaseRow | nul
   return p;
 }
 
-async function lastDateFor(purchase: PurchaseRow, now: Date): Promise<{ tz: string; lastDate: string }> {
+export async function lastDateFor(purchase: PurchaseRow, now: Date): Promise<{ tz: string; lastDate: string }> {
   const doctor = await findDoctorById(purchase.doctorId);
   const tz = doctor?.timezone || DEFAULT_TIMEZONE;
   return { tz, lastDate: lastSchedulableDate(now, purchase.expiresAt ? localDate(purchase.expiresAt, tz) : null, tz) };
 }
 
-async function usableMapping(purchase: PurchaseRow, mappingId: bigint): Promise<ClinicServiceRow | null> {
+export async function usableMapping(purchase: PurchaseRow, mappingId: bigint): Promise<ClinicServiceRow | null> {
   const m = (await findMappingsByIds([mappingId])).find((x) => x.id === mappingId);
-  return m && m.isActive && m.doctorId === purchase.doctorId && m.clinicId === purchase.clinicId && m.optionOf?.removed !== true
-    ? m
-    : null;
+  return mappingUsable(m, purchase) ? m : null;
 }
 
 async function freshView(purchase: PurchaseRow, now: Date): Promise<PurchaseView> {

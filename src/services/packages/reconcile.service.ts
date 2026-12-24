@@ -6,7 +6,8 @@
  *
  *   - Sesi scheduled yang janjinya sudah CANCELLED → returned (sebelum batas waktu) atau consumed.
  *   - Sesi scheduled yang janjinya sudah CHECK_OUT → consumed.
- *   - Sesi PENDING milik pembelian active (konfirmasinya gagal) → dikonfirmasi ulang.
+ *   - Sesi PENDING milik pembelian active (konfirmasinya gagal) → dikonfirmasi ulang; sesi yang
+ *     dijadwalkan staf langsung BOOKED, tanpa persetujuan psikolog.
  *   - Sesi scheduled milik pembelian cancelled (pembatalan janjinya gagal saat pelepasan):
  *     janji PENDING/BOOKED dibatalkan lalu sesi → returned; janji yang sudah batal → returned;
  *     janji yang ditahan untuk persetujuan psikolog dibiarkan (kuota tidak pernah dikembalikan
@@ -30,6 +31,7 @@ import {
   listStaleUnpaidPurchaseIds,
   resolveSession,
   findSessionByAppointment,
+  type SessionOrigin,
 } from '@/repositories/package-purchases.repo';
 import { SESSION_STATUS, listSessionsByIds } from '@/repositories/wp/sessions.repo';
 import { APPROVAL_STATE, findApproval, findApprovals } from '@/services/approval/store';
@@ -225,7 +227,7 @@ async function runReconcile(now: Date): Promise<ReconcileResult> {
         const purchaseId = s.purchaseItem.purchaseId;
         if (!orders.has(purchaseId)) orders.set(purchaseId, await findPaidOrderForPurchase(purchaseId));
         const order = orders.get(purchaseId);
-        if (order && (await confirmPackageAppointment(row, order, now)) !== 'skipped') result.confirmed += 1;
+        if (order && (await confirmPackageAppointment(row, order, now, s.origin as SessionOrigin)) !== 'skipped') result.confirmed += 1;
       }
     } catch (err) {
       result.failed += 1;
