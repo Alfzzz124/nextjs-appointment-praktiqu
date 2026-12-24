@@ -69,6 +69,13 @@ export async function POST(req: NextRequest) {
    * --------------------------------------------------------------------------- */
   const idempotencyKey = req.headers.get('Idempotency-Key')?.trim() || null;
 
+  // `paket-` keys are claim rows the server writes into the same table (package checkout);
+  // the column compares case-insensitively, so this does too.
+  if (idempotencyKey && /^paket-/i.test(idempotencyKey)) {
+    const p = validationError('invalid_idempotency_key', 'This Idempotency-Key is reserved. Use a new key.');
+    return NextResponse.json(p, { status: p.status });
+  }
+
   if (idempotencyKey) {
     // The lookup only runs for a key a dead process left in flight (see
     // claimIdempotencyKey); a normal request never pays for it.

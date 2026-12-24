@@ -2,19 +2,19 @@
  * Pembelian paket yang tidak dibayar dilepas setelah TTL yang sama dengan booking publik
  * (spec 2026-12-08 §3): pembelian menjadi cancelled (cancelReason unpaid), janji PENDING-nya
  * dibatalkan lewat plugin, dan sesinya kembali. Pembayaran yang sedang berjalan atau sudah
- * lunas tidak disentuh — sama persis dengan unpaid-booking.ts.
+ * lunas tidak disentuh — sama persis dengan unpaid-booking.ts — termasuk checkout yang baru
+ * dibuka (klaim segar, lihat claimPackagePayment).
  *
  * Dijalankan oleh job Action Scheduler `praktiqu_package_unpaid_cancel` (plugin 1.10.0),
  * oleh pembayaran yang gagal/kedaluwarsa, dan oleh rekonsiliasi per jam sebagai cadangan.
  */
-import { prisma } from '@/lib/db';
 import { jobs } from '@/lib/jobs/client';
 import { registerJobHandler } from '@/lib/jobs/webhook-handler';
 import { logging } from '@/lib/logging';
 import {
   PURCHASE_STATUS,
   SESSION_QUOTA_STATUS,
-  cancelPendingPurchase,
+  cancelPurchaseIfNoPayment,
   findPurchase,
   resolveSession,
   type PurchaseRow,
@@ -110,13 +110,8 @@ export async function cancelPurchaseIfUnpaid(
   const purchase = await findPurchase(purchaseId);
   if (!purchase || purchase.status !== PURCHASE_STATUS.PENDING_PAYMENT) return false;
 
-  const live = await prisma.paymentOrder.findFirst({
-    where: { packagePurchaseId: purchaseId, status: { in: ['pending', 'paid'] } },
-    select: { id: true },
-  });
-  if (live) return false;
-
-  if (!(await cancelPendingPurchase(purchaseId, reason, now))) return false;
+  // Ditolak karena checkout sedang dibuka: rekonsiliasi per jam mencobanya lagi.
+  if (!(await cancelPurchaseIfNoPayment(purchaseId, reason, now))) return false;
   await releaseSessions(purchase, now);
   await logging.audit('package_purchase.cancelled', {
     userId: null,

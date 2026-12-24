@@ -24,6 +24,7 @@ import {
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
 import { PaymentAlreadyInitiatedError, initiatePackagePayment } from '@/services/payments/payment.service';
+import { cancelPurchaseIfUnpaid } from '@/services/packages/unpaid';
 
 // Hanya rute WooCommerce dan Action Scheduler yang dipalsukan; DB-nya asli.
 const wp = vi.hoisted(() => ({ createWcOrder: vi.fn() }));
@@ -239,5 +240,57 @@ describe('inisiasi pembayaran bersamaan (spec 2026-12-18 §5.1)', () => {
     });
     await expect(initiatePackagePayment(p.id, 'xendit')).rejects.toThrow('WC timeout');
     expect(await prisma.bookingIdempotencyKey.count({ where: { key: `paket-bayar:${p.id}` } })).toBe(1);
+  });
+});
+
+describe('order yang sudah ada menahan checkout kedua (sesudah klaim dilepas)', () => {
+  it.each(['pending', 'paid'])('berurutan, order %s: ditolak tanpa order WooCommerce kedua', async (status) => {
+    process.env.APP_PUBLIC_URL = 'https://fe.test';
+    const p = await purchase();
+    let n = status === 'pending' ? 600 : 650;
+    wp.createWcOrder.mockReset();
+    wp.createWcOrder.mockImplementation(async () => {
+      n += 1;
+      return { orderId: BASE + n, checkoutUrl: `https://pay.test/${n}`, chargedAmount: 1500000, chargedCurrency: 'IDR', fxRate: null };
+    });
+    await initiatePackagePayment(p.id, 'xendit');
+    await prisma.paymentOrder.updateMany({ where: { packagePurchaseId: p.id }, data: { status } });
+    await expect(initiatePackagePayment(p.id, 'xendit')).rejects.toBeInstanceOf(PaymentAlreadyInitiatedError);
+    expect(wp.createWcOrder).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('batal tak dibayar vs checkout yang sedang dibuka', () => {
+  const statusOf = async (id: string) => (await prisma.packagePurchase.findUniqueOrThrow({ where: { id } })).status;
+
+  it('klaim segar: tidak dibatalkan', async () => {
+    const p = await purchase();
+    const t0 = new Date();
+    await claimPackagePayment(p.id, t0);
+    expect(await cancelPurchaseIfUnpaid(p.id, 'unpaid', new Date(t0.getTime() + 5 * 60_000))).toBe(false);
+    expect(await statusOf(p.id)).toBe('pending_payment');
+  });
+
+  it('klaim basi: dibatalkan', async () => {
+    const p = await purchase();
+    const t0 = new Date();
+    await claimPackagePayment(p.id, t0);
+    expect(await cancelPurchaseIfUnpaid(p.id, 'unpaid', new Date(t0.getTime() + 7 * 60_000))).toBe(true);
+    expect(await statusOf(p.id)).toBe('cancelled');
+  });
+
+  it('berbarengan: klaim dan batal tidak pernah berhasil dua-duanya', async () => {
+    for (let i = 0; i < 10; i += 1) {
+      const p = await purchase();
+      const now = new Date();
+      const claim = () => claimPackagePayment(p.id, now);
+      const cancel = () => cancelPurchaseIfUnpaid(p.id, 'unpaid', now);
+      let claimed: Awaited<ReturnType<typeof claim>>;
+      let cancelled: boolean;
+      if (i % 2 === 0) [claimed, cancelled] = await Promise.all([claim(), cancel()]);
+      else [cancelled, claimed] = await Promise.all([cancel(), claim()]);
+      expect([claimed.ok, cancelled].filter(Boolean)).toHaveLength(1);
+      expect(await statusOf(p.id)).toBe(cancelled ? 'cancelled' : 'pending_payment');
+    }
   });
 });

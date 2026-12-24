@@ -316,6 +316,39 @@ export type PaymentClaim =
   | { ok: true; key: string; token: string }
   | { ok: false; reason: 'not_found' | 'not_pending' | 'already_initiated' };
 
+async function paymentState(tx: Prisma.TransactionClient, purchaseId: string, now: Date) {
+  // Klaim dibaca SEBELUM order (lihat claimPackagePayment).
+  const held = await tx.bookingIdempotencyKey.findUnique({ where: { key: paymentClaimKey(purchaseId) } });
+  if (held && held.createdAt.getTime() > now.getTime() - PAYMENT_CLAIM_STALE_MS) return { live: true, held };
+  const order = await tx.paymentOrder.findFirst({
+    where: { packagePurchaseId: purchaseId, status: { in: ['pending', 'paid'] } },
+    select: { id: true },
+  });
+  return { live: order !== null, held };
+}
+
+/**
+ * Batal tak dibayar, di bawah kunci baris yang sama dengan claimPackagePayment: checkout yang sedang
+ * dibuka (klaim segar) sama dengan order pending/paid, jadi pembelian tidak disentuh. false juga
+ * bila pembelian tidak lagi pending_payment.
+ */
+export async function cancelPurchaseIfNoPayment(id: string, reason: string, at: Date): Promise<boolean> {
+  return prisma.$transaction(
+    async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ status: string }>>`
+        SELECT status FROM package_purchases WHERE id = ${id} FOR UPDATE`;
+      if (locked[0]?.status !== PURCHASE_STATUS.PENDING_PAYMENT) return false;
+      if ((await paymentState(tx, id, at)).live) return false;
+      await tx.packagePurchase.update({
+        where: { id },
+        data: { status: PURCHASE_STATUS.CANCELLED, cancelledAt: at, cancelReason: reason },
+      });
+      return true;
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+  );
+}
+
 /**
  * Satu pembukaan checkout per pembelian (spec 2026-12-18 §5.1). Baris pembelian dikunci FOR UPDATE;
  * di bawah kunci itu klaim lalu order pending/paid diperiksa, dan klaim ditulis sebagai baris
@@ -334,14 +367,7 @@ export async function claimPackagePayment(purchaseId: string, now: Date): Promis
         SELECT status FROM package_purchases WHERE id = ${purchaseId} FOR UPDATE`;
       if (locked.length === 0) return { ok: false, reason: 'not_found' } as const;
       if (locked[0].status !== PURCHASE_STATUS.PENDING_PAYMENT) return { ok: false, reason: 'not_pending' } as const;
-      const held = await tx.bookingIdempotencyKey.findUnique({ where: { key } });
-      if (held && held.createdAt.getTime() > now.getTime() - PAYMENT_CLAIM_STALE_MS) {
-        return { ok: false, reason: 'already_initiated' } as const;
-      }
-      const live = await tx.paymentOrder.findFirst({
-        where: { packagePurchaseId: purchaseId, status: { in: ['pending', 'paid'] } },
-        select: { id: true },
-      });
+      const { live, held } = await paymentState(tx, purchaseId, now);
       if (live) return { ok: false, reason: 'already_initiated' } as const;
       // Disimpan di kolom fingerprint (Char 64); diganti saat klaim basi diambil alih.
       const token = randomBytes(32).toString('hex');

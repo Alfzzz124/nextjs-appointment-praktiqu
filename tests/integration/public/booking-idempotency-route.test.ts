@@ -70,6 +70,17 @@ describe('without an Idempotency-Key', () => {
 });
 
 describe('with an Idempotency-Key', () => {
+  it.each(['paket-bayar:clxyz', 'paket-staf:clxyz:1', 'PAKET-bayar:clxyz'])(
+    'refuses the reserved key %s before claiming or booking',
+    async (key) => {
+      const res = await POST(req(key));
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ code: 'invalid_idempotency_key' });
+      expect(idem.claimIdempotencyKey).not.toHaveBeenCalled();
+      expect(booking.createPublicAppointment).not.toHaveBeenCalled();
+    },
+  );
+
   it('claims before booking, and records the appointment after', async () => {
     const res = await POST(req('k1'));
     expect(res.status).toBe(201);

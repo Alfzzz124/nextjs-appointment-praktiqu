@@ -4,10 +4,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const repo = vi.hoisted(() => ({ findPurchase: vi.fn(), cancelPendingPurchase: vi.fn(), resolveSession: vi.fn() }));
+const repo = vi.hoisted(() => ({ findPurchase: vi.fn(), cancelPurchaseIfNoPayment: vi.fn(), resolveSession: vi.fn() }));
 vi.mock('@/repositories/package-purchases.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/package-purchases.repo')>()), ...repo }));
-const db = vi.hoisted(() => ({ prisma: { paymentOrder: { findFirst: vi.fn() } } }));
-vi.mock('@/lib/db', () => db);
 const sessions = vi.hoisted(() => ({ listSessionsByIds: vi.fn() }));
 vi.mock('@/repositories/wp/sessions.repo', async (orig) => ({
   ...(await orig<typeof import('@/repositories/wp/sessions.repo')>()),
@@ -43,9 +41,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   delete process.env.PUBLIC_BOOKING_UNPAID_TTL_MINUTES;
   repo.findPurchase.mockResolvedValue(purchase());
-  repo.cancelPendingPurchase.mockResolvedValue(true);
+  repo.cancelPurchaseIfNoPayment.mockResolvedValue(true);
   repo.resolveSession.mockResolvedValue(true);
-  db.prisma.paymentOrder.findFirst.mockResolvedValue(null);
   sessions.listSessionsByIds.mockResolvedValue([{ id: 901, status: 'PENDING' }]);
   store.findApprovals.mockResolvedValue(new Map());
 });
@@ -69,15 +66,16 @@ describe('schedulePackageUnpaidCancel', () => {
 describe('cancelPurchaseIfUnpaid', () => {
   it('membatalkan pembelian, janji PENDING-nya, dan mengembalikan kuota', async () => {
     expect(await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW)).toBe(true);
-    expect(repo.cancelPendingPurchase).toHaveBeenCalledWith(PUR, 'unpaid', NOW);
+    expect(repo.cancelPurchaseIfNoPayment).toHaveBeenCalledWith(PUR, 'unpaid', NOW);
     expect(appts.cancelPackageAppointment).toHaveBeenCalledWith(901, null, NOW);
     expect(repo.resolveSession).toHaveBeenCalledWith('s1', 'returned', NOW);
     expect(repo.resolveSession).toHaveBeenCalledTimes(1);
   });
-  it('pembayaran sedang berjalan atau lunas: tidak disentuh', async () => {
-    db.prisma.paymentOrder.findFirst.mockResolvedValue({ id: 'po1' });
+  it('pembayaran sedang berjalan, sedang dibuka, atau lunas: tidak disentuh', async () => {
+    repo.cancelPurchaseIfNoPayment.mockResolvedValue(false);
     expect(await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW)).toBe(false);
-    expect(repo.cancelPendingPurchase).not.toHaveBeenCalled();
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+    expect(repo.resolveSession).not.toHaveBeenCalled();
   });
   it('pembelian yang sudah aktif: tidak disentuh', async () => {
     repo.findPurchase.mockResolvedValue(purchase('active'));
@@ -141,8 +139,8 @@ describe('cancelPurchaseIfUnpaid: kegagalan dan janji ditahan', () => {
     expect(repo.resolveSession).not.toHaveBeenCalled();
     expect(log.logging.warn).toHaveBeenCalled();
   });
-  it('pemanggilan kedua yang terlambat (cancelPendingPurchase false): tidak ada yang disentuh', async () => {
-    repo.cancelPendingPurchase.mockResolvedValue(false);
+  it('pemanggilan kedua yang terlambat (cancelPurchaseIfNoPayment false): tidak ada yang disentuh', async () => {
+    repo.cancelPurchaseIfNoPayment.mockResolvedValue(false);
     expect(await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW)).toBe(false);
     expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
     expect(repo.resolveSession).not.toHaveBeenCalled();
