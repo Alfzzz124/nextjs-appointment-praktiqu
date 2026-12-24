@@ -7,6 +7,7 @@
 import type { AllowedMime } from '@/services/uploads/validate-upload';
 import type { ChargeSnapshot } from '@/services/payments/intl-pricing';
 import { toNum } from '@/lib/kc-num';
+import { withRetry } from '@/lib/retry';
 
 export interface PaymentOrderItem {
   name: string;
@@ -226,6 +227,16 @@ export const WP_API_BASE = `${WP_ENDPOINT}/wp-json/praktiqu/v1`;
 export async function wpRequestJson<T>(
   path: string,
   init: { method?: string; body?: unknown } = {},
+): Promise<T> {
+  // Replayed only when the failure proves WordPress did no work: never reached, or
+  // dead in bootstrap on its own database connection (Hostinger refuses more than 20
+  // new MySQL connections per second). Safe for writes too — see isRetrySafeFailure.
+  return withRetry(() => wpRequestJsonOnce<T>(path, init));
+}
+
+async function wpRequestJsonOnce<T>(
+  path: string,
+  init: { method?: string; body?: unknown },
 ): Promise<T> {
   const res = await wpFetch(`${WP_API_BASE}${path}`, {
     method: init.method ?? 'GET',
