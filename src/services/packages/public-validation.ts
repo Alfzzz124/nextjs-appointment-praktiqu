@@ -96,6 +96,7 @@ export const purchaseViewSchema = z.object({
   status: z.enum(['pending_payment', 'active', 'completed', 'expired', 'cancelled']),
   packageName: z.string(),
   professionalName: z.string(),
+  professionalId: z.number(),
   clinicId: z.number(),
   currency: z.enum(['IDR', 'USD']),
   price: z.number(),
@@ -139,8 +140,19 @@ export const purchaseViewSchema = z.object({
   ),
 });
 export const purchaseResponseSchema = z.object({ data: purchaseViewSchema });
+/** Sesi checkout: hanya sesi origin `checkout` membawa token janji temu (spec 2026-12-18 §5b). */
+const createdSessionSchema = purchaseViewSchema.shape.sessions.element.extend({ appointmentToken: z.string().optional() });
+/** Tiga field register hanya ada bila server FE mengirim header `X-Praktiqu-Register: 1`; jangan diteruskan ke peramban. */
+export const linkScheduledResponseSchema = z.object({
+  data: purchaseViewSchema.extend({
+    appointmentId: z.number().optional(),
+    appointmentToken: z.string().optional(),
+    client: z.object({ name: z.string(), email: z.string() }).optional(),
+  }),
+});
 export const purchaseCreatedResponseSchema = z.object({
   data: purchaseViewSchema.extend({
+    sessions: z.array(createdSessionSchema),
     paymentToken: z.string(),
     paymentMethods: z.array(paymentMethodSchema),
     usd: usdViewSchema.nullable(),
@@ -168,6 +180,9 @@ export const reconcileResponseSchema = z.object({
     consumed: z.number(),
     confirmed: z.number(),
     unpaidCancelled: z.number(),
+    expired: z.number(),
+    remindersSent: z.number(),
+    completed: z.number(),
     failed: z.number(),
   }),
 });

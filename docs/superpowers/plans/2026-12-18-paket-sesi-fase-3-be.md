@@ -7295,3 +7295,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 4. **Tidak ada rilis plugin dan tidak ada cron baru**: cron rekonsiliasi per jam yang sudah terpasang (`~/package-sessions-reconcile.sh`) ikut menjalankan tiga langkah baru.
 5. **Beri tahu user sebelum merge BE:** lari rekonsiliasi pertama bisa sekaligus menandai `expired` pembelian lama yang masa berlakunya sudah lewat dan mengirim pengingat H-14/H-3 ke pembelian yang sudah dekat (paling banyak 100 per langkah per jam).
 6. Mulai `2027-01-15T00:00:00Z` token `pt` lama (tanpa waktu terbit) ditolak 410. Tidak ada tindakan; halaman kembali FE menampilkan pesannya.
+7. **Setelah BE fase 3 live** (langkah 2 terbukti), jalankan backfill refund sekali lagi: kode fase 2 masih bisa menulis `refundAmount` tanpa `refundStatus` sampai saat itu. Pakai syarat `refundAmount > 0`, BUKAN pernyataan di berkas SQL: batal staf tanpa refund di fase 3 menulis `refundAmount = 0` dengan status `NONE`, dan itu tidak boleh menjadi `NEEDED`:
+
+   ```sql
+   UPDATE package_purchases SET refundStatus = 'NEEDED' WHERE refundAmount > 0 AND refundStatus = 'NONE';
+   SELECT COUNT(*) FROM package_purchases WHERE refundAmount > 0 AND refundStatus = 'NONE'; -- harus 0
+   ```
+8. **Periksa plugin `praktiqu-endpoint` yang live ≥ 1.8.4** (dukungan `expect_status`; saat rencana ini ditulis yang live 1.12.x). Tidak ada rilis plugin untuk fase 3.
