@@ -7,7 +7,9 @@
  *   - Sesi scheduled yang janjinya sudah CANCELLED → returned (sebelum batas waktu) atau consumed.
  *   - Sesi scheduled yang janjinya sudah CHECK_OUT → consumed.
  *   - Sesi PENDING milik pembelian active atau expired (konfirmasinya gagal) → dikonfirmasi ulang; sesi yang
- *     dijadwalkan staf langsung BOOKED, tanpa persetujuan psikolog.
+ *     dijadwalkan staf langsung BOOKED, tanpa persetujuan psikolog. Hanya selama jam mulainya belum
+ *     lewat: lewat kurang dari 24 jam dibiarkan (staf masih bisa check-in); lewat 24 jam atau lebih
+ *     berarti tidak pernah terkonfirmasi, jadi dibatalkan dan returned.
  *   - Sesi scheduled milik pembelian cancelled (pembatalan janjinya gagal saat pelepasan):
  *     janji PENDING/BOOKED dibatalkan lalu sesi → returned; janji yang sudah batal → returned;
  *     janji yang ditahan untuk persetujuan psikolog dibiarkan (kuota tidak pernah dikembalikan
@@ -20,6 +22,7 @@
  */
 import type { PaymentOrder } from '@prisma/client';
 import { logging } from '@/lib/logging';
+import { DEFAULT_TIMEZONE } from '@/lib/time';
 import {
   PURCHASE_STATUS,
   SESSION_QUOTA_STATUS,
@@ -40,10 +43,12 @@ import {
   listFullyConsumedActivePurchaseIds,
   listReminderCandidates,
   markRemindersSent,
+  type ScheduledSessionRow,
   type SessionOrigin,
 } from '@/repositories/package-purchases.repo';
-import { SESSION_STATUS, listSessionsByIds } from '@/repositories/wp/sessions.repo';
-import { APPROVAL_STATE, findApproval, findApprovals } from '@/services/approval/store';
+import { SESSION_STATUS, listSessionsByIds, type SessionRow } from '@/repositories/wp/sessions.repo';
+import { APPROVAL_STATE, cancelApproved, findApproval, findApprovals } from '@/services/approval/store';
+import { minutesUntil } from '@/services/booking/booking-policy';
 import { unpaidBookingTtlMinutes } from '@/services/public/unpaid-booking';
 import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
 import { settlePackageSession } from './session-hooks';
@@ -63,7 +68,7 @@ export type ReconcileResult = {
   unpaidCancelled: number;
   /** Pembelian aktif yang email konfirmasinya diulang (applyPaidSideEffectsPackage). */
   confirmationsRetried: number;
-  /** Sesi di main loop yang janjinya hilang di KiviCare. */
+  /** Sesi di main loop yang dilewati: janjinya hilang di KiviCare, atau PENDING yang jamnya baru lewat / tanpa jam. */
   skipped: number;
   /** Sesi scheduled yang janjinya hilang di KiviCare (tidak masuk jendela rekonsiliasi). */
   orphaned: number;
@@ -83,6 +88,8 @@ const LOCK_TTL_MS = 30 * 60_000;
 
 const BATCH = 500;
 const STALE_GRACE_MINUTES = 15;
+/** Janji PENDING yang jam mulainya sudah lewat selama ini tidak pernah terkonfirmasi → dibatalkan. */
+const UNCONFIRMED_CANCEL_AFTER_MINUTES = 24 * 60;
 // expired ikut: sesinya dibayar dan dijadwalkan dalam masa berlaku, jadi konfirmasi yang gagal tetap diulang.
 const CONFIRMABLE: string[] = [PURCHASE_STATUS.ACTIVE, PURCHASE_STATUS.EXPIRED];
 
@@ -152,6 +159,44 @@ async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Prom
       });
     }
   }
+}
+
+/**
+ * Janji sesi paket yang masih PENDING. Dikonfirmasi ulang hanya selama belum mulai. Baris yang lewat 24 jam
+ * dibatalkan supaya tidak memegang jendela BATCH selamanya.
+ */
+async function handlePending(
+  s: ScheduledSessionRow,
+  row: SessionRow,
+  orders: Map<string, PaymentOrder | null>,
+  now: Date,
+  result: ReconcileResult,
+): Promise<void> {
+  const purchaseId = s.purchaseItem.purchaseId;
+  const meta = { resource: 'session', resourceId: String(row.id), metadata: { purchaseId } };
+  if (!row.slotDate || !row.startTime) {
+    result.skipped += 1;
+    await logging.warn('package: janji PENDING tanpa tanggal/jam — dibiarkan', meta);
+    return;
+  }
+  const until = minutesUntil(row.slotDate, row.startTime, now, row.timezone || DEFAULT_TIMEZONE);
+  if (until > 0) {
+    if (!orders.has(purchaseId)) orders.set(purchaseId, await findPaidOrderForPurchase(purchaseId));
+    const order = orders.get(purchaseId);
+    if (order && (await confirmPackageAppointment(row, order, now, s.origin as SessionOrigin)) !== 'skipped') result.confirmed += 1;
+    return;
+  }
+  if (-until < UNCONFIRMED_CANCEL_AFTER_MINUTES) {
+    result.skipped += 1;
+    return;
+  }
+  // Disetujui tetapi konfirmasinya tidak pernah sampai: catatannya ditutup juga, tanpa refund (uangnya
+  // melekat pada pembelian). Penulisan BOOKED yang menyusul ditolak plugin (hanya di atas PENDING).
+  const approval = await findApproval(row.id);
+  await cancelPackageAppointment(row.id, null, now);
+  if (approval?.state === APPROVAL_STATE.APPROVED) await cancelApproved(row.id, now, null, false);
+  if (await settlePackageSession(row.id, 'cancelled_unbooked', now)) result.returned += 1;
+  await logging.warn('package: janji tidak pernah terkonfirmasi sampai 24 jam lewat jam mulai — dibatalkan, kuota dikembalikan', meta);
 }
 
 async function retryConfirmations(result: ReconcileResult, now: Date): Promise<void> {
@@ -244,10 +289,7 @@ async function runReconcile(now: Date): Promise<ReconcileResult> {
         const settled = await settlePackageSession(id, 'checked_out', now);
         if (settled) result[settled] += 1;
       } else if (row.status === SESSION_STATUS.PENDING && CONFIRMABLE.includes(s.purchaseItem.purchase.status)) {
-        const purchaseId = s.purchaseItem.purchaseId;
-        if (!orders.has(purchaseId)) orders.set(purchaseId, await findPaidOrderForPurchase(purchaseId));
-        const order = orders.get(purchaseId);
-        if (order && (await confirmPackageAppointment(row, order, now, s.origin as SessionOrigin)) !== 'skipped') result.confirmed += 1;
+        await handlePending(s, row, orders, now, result);
       }
     } catch (err) {
       result.failed += 1;

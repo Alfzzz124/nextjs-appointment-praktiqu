@@ -36,7 +36,7 @@ vi.mock('@/repositories/wp/sessions.repo', async (orig) => ({
 const hooks = vi.hoisted(() => ({ settlePackageSession: vi.fn() }));
 vi.mock('@/services/packages/session-hooks', () => hooks);
 const appts = vi.hoisted(() => ({ confirmPackageAppointment: vi.fn(), cancelPackageAppointment: vi.fn() }));
-const approvals = vi.hoisted(() => ({ findApproval: vi.fn(), findApprovals: vi.fn() }));
+const approvals = vi.hoisted(() => ({ findApproval: vi.fn(), findApprovals: vi.fn(), cancelApproved: vi.fn() }));
 vi.mock('@/services/approval/store', async (orig) => ({ ...(await orig<typeof import('@/services/approval/store')>()), ...approvals }));
 vi.mock('@/services/packages/appointments', () => appts);
 const unpaid = vi.hoisted(() => ({ cancelPurchaseIfUnpaid: vi.fn() }));
@@ -49,7 +49,9 @@ vi.mock('@/lib/logging', () => log);
 import { reconcilePackageSessions } from '@/services/packages/reconcile.service';
 import { POST } from '@/app/api/v1/internal/package-sessions/reconcile/route';
 
-const NOW = new Date('2026-12-09T03:00:00Z');
+const NOW = new Date('2026-12-09T03:00:00Z'); // 10:00 WIB
+/** Jam mulai janji di zona klinik. Bawaan: akan datang. */
+const at = (slotDate: string | null = '2026-12-11', startTime: string | null = '10:00:00', timezone = 'Asia/Jakarta') => ({ slotDate, startTime, timezone });
 const ses = (appointmentId: number, purchaseStatus = 'active') => ({
   id: `s${appointmentId}`, appointmentId: BigInt(appointmentId), status: 'scheduled',
   purchaseItem: { purchaseId: 'clpembelian000000000000001', purchase: { status: purchaseStatus } },
@@ -61,7 +63,7 @@ beforeEach(() => {
   repo.countScheduledSessionsWithoutAppointment.mockResolvedValue(0);
   repo.listScheduledSessions.mockResolvedValue([ses(901), ses(902), ses(903), ses(904, 'pending_payment')]);
   sessions.listSessionsByIds.mockResolvedValue([
-    { id: 901, status: 'CANCELLED' }, { id: 902, status: 'CHECK_OUT' }, { id: 903, status: 'PENDING' }, { id: 904, status: 'PENDING' },
+    { id: 901, status: 'CANCELLED' }, { id: 902, status: 'CHECK_OUT' }, { id: 903, status: 'PENDING', ...at() }, { id: 904, status: 'PENDING', ...at() },
   ]);
   hooks.settlePackageSession.mockImplementation(async (_id: number, event: string) => (event === 'checked_out' ? 'consumed' : 'returned'));
   repo.findPaidOrderForPurchase.mockResolvedValue({ id: 'po1', gateway: 'xendit', wcOrderId: 4001, transactionId: 'tx' });
@@ -102,17 +104,9 @@ describe('reconcilePackageSessions', () => {
 
   it('asal sesi diteruskan ke konfirmasi: sesi staf tidak boleh ditahan untuk persetujuan', async () => {
     repo.listScheduledSessions.mockResolvedValue([{ ...ses(903), origin: 'staff' }, { ...ses(904), origin: 'link' }]);
+    sessions.listSessionsByIds.mockResolvedValue([{ id: 903, status: 'PENDING', ...at() }, { id: 904, status: 'PENDING', ...at() }]);
     await reconcilePackageSessions(NOW);
     expect(appts.confirmPackageAppointment.mock.calls.map((c) => [c[0].id, c[3]])).toEqual([[903, 'staff'], [904, 'link']]);
-  });
-
-  it('pembelian expired: sesi yang masih scheduled tetap diselesaikan, PENDING yang gagal dikonfirmasi tetap dicoba lagi', async () => {
-    repo.listScheduledSessions.mockResolvedValue([ses(901, 'expired'), ses(902, 'expired'), ses(903, 'expired')]);
-    const r = await reconcilePackageSessions(NOW);
-    expect(hooks.settlePackageSession).toHaveBeenCalledWith(901, 'cancelled', NOW);
-    expect(hooks.settlePackageSession).toHaveBeenCalledWith(902, 'checked_out', NOW);
-    expect(appts.confirmPackageAppointment.mock.calls.map((c) => c[0].id)).toEqual([903]);
-    expect(r).toMatchObject({ returned: 1, consumed: 1, confirmed: 1, failed: 0 });
   });
 
   it('satu kegagalan tidak menghentikan sapuan', async () => {
@@ -121,6 +115,71 @@ describe('reconcilePackageSessions', () => {
     expect(r.failed).toBe(1);
     expect(r.consumed).toBe(1);
     expect(log.logging.error).toHaveBeenCalled();
+  });
+});
+
+describe.each(['active', 'expired'])('PENDING yang belum terkonfirmasi, pembelian %s: jam mulai menentukan', (status) => {
+  const run = async (rows: Array<Record<string, unknown>>) => {
+    repo.listScheduledSessions.mockResolvedValue(rows.map((r) => ses(r.id as number, status)));
+    sessions.listSessionsByIds.mockResolvedValue(rows.map((r) => ({ status: 'PENDING', ...r })));
+    repo.listStaleUnpaidPurchaseIds.mockResolvedValue([]);
+    hooks.settlePackageSession.mockResolvedValue('returned');
+    return reconcilePackageSessions(NOW);
+  };
+  const expectUntouched = () => {
+    expect(appts.confirmPackageAppointment).not.toHaveBeenCalled();
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+    expect(hooks.settlePackageSession).not.toHaveBeenCalled();
+    expect(repo.resolveSession).not.toHaveBeenCalled();
+  };
+
+  it('akan datang (menit berikutnya pun): dikonfirmasi seperti biasa', async () => {
+    const r = await run([{ id: 903, ...at('2026-12-09', '10:01:00') }]);
+    expect(appts.confirmPackageAppointment).toHaveBeenCalledTimes(1);
+    expect(r).toMatchObject({ confirmed: 1, skipped: 0, returned: 0 });
+  });
+
+  it('baru lewat sampai kurang dari 24 jam: dibiarkan, dihitung skipped', async () => {
+    const r = await run([
+      { id: 903, ...at('2026-12-09', '10:00:00') },
+      { id: 904, ...at('2026-12-08', '10:01:00') },
+      { id: 905, ...at('2026-12-09', '11:30:00', 'Asia/Jayapura') }, // 09:30 WIB
+    ]);
+    expectUntouched();
+    expect(r).toMatchObject({ checked: 3, skipped: 3, confirmed: 0, returned: 0, failed: 0 });
+  });
+
+  it('lewat 24 jam atau lebih: dibatalkan, returned sebagai cancelled_unbooked, peringatan dengan id janji', async () => {
+    const r = await run([{ id: 903, ...at('2026-12-08', '10:00:00') }, { id: 904, ...at('2026-12-01', '09:00:00') }]);
+    expect(appts.confirmPackageAppointment).not.toHaveBeenCalled();
+    expect(appts.cancelPackageAppointment.mock.calls).toEqual([[903, null, NOW], [904, null, NOW]]);
+    expect(hooks.settlePackageSession.mock.calls).toEqual([[903, 'cancelled_unbooked', NOW], [904, 'cancelled_unbooked', NOW]]);
+    expect(appts.cancelPackageAppointment.mock.invocationCallOrder[0]).toBeLessThan(hooks.settlePackageSession.mock.invocationCallOrder[0]);
+    expect(log.logging.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ resourceId: '903' }));
+    expect(approvals.cancelApproved).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ returned: 2, confirmed: 0, skipped: 0, failed: 0 });
+  });
+
+  it('disetujui psikolog tapi konfirmasinya macet: aturan yang sama, catatannya ditutup tanpa refund', async () => {
+    approvals.findApproval.mockResolvedValue({ state: 'APPROVED' });
+    await run([{ id: 903, ...at('2026-12-01') }]);
+    expect(appts.cancelPackageAppointment).toHaveBeenCalledWith(903, null, NOW);
+    expect(approvals.cancelApproved).toHaveBeenCalledWith(903, NOW, null, false);
+    expect(appts.confirmPackageAppointment).not.toHaveBeenCalled();
+  });
+
+  it('tanpa tanggal atau jam: dibiarkan dengan peringatan', async () => {
+    const r = await run([{ id: 903, ...at(null) }, { id: 904, ...at('2026-12-01', null) }]);
+    expectUntouched();
+    expect(log.logging.warn).toHaveBeenCalledTimes(2);
+    expect(r).toMatchObject({ skipped: 2 });
+  });
+
+  it('pembatalan janji gagal: sesinya tidak dikembalikan, sisanya tetap diproses', async () => {
+    appts.cancelPackageAppointment.mockRejectedValueOnce(new Error('plugin down'));
+    const r = await run([{ id: 903, ...at('2026-12-01') }, { id: 904, ...at('2026-12-01') }]);
+    expect(hooks.settlePackageSession.mock.calls).toEqual([[904, 'cancelled_unbooked', NOW]]);
+    expect(r).toMatchObject({ failed: 1, returned: 1 });
   });
 });
 

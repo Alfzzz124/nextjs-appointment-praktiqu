@@ -87,6 +87,18 @@ describe('confirmPackageAppointment', () => {
     expect(await confirmPackageAppointment(row(), ORDER, NOW)).toBe('skipped');
     expect(approval.completeApproval).toHaveBeenCalled();
   });
+  it('jam mulai sudah lewat: tidak pernah BOOKED, tidak ditahan, APPROVED pun tidak diselesaikan', async () => {
+    const past = row({ slotDate: '2026-12-09', startTime: '10:00:00' }); // tepat NOW (10:00 WIB)
+    approval.shouldHoldForApproval.mockResolvedValue(false); // psikolog ber-approval, sesi sudah mulai
+    for (const origin of ['link', 'checkout', 'staff'] as const) {
+      expect(await confirmPackageAppointment(past, ORDER, NOW, origin)).toBe('skipped');
+    }
+    store.findApproval.mockResolvedValue({ state: 'APPROVED', appointmentId: 901 });
+    expect(await confirmPackageAppointment(past, ORDER, NOW)).toBe('skipped');
+    expect(writes.setAppointmentStatus).not.toHaveBeenCalled();
+    expect(approval.holdForApproval).not.toHaveBeenCalled();
+    expect(approval.completeApproval).not.toHaveBeenCalled();
+  });
   it('bukan PENDING: tidak disentuh', async () => {
     expect(await confirmPackageAppointment(row({ status: SESSION_STATUS.BOOKED }), ORDER, NOW)).toBe('skipped');
     expect(writes.setAppointmentStatus).not.toHaveBeenCalled();

@@ -17,6 +17,7 @@ import { SESSION_STATUS, findSessionById, type SessionRow } from '@/repositories
 import { closeOnCancel, completeApproval, holdForApproval, shouldHoldForApproval } from '@/services/approval/service';
 import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
 import { syncSessionReminders } from '@/services/session/reminder-schedule';
+import { sessionStarted } from './refund';
 
 export type ConfirmOutcome = 'booked' | 'held' | 'skipped';
 
@@ -57,6 +58,9 @@ async function bookPending(
 
 /**
  * Sesi paket yang sudah dibayar lewat pembeliannya: persetujuan psikolog, atau BOOKED. Idempoten.
+ * Sesi yang jam mulainya sudah lewat tidak pernah dikonfirmasi lewat sini (juga dari jalur lunas dan
+ * pengulangan konfirmasi): tanpa penjaga ini psikolog ber-approval terlewati dan KiviCare menyurati
+ * booking untuk sesi yang sudah lewat. Rekonsiliasi per jam yang membereskannya.
  * `origin` sesi 'staff' melewati persetujuan: ia sampai di sini hanya kalau BOOKED-nya gagal ditulis
  * saat staf menjadwalkan.
  */
@@ -66,7 +70,7 @@ export async function confirmPackageAppointment(
   now: Date = new Date(),
   origin: SessionOrigin = 'link',
 ): Promise<ConfirmOutcome> {
-  if (row.status !== SESSION_STATUS.PENDING) return 'skipped';
+  if (row.status !== SESSION_STATUS.PENDING || sessionStarted(row, now)) return 'skipped';
 
   const approval = await findApproval(row.id);
   if (approval) {

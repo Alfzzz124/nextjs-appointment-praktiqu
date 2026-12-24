@@ -570,6 +570,8 @@ describe('sesi scheduled milik pembelian expired tetap diselesaikan rekonsiliasi
     expect(await expirePurchase(p.id, now)).toBe(true);
 
     // Sudah lewat jam tapi belum di-check-out (BOOKED): menunggu, sama seperti pembelian active.
+    const waiting = (await listScheduledSessions(10_000)).map((s) => Number(s.appointmentId));
+    for (const id of ids) expect(waiting).not.toContain(id);
     await prisma.$executeRawUnsafe('UPDATE wp_kc_appointments SET status = 3 WHERE id = ?', ids[0]);
     await prisma.$executeRawUnsafe('UPDATE wp_kc_appointments SET status = 0 WHERE id = ?', ids[1]);
     const listed = (await listScheduledSessions(10_000)).map((s) => Number(s.appointmentId));
