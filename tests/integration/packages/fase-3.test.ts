@@ -23,6 +23,7 @@ import {
   recordSession,
   releasePackagePaymentClaim,
   resolveSession,
+  returnRefundedSession,
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
 import { getStaffPurchase, listStaffPurchases } from '@/services/packages/staff.service';
@@ -403,6 +404,19 @@ describe('batal staf berbarengan dengan penjadwalan (spec 2026-12-18 §6)', () =
     const zero = await cancelActivePurchaseLocked(q.id, new Date(), () => new Prisma.Decimal(0));
     expect(zero.ok && [zero.purchase.refundStatus, zero.purchase.refundAmount?.toFixed(0)]).toEqual(['NONE', '0']);
     expect(await markRefundOwed(q.id, new Prisma.Decimal(1500000))).toBe(false);
+  });
+});
+
+describe('returnRefundedSession', () => {
+  it('consumed → returned; sesi scheduled dan returned tidak disentuh', async () => {
+    const p = await purchase([{ quantity: 2, allocatedAmount: '750000', allocatedLast: '750000' }]);
+    const rec = await recordSession({ purchaseItemId: p.items[0].id, appointmentId: BASE + 690, origin: 'link', openStatuses: ['pending_payment'] });
+    if (!rec.ok) throw new Error('setup gagal');
+    expect(await returnRefundedSession(rec.session.id, new Date())).toBe(false);
+    await resolveSession(rec.session.id, 'consumed', new Date());
+    expect(await returnRefundedSession(rec.session.id, new Date())).toBe(true);
+    expect((await prisma.packagePurchaseSession.findUniqueOrThrow({ where: { id: rec.session.id } })).status).toBe('returned');
+    expect(await returnRefundedSession(rec.session.id, new Date())).toBe(false);
   });
 });
 

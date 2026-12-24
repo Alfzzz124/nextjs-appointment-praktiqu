@@ -51,6 +51,10 @@ describe('sessionUsesQuota: sesi yang tetap terpakai saat staf membatalkan', () 
     expect(uses('scheduled', row(...past, 'CANCELLED'))).toBe(true);
     expect(uses('scheduled', row(...past, 'PENDING'), true)).toBe(false);
   });
+  it('catatan AWAITING yang tertinggal diabaikan bila janjinya sudah BOOKED (dikonfirmasi dari dasbor KiviCare)', () => {
+    expect(uses('scheduled', row(...past, 'BOOKED'), true)).toBe(true);
+    expect(uses('scheduled', row(...past, 'CANCELLED'), true)).toBe(false);
+  });
   it('belum mulai atau janjinya hilang: tidak terpakai', () => {
     expect(uses('scheduled', row(...future, 'BOOKED'))).toBe(false);
     expect(uses('scheduled', undefined)).toBe(false);
@@ -66,6 +70,7 @@ describe('awaitingApprovalIds: menunggu persetujuan pada saat tertentu', () => {
       [2, { state: 'CANCELLED', decidedAt: at }],
       [3, { state: 'REJECTED', decidedAt: ms(60_000) }],
       [4, { state: 'APPROVED', decidedAt: ms(-1) }],
+      [5, { state: 'APPROVED', decidedAt: ms(60_000) }], // disusulkan karena janjinya sudah BOOKED
     ]), at);
     expect([...ids]).toEqual([1, 2, 3]);
   });

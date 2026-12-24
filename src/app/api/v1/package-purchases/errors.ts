@@ -5,8 +5,8 @@
  */
 import { NextResponse } from 'next/server';
 import { publicPackageErrorResponse } from '@/app/api/v1/public/package-purchases/errors';
-import { badGateway, badRequest, notFound, tooManyRequests, validationError } from '@/lib/problem-details';
-import { ConfirmationEmailFailedError, ResendRateLimitedError, isPackageError } from '@/services/packages/errors';
+import { badGateway, badRequest, notFound, serviceUnavailable, tooManyRequests, validationError } from '@/lib/problem-details';
+import { ConfirmationEmailFailedError, PurchaseViewFailedError, ResendRateLimitedError, isPackageError } from '@/services/packages/errors';
 
 export function staffPurchaseErrorResponse(err: unknown): NextResponse {
   if (isPackageError(err)) {
@@ -30,6 +30,10 @@ export function staffPurchaseErrorResponse(err: unknown): NextResponse {
   }
   if (err instanceof ConfirmationEmailFailedError) {
     return NextResponse.json(badGateway('confirmation_email_failed', 'Email gagal dikirim. Coba lagi sebentar.'), { status: 502 });
+  }
+  if (err instanceof PurchaseViewFailedError) {
+    // Tanpa Retry-After: tulisannya sudah tersimpan, jadi klien tidak diundang mengulang.
+    return NextResponse.json(serviceUnavailable('purchase_view_failed', err.detail), { status: 503 });
   }
   // Plugin/DB sementara (503), plugin menolak (409), dan 500 lainnya: sama dengan rute publik paket.
   return publicPackageErrorResponse(err);

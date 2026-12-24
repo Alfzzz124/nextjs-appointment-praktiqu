@@ -20,7 +20,6 @@ import { logging } from '@/lib/logging';
 import {
   PURCHASE_STATUS,
   SESSION_QUOTA_STATUS,
-  STAFF_CANCEL_REASON,
   acquireReconcileLease,
   listActivePurchasesNeedingConfirmation,
   releaseReconcileLease,
@@ -38,7 +37,7 @@ import { unpaidBookingTtlMinutes } from '@/services/public/unpaid-booking';
 import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
 import { settlePackageSession } from './session-hooks';
 import { applyPaidSideEffectsPackage } from './paid.service';
-import { awaitingApprovalIds, sessionUsesQuota } from './refund';
+import { awaitingApprovalIds, sessionUsesQuota, staffRefundedAt } from './refund';
 import { cancelPurchaseIfUnpaid } from './unpaid';
 
 export type ReconcileResult = {
@@ -72,8 +71,7 @@ async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Prom
   const rows = new Map((await listSessionsByIds(stuck.map((s) => Number(s.appointmentId)))).map((r) => [r.id, r]));
 
   // Pembelian lunas yang dibatalkan staf: refundnya sudah dihitung, jadi keadaan persetujuan saat itu ikut menentukan.
-  const refunded = (s: (typeof stuck)[number]) => s.cancelReason === STAFF_CANCEL_REASON && s.purchasedAt !== null && s.cancelledAt !== null;
-  const approvals = await findApprovals(stuck.filter(refunded).map((s) => Number(s.appointmentId)));
+  const approvals = await findApprovals(stuck.filter((s) => staffRefundedAt(s)).map((s) => Number(s.appointmentId)));
 
   for (const s of stuck) {
     const id = Number(s.appointmentId);
@@ -87,8 +85,8 @@ async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Prom
         });
         continue;
       }
-      const byStaff = refunded(s);
-      if (byStaff && sessionUsesQuota(SESSION_QUOTA_STATUS.SCHEDULED, row, awaitingApprovalIds(approvals, s.cancelledAt).has(id), s.cancelledAt)) {
+      const refundedAt = staffRefundedAt(s);
+      if (refundedAt && sessionUsesQuota(SESSION_QUOTA_STATUS.SCHEDULED, row, awaitingApprovalIds(approvals, refundedAt).has(id), refundedAt)) {
         // Sesi ini memakai kuota saat staf membatalkan (spec 2026-12-18 §2 butir 5) dan tidak direfund,
         // jadi ia diselesaikan dengan aturan biasa, bukan dikembalikan ke kuota.
         // Batal (setelah batas waktu) atau check-out → consumed; BOOKED/CHECK_IN dibiarkan menunggu.
@@ -100,7 +98,7 @@ async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Prom
         continue;
       }
       if (row.status === SESSION_STATUS.PENDING || row.status === SESSION_STATUS.BOOKED) {
-        const approval = !byStaff && row.status === SESSION_STATUS.PENDING ? await findApproval(id) : null;
+        const approval = !refundedAt && row.status === SESSION_STATUS.PENDING ? await findApproval(id) : null;
         if (approval && (approval.state === APPROVAL_STATE.AWAITING || approval.state === APPROVAL_STATE.APPROVED)) {
           await logging.warn('package: janji pembelian batal masih ditahan untuk persetujuan — kuota tidak dikembalikan', {
             resource: 'session',

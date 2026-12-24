@@ -282,8 +282,9 @@ Badan: `{ "reason": string }` (dipangkas, 3–500 karakter; hanya masuk audit lo
 | 409 | `purchase_not_cancellable` | `expired`, `completed`, `cancelled` (termasuk dibatalkan admin lain barusan) |
 | 409 | `payment_in_progress` | `pending_payment` dengan pembayaran yang sedang berjalan |
 | 422 | `validation_failed` | `reason` kosong/terlalu pendek/panjang |
+| 503 | `purchase_view_failed` | pembelian SUDAH dibatalkan (dan tercatat), tapi rinciannya gagal dimuat: muat ulang halaman, jangan kirim ulang |
 
-Efek: `pending_payment` → `cancelled` (`cancelReason = 'staff'`), janji PENDING dilepas, tanpa refund. `active` → `cancelled` (`cancelReason = 'staff'`), sesi yang belum mulai dibatalkan → `returned`, `refundAmount` = harga − nilai sesi yang memakai kuota (consumed + sudah mulai), `refundStatus = NEEDED` bila > 0.
+Efek: `pending_payment` → `cancelled` (`cancelReason = 'staff'`), janji PENDING dilepas, tanpa refund. `active` → `cancelled` (`cancelReason = 'staff'`), sesi yang tidak memakai kuota dibatalkan → `returned`, `refundAmount` = harga − nilai sesi yang memakai kuota (consumed, sudah check-in/check-out, atau sudah mulai dan tidak sedang menunggu persetujuan psikolog), `refundStatus = NEEDED` bila > 0.
 
 **5. `POST /api/v1/package-purchases/{id}/refund-done`** — tandai refund selesai. Hanya SUPER_ADMIN dan CLINIC_ADMIN.
 

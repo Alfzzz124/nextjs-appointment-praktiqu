@@ -183,9 +183,12 @@ describe('getStaffPurchase', () => {
 
   it('refundPreview: sesi lewat jam yang masih menunggu persetujuan ikut dikembalikan; persetujuan dibaca sekali', async () => {
     store.findApprovals.mockResolvedValue(new Map([[902, { state: 'AWAITING', decidedAt: null }]]));
-    expect((await staff.getStaffPurchase(PUR, scope(4n, null), NOW)).refundPreview).toBe('1125000');
+    // Janjinya sudah BOOKED: catatan AWAITING tertinggal, jadi sesinya terpakai.
+    expect((await staff.getStaffPurchase(PUR, scope(4n, null), NOW)).refundPreview).toBe('750000');
     expect(store.findApprovals).toHaveBeenCalledTimes(1);
     expect(store.findApprovals).toHaveBeenCalledWith([902, 903]);
+    sessions.listSessionsByIds.mockResolvedValue([{ id: 902, slotDate: '2026-12-17', startTime: '09:00:00', timezone: 'Asia/Jakarta', status: 'PENDING' }]);
+    expect((await staff.getStaffPurchase(PUR, scope(4n, null), NOW)).refundPreview).toBe('1125000');
   });
 
   it('refund selesai: penutup dan catatan; bukan active → tanpa refundPreview dan lastDate', async () => {

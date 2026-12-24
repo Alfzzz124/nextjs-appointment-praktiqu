@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServiceScope } from '@/services/service-catalog/scope';
-import { ConfirmationEmailFailedError, ResendRateLimitedError } from '@/services/packages/errors';
+import { ConfirmationEmailFailedError, PurchaseViewFailedError, ResendRateLimitedError } from '@/services/packages/errors';
 import { callRoute, type Role } from '../helpers/staff-request';
 
 vi.mock('@/services/service-catalog/scope', async (orig) => ({
@@ -97,6 +97,14 @@ describe('POST …/cancel', () => {
     const res = await actionCall(cancel.POST, 'CLINIC_ADMIN', { action: 'cancel', body: 'bukan json' });
     expect(res.status).toBe(400);
     expect(res.json.code).toBe('invalid_json');
+  });
+
+  it('sudah dibatalkan tapi rincian gagal dibangun: 503 purchase_view_failed yang meminta muat ulang', async () => {
+    cancelSvc.cancelPurchaseByStaff.mockRejectedValue(new PurchaseViewFailedError('Pembelian SUDAH dibatalkan. Muat ulang halaman ini.'));
+    const res = await actionCall(cancel.POST, 'CLINIC_ADMIN', { action: 'cancel', body: { reason: 'alasan uji' } });
+    expect(res.status).toBe(503);
+    expect(res.json).toMatchObject({ code: 'purchase_view_failed', detail: 'Pembelian SUDAH dibatalkan. Muat ulang halaman ini.' });
+    expect(res.headers.get('Retry-After')).toBeNull();
   });
 
   it('admin klinik lain: 404; sudah tidak bisa dibatalkan: 409', async () => {

@@ -8,6 +8,9 @@
  *   returned: dibatalkan sebelum batas waktu, dibatalkan selagi menunggu persetujuan psikolog,
  *             atau ditolak psikolog.
  *
+ * Pembelian lunas yang dibatalkan staf: refundnya sudah dihitung saat itu, jadi janji yang dibatalkan
+ * sesudahnya consumed hanya bila sesinya memang tidak direfund (sessionUsesQuota pada cancelledAt).
+ *
  * Varian *Safe tidak pernah melempar: jalur pemanggilnya (batal, tolak) sudah terjadi, dan
  * pembukuan kuota yang gagal disusul rekonsiliasi per jam.
  */
@@ -23,6 +26,7 @@ import {
 } from '@/repositories/package-purchases.repo';
 import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
 import { isBeforeCancelCutoff } from './policy';
+import { awaitingApprovalIds, sessionUsesQuota, staffRefundedAt } from './refund';
 
 /**
  * 'cancelled_unactivated': dipakai jalur yang baru saja mengaktifkan pembelian (confirmScheduledSessions):
@@ -39,12 +43,18 @@ export async function settlePackageSession(
   const link = await findSessionByAppointment(appointmentId);
   if (!link || link.status !== SESSION_QUOTA_STATUS.SCHEDULED) return null;
 
+  const refundedAt = staffRefundedAt(link.purchaseItem.purchase);
   let next: SettledStatus;
   if (event === 'checked_out') next = 'consumed';
   else if (event === 'rejected' || event === 'cancelled_unactivated') next = 'returned';
   else if (link.purchaseItem.purchase.status === PURCHASE_STATUS.PENDING_PAYMENT) {
     // Pembelian belum pernah lunas: sesi ini tidak pernah memakai kuota, berapa pun jaraknya ke jam mulai.
     next = 'returned';
+  } else if (refundedAt) {
+    const row = await findSessionById(appointmentId);
+    const approval = await findApproval(appointmentId);
+    const awaiting = approval ? awaitingApprovalIds(new Map([[appointmentId, approval]]), refundedAt).has(appointmentId) : false;
+    next = sessionUsesQuota(link.status, row ?? undefined, awaiting, refundedAt) ? 'consumed' : 'returned';
   } else if ((await findApproval(appointmentId))?.state === APPROVAL_STATE.AWAITING) {
     // Ditahan untuk persetujuan psikolog dan belum pernah terkonfirmasi: sesinya tidak pernah
     // terjadi, sama seperti ditolak. Pemanggil harus menyelesaikan SEBELUM menutup persetujuannya.

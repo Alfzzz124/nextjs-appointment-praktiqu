@@ -27,8 +27,11 @@ const PACKAGE_JOIN = `LEFT JOIN package_purchase_sessions pps ON pps.appointment
        LEFT JOIN package_purchases pp ON pp.id = ppi.purchaseId`;
 const PACKAGE_IDR = `ROUND(CASE WHEN pp.currency = 'USD' AND pp.priceUsd > 0 THEN pps.amount * pp.price / pp.priceUsd ELSE pps.amount END)`;
 // Sesi paket dihitung lunas hanya bila sesinya masih terpakai/terjadwal dan pembeliannya sudah dibayar.
+// Pembelian lunas yang dibatalkan staf: sesi consumed-nya tidak direfund, jadi tetap pendapatan. purchasedAt
+// kosong berarti dibatalkan sebelum lunas (termasuk yang uangnya masuk setelah batal dan harus dikembalikan).
 // Baris pps yang tidak memenuhi syarat bernilai 0 dan tidak jatuh ke payment_status tagihan (anti hitung ganda).
-const PACKAGE_PAID = `(pps.status IN ('scheduled','consumed') AND pp.status IN ('active','completed','expired'))`;
+const PACKAGE_PAID = `((pps.status IN ('scheduled','consumed') AND pp.status IN ('active','completed','expired'))
+  OR (pps.status = 'consumed' AND pp.status = 'cancelled' AND pp.cancelReason = 'staff' AND pp.purchasedAt IS NOT NULL))`;
 const REVENUE = `CASE WHEN pps.id IS NOT NULL THEN (CASE WHEN ${PACKAGE_PAID} THEN ${PACKAGE_IDR} ELSE 0 END) WHEN b.payment_status = 'paid' THEN CAST(b.actual_amount AS DECIMAL(15,2)) ELSE 0 END`;
 const BILLED = `CASE WHEN pps.id IS NOT NULL THEN ${PACKAGE_IDR} ELSE CAST(b.actual_amount AS DECIMAL(15,2)) END`;
 

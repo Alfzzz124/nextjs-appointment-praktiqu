@@ -30,3 +30,13 @@ export class ConfirmationEmailFailedError extends Error {
     super('confirmation_email_failed');
   }
 }
+
+/**
+ * 503 purchase_view_failed: penulisannya SUDAH terjadi, hanya rincian untuk jawabannya yang gagal dibangun.
+ * `detail` dibaca staf dan harus mengatakan apa yang sudah tersimpan serta apa yang harus dilakukan.
+ */
+export class PurchaseViewFailedError extends Error {
+  constructor(readonly detail: string) {
+    super('purchase_view_failed');
+  }
+}

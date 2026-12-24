@@ -22,13 +22,14 @@ import {
   cancelActivePurchaseLocked,
   findPurchase,
   resolveSession,
+  returnRefundedSession,
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
 import { SESSION_STATUS, listSessionsByIds, type SessionRow } from '@/repositories/wp/sessions.repo';
 import { findApprovals } from '@/services/approval/store';
 import type { ServiceScope } from '@/services/service-catalog/scope';
 import { cancelPackageAppointment } from './appointments';
-import type { PackageError } from './errors';
+import { PurchaseViewFailedError, type PackageError } from './errors';
 import { awaitingApprovalIds, keptAmounts, refundAmountFor, sessionUsesQuota } from './refund';
 import { loadInScope } from './staff.service';
 import { staffDetail, type StaffPurchaseDetail } from './staff-view';
@@ -115,7 +116,8 @@ async function releaseUnusedSessions(
       continue;
     }
     try {
-      await resolveSession(s.id, SESSION_QUOTA_STATUS.RETURNED, now);
+      // false: pemanggil lain keburu menyelesaikannya. Nilainya sudah direfund, jadi tidak boleh tetap consumed.
+      if (!(await resolveSession(s.id, SESSION_QUOTA_STATUS.RETURNED, now))) await returnRefundedSession(s.id, now);
     } catch (err) {
       await logging.error('package: sesi gagal dikembalikan setelah staf membatalkan pembelian — sapuan per jam mengulang', err, {
         resource: 'session',
@@ -126,6 +128,34 @@ async function releaseUnusedSessions(
     }
   }
   return failed;
+}
+
+/** Pembelian terbaru untuk jawaban; `fallback` bila gagal dibaca. Dipanggil setelah pembatalan tertulis, jadi tidak melempar. */
+async function reread(fallback: PurchaseRow): Promise<PurchaseRow> {
+  try {
+    return (await findPurchase(fallback.id)) ?? fallback;
+  } catch (err) {
+    await logging.error('package: pembelian yang baru dibatalkan staf gagal dibaca ulang', err, {
+      resource: 'package_purchase',
+      resourceId: fallback.id,
+    });
+    return fallback;
+  }
+}
+
+async function outcome(p: PurchaseRow, failed: number[], now: Date): Promise<StaffCancelOutcome> {
+  try {
+    return { purchase: await staffDetail(p, now), failedAppointmentIds: failed };
+  } catch (err) {
+    await logging.error('package: rincian pembelian yang baru dibatalkan staf gagal dibangun', err, {
+      resource: 'package_purchase',
+      resourceId: p.id,
+      metadata: { failedAppointmentIds: failed },
+    });
+    throw new PurchaseViewFailedError(
+      'Pembelian SUDAH dibatalkan, tetapi rinciannya gagal dimuat. Muat ulang halaman ini; pembatalan tidak perlu diulang.',
+    );
+  }
 }
 
 async function audit(actor: Actor, id: string, metadata: Record<string, unknown>): Promise<void> {
@@ -157,23 +187,41 @@ async function cancelActive(p: PurchaseRow, actor: Actor, reason: string, now: D
     refundStatus: res.purchase.refundStatus,
     failedAppointmentIds: failed,
   });
-  const fresh = (await findPurchase(p.id)) ?? res.purchase;
-  return { purchase: await staffDetail(fresh, now), failedAppointmentIds: failed };
+  return outcome(await reread(res.purchase), failed, now);
+}
+
+/** Pembelian pending setelah batal-tak-dibayar berhasil: cancelled, sesi scheduled-nya returned. */
+function releasedView(p: PurchaseRow, now: Date): PurchaseRow {
+  return {
+    ...p,
+    status: PURCHASE_STATUS.CANCELLED,
+    cancelReason: STAFF_CANCEL_REASON,
+    cancelledAt: now,
+    items: p.items.map((i) => ({
+      ...i,
+      sessions: i.sessions.map((s) =>
+        s.status === SESSION_QUOTA_STATUS.SCHEDULED ? { ...s, status: SESSION_QUOTA_STATUS.RETURNED, resolvedAt: now } : s,
+      ),
+    })),
+  };
 }
 
 async function cancelPending(p: PurchaseRow, actor: Actor, reason: string, now: Date): Promise<StaffCancelOutcome> {
   let cancelled: boolean;
+  // Dipakai bila pembacaan ulang gagal: pelepasan yang selesai tanpa galat berarti sesinya sudah returned.
+  let known = releasedView(p, now);
   try {
     cancelled = await cancelPurchaseIfUnpaid(p.id, STAFF_CANCEL_REASON, now);
   } catch (err) {
     // releaseSessions melempar SETELAH status cancelled tertulis: pembatalannya tetap terjadi.
-    const after = await findPurchase(p.id);
+    const after = await findPurchase(p.id).catch(() => null);
     if (after?.status !== PURCHASE_STATUS.CANCELLED) throw err;
     await logging.error('package: sebagian janji gagal dilepas saat staf membatalkan pembelian pending', err, {
       resource: 'package_purchase',
       resourceId: p.id,
     });
     cancelled = true;
+    known = after;
   }
 
   if (!cancelled) {
@@ -184,10 +232,10 @@ async function cancelPending(p: PurchaseRow, actor: Actor, reason: string, now: 
     throw NOT_CANCELLABLE;
   }
 
-  const fresh = (await findPurchase(p.id)) ?? p;
+  const fresh = await reread(known);
   const failed = scheduledOf(fresh).map((s) => Number(s.appointmentId));
   await audit(actor, p.id, { from: PURCHASE_STATUS.PENDING_PAYMENT, reason, refundAmount: null, failedAppointmentIds: failed });
-  return { purchase: await staffDetail(fresh, now), failedAppointmentIds: failed };
+  return outcome(fresh, failed, now);
 }
 
 export async function cancelPurchaseByStaff(

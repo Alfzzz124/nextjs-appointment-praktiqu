@@ -233,6 +233,19 @@ export async function resolveSession(sessionId: string, status: 'consumed' | 're
 }
 
 /**
+ * consumed → returned untuk sesi yang nilainya sudah direfund oleh batal staf. Hanya untuk kalah
+ * balapan: pemanggil lain membaca pembelian ini selagi masih active dan menandai sesinya consumed
+ * (aturan 24 jam) setelah refund dihitung.
+ */
+export async function returnRefundedSession(sessionId: string, at: Date): Promise<boolean> {
+  const { count } = await prisma.packagePurchaseSession.updateMany({
+    where: { id: sessionId, status: SESSION_QUOTA_STATUS.CONSUMED },
+    data: { status: SESSION_QUOTA_STATUS.RETURNED, resolvedAt: at },
+  });
+  return count === 1;
+}
+
+/**
  * Sesi scheduled yang janjinya butuh tindakan rekonsiliasi (CANCELLED, CHECK_OUT, atau PENDING).
  * Sesi BOOKED/CHECK_IN berumur panjang tidak ikut, supaya tidak memenuhi jendela `limit`
  * selamanya. Sesi pembelian cancelled ditangani sapuan khusus; janji yang hilang di KiviCare

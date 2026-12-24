@@ -9,7 +9,7 @@
  */
 import { Prisma } from '@prisma/client';
 import { DEFAULT_TIMEZONE } from '@/lib/time';
-import type { SessionQuotaStatus } from '@/repositories/package-purchases.repo';
+import type { STAFF_CANCEL_REASON, SessionQuotaStatus } from '@/repositories/package-purchases.repo';
 import type { SessionStatus } from '@/repositories/wp/sessions.repo';
 import type { ApprovalState } from '@/services/approval/store';
 import { minutesUntil } from '@/services/booking/booking-policy';
@@ -19,7 +19,10 @@ const CONSUMED: SessionQuotaStatus = 'consumed';
 const SCHEDULED: SessionQuotaStatus = 'scheduled';
 const CHECK_IN: SessionStatus = 'CHECK_IN';
 const CHECK_OUT: SessionStatus = 'CHECK_OUT';
+const BOOKED: SessionStatus = 'BOOKED';
 const AWAITING: ApprovalState = 'AWAITING';
+const APPROVED: ApprovalState = 'APPROVED';
+const STAFF: typeof STAFF_CANCEL_REASON = 'staff';
 
 export type StartRow = { slotDate: string | null; startTime: string | null; timezone: string };
 export type QuotaRow = StartRow & { status: SessionStatus };
@@ -42,12 +45,21 @@ export function sessionStarted(row: StartRow | undefined, now: Date): boolean {
 }
 
 /**
+ * Waktu batal staf untuk pembelian yang sudah lunas, atau null. Refundnya dihitung pada saat itu, jadi
+ * nasib sesinya diputuskan dengan sessionUsesQuota pada saat itu juga, bukan dengan batas 24 jam.
+ */
+export function staffRefundedAt(p: { cancelReason: string | null; purchasedAt: Date | null; cancelledAt: Date | null }): Date | null {
+  return p.cancelReason === STAFF && p.purchasedAt ? (p.cancelledAt ?? null) : null;
+}
+
+/**
  * Sesi yang tetap terpakai bila staf membatalkan pembelian pada `at`: tidak direfund dan janjinya tidak
  * dibatalkan. Yaitu sesi consumed, atau sesi scheduled yang
  *   - janjinya CHECK_IN / CHECK_OUT, berapa pun jamnya (sesinya nyata berjalan), atau
  *   - jam mulainya sudah lewat dan TIDAK sedang menunggu persetujuan psikolog.
  * Sesi scheduled lainnya dibatalkan, returned, dan direfund; termasuk yang lewat jam selagi AWAITING:
- * ia tidak pernah terkonfirmasi, jadi tidak pernah terjadi.
+ * ia tidak pernah terkonfirmasi, jadi tidak pernah terjadi. Catatan AWAITING diabaikan bila janjinya
+ * sudah BOOKED: ia dikonfirmasi dari dasbor KiviCare dan catatannya belum menyusul.
  */
 export function sessionUsesQuota(
   quotaStatus: string,
@@ -58,12 +70,14 @@ export function sessionUsesQuota(
   if (quotaStatus === CONSUMED) return true;
   if (quotaStatus !== SCHEDULED) return false;
   if (row?.status === CHECK_IN || row?.status === CHECK_OUT) return true;
-  return sessionStarted(row, at) && !awaitingApproval;
+  return sessionStarted(row, at) && !(awaitingApproval && row?.status !== BOOKED);
 }
 
 /**
  * Janji yang menunggu persetujuan psikolog pada `at`. Persetujuan yang diputuskan pada atau sesudah `at`
  * ikut: pembatalan paket sendiri menutupnya dengan waktu `at`, dan sapuan harus tetap mengenalinya.
+ * Kecuali APPROVED: sesi yang sudah lewat jam tidak bisa disetujui lagi di aplikasi, jadi itu catatan
+ * yang menyusul janji yang sudah BOOKED (settleExternal).
  */
 export function awaitingApprovalIds(
   approvals: Map<number, { state: string; decidedAt: Date | null }>,
@@ -71,7 +85,7 @@ export function awaitingApprovalIds(
 ): Set<number> {
   return new Set(
     [...approvals]
-      .filter(([, a]) => a.state === AWAITING || (a.decidedAt !== null && a.decidedAt.getTime() >= at.getTime()))
+      .filter(([, a]) => a.state === AWAITING || (a.state !== APPROVED && a.decidedAt !== null && a.decidedAt.getTime() >= at.getTime()))
       .map(([id]) => id),
   );
 }

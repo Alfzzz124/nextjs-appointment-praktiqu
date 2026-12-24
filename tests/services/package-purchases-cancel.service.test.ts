@@ -8,7 +8,7 @@ import { Prisma } from '@prisma/client';
 import type { Actor } from '@/lib/auth';
 import type { ServiceScope } from '@/services/service-catalog/scope';
 
-const repo = vi.hoisted(() => ({ findPurchase: vi.fn(), cancelActivePurchaseLocked: vi.fn(), resolveSession: vi.fn() }));
+const repo = vi.hoisted(() => ({ findPurchase: vi.fn(), cancelActivePurchaseLocked: vi.fn(), resolveSession: vi.fn(), returnRefundedSession: vi.fn() }));
 vi.mock('@/repositories/package-purchases.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/package-purchases.repo')>()), ...repo }));
 const sessions = vi.hoisted(() => ({ listSessionsByIds: vi.fn() }));
 vi.mock('@/repositories/wp/sessions.repo', async (orig) => ({
@@ -26,6 +26,7 @@ vi.mock('@/services/packages/staff-view', async (orig) => ({ ...(await orig<type
 const log = vi.hoisted(() => ({ audit: vi.fn(), logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
 
+import { PurchaseViewFailedError } from '@/services/packages/errors';
 import { cancelPurchaseByStaff } from '@/services/packages/staff-cancel.service';
 
 const NOW = new Date('2026-12-18T03:00:00Z'); // 10:00 WIB
@@ -123,6 +124,30 @@ describe('active', () => {
     expect(log.logging.audit).toHaveBeenCalled();
   });
 
+  it('sesi keburu diselesaikan pemanggil lain dari data lama: dipaksa returned karena sudah direfund', async () => {
+    repo.resolveSession.mockResolvedValue(false);
+    repo.returnRefundedSession.mockResolvedValue(true);
+    const out = await cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW);
+    expect(repo.returnRefundedSession).toHaveBeenCalledTimes(1);
+    expect(repo.returnRefundedSession).toHaveBeenCalledWith('s903', NOW);
+    expect(out.failedAppointmentIds).toEqual([]);
+  });
+
+  it('setelah commit, pembelian gagal dibaca ulang: memakai hasil batal berkunci, audit tetap ditulis', async () => {
+    repo.findPurchase.mockReset();
+    repo.findPurchase.mockResolvedValueOnce(purchase()).mockRejectedValue(new Error('db sibuk'));
+    const out = await cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW);
+    expect(out.purchase).toEqual({ id: PUR, status: 'cancelled' });
+    expect(log.logging.audit).toHaveBeenCalledTimes(1);
+  });
+
+  it('setelah commit, rincian gagal dibangun: PurchaseViewFailedError, dicatat, audit tetap ditulis', async () => {
+    view.staffDetail.mockRejectedValue(new Error('db sibuk'));
+    await expect(cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW)).rejects.toBeInstanceOf(PurchaseViewFailedError);
+    expect(log.logging.audit).toHaveBeenCalledTimes(1);
+    expect(log.logging.error).toHaveBeenCalled();
+  });
+
   it('setelah commit, janji gagal dibaca ulang: sesi yang belum mulai dilaporkan, audit tetap ditulis', async () => {
     sessions.listSessionsByIds.mockResolvedValueOnce(rows).mockRejectedValueOnce(new Error('db sibuk'));
     const out = await cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW);
@@ -157,6 +182,20 @@ describe('pending_payment', () => {
     expect(repo.cancelActivePurchaseLocked).not.toHaveBeenCalled();
     expect(log.logging.audit).toHaveBeenCalledWith('package_purchase.staff_cancelled', expect.objectContaining({ metadata: expect.objectContaining({ from: 'pending_payment', refundAmount: null }) }));
     expect(out.purchase).toEqual({ id: PUR, status: 'cancelled' });
+  });
+
+  it('setelah batal, pembelian gagal dibaca ulang atau rincian gagal dibangun: audit tetap ditulis, tidak pernah 500', async () => {
+    unpaid.cancelPurchaseIfUnpaid.mockResolvedValue(true);
+    repo.findPurchase.mockReset();
+    repo.findPurchase.mockResolvedValueOnce(purchase({ status: 'pending_payment' })).mockRejectedValueOnce(new Error('db sibuk'));
+    const out = await cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW);
+    expect(out).toEqual({ purchase: { id: PUR, status: 'cancelled' }, failedAppointmentIds: [] });
+    expect(log.logging.audit).toHaveBeenCalledTimes(1);
+
+    repo.findPurchase.mockResolvedValueOnce(purchase({ status: 'pending_payment' })).mockResolvedValue(purchase({ status: 'cancelled', items: [] }));
+    view.staffDetail.mockRejectedValue(new Error('db sibuk'));
+    await expect(cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW)).rejects.toBeInstanceOf(PurchaseViewFailedError);
+    expect(log.logging.audit).toHaveBeenCalledTimes(2);
   });
 
   it('pembayaran sedang berjalan: 409 payment_in_progress', async () => {
