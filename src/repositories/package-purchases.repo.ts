@@ -139,6 +139,25 @@ export async function listPurchasesForStaff(f: StaffPurchaseFilter): Promise<{ r
   return { rows, total };
 }
 
+/** Pembelian active milik satu klien dalam cakupan (Janji Manual). Urutan akhir diatur service. */
+export async function listActivePurchasesForPatient(
+  patientId: bigint,
+  scope: { clinicId?: bigint; doctorId?: bigint },
+  limit = 20,
+): Promise<PurchaseRow[]> {
+  return (await prisma.packagePurchase.findMany({
+    where: {
+      patientId,
+      status: PURCHASE_STATUS.ACTIVE,
+      ...(scope.clinicId !== undefined ? { clinicId: scope.clinicId } : {}),
+      ...(scope.doctorId !== undefined ? { doctorId: scope.doctorId } : {}),
+    },
+    include: INCLUDE,
+    orderBy: [{ expiresAt: 'asc' }, { createdAt: 'asc' }],
+    take: limit,
+  })) as PurchaseRow[];
+}
+
 /**
  * Waktu baris audit `action` untuk pembelian ini sejak `since`, naik. Batas kirim ulang tautan dihitung
  * dari sini (indeks log_entries (action, occurredAt)), supaya berlaku lintas worker Passenger.

@@ -308,3 +308,50 @@ describe('markPurchaseRefunded (spec 2026-12-18 §2)', () => {
     expect(log.logging.audit).toHaveBeenCalledWith('package_purchase.refund_done', expect.anything());
   });
 });
+
+describe('packageQuotaForClient (Janji Manual, spec 2026-12-18 §2, §6)', () => {
+  const quotaPurchase = (id: string, expiresAt: Date | null) => purchase({ id, expiresAt });
+
+  beforeEach(() => {
+    repo.listActivePurchasesForPatient.mockResolvedValue([
+      quotaPurchase('clbeli0000000000000000002', null),
+      quotaPurchase('clbeli0000000000000000001', new Date('2027-01-31T16:59:59.999Z')),
+    ]);
+  });
+
+  it('cakupan diteruskan; kedaluwarsa paling dulu di atas; item membawa sisa dan id layanan', async () => {
+    const out = await staff.packageQuotaForClient(522, scope(4n, null), NOW);
+    expect(repo.listActivePurchasesForPatient).toHaveBeenCalledWith(522n, { clinicId: 4n, doctorId: undefined });
+    expect(out.map((q) => q.purchaseId)).toEqual(['clbeli0000000000000000001', 'clbeli0000000000000000002']);
+    expect(out[0]).toEqual({
+      purchaseId: 'clbeli0000000000000000001',
+      packageName: 'Paket Terapi 4 Sesi',
+      professional: { id: 34, name: 'Dianda' },
+      clinicId: 4,
+      expiresAt: '2027-01-31T16:59:59.999Z',
+      lastDate: '2027-01-31',
+      items: [{ purchaseItemId: ITEM, mappingId: 502, serviceId: 3002, serviceName: 'Konseling Individu', durationMinutes: 60, quantity: 4, remaining: 1 }],
+    });
+    expect(out[1]).toMatchObject({ expiresAt: null, lastDate: '2027-02-16' });
+  });
+
+  it('psikolog: hanya pembelian miliknya', async () => {
+    await staff.packageQuotaForClient(522, scope(null, 34n), NOW);
+    expect(repo.listActivePurchasesForPatient).toHaveBeenCalledWith(522n, { clinicId: undefined, doctorId: 34n });
+  });
+
+  it('layanan nonaktif atau item tanpa sisa: pembelian tidak muncul', async () => {
+    services.findMappingsByIds.mockResolvedValue([{ id: 502n, serviceId: 3002n, doctorId: 34n, clinicId: 4n, isActive: false, optionOf: null }]);
+    expect(await staff.packageQuotaForClient(522, scope(null, null), NOW)).toEqual([]);
+  });
+
+  it('masa berlaku sudah lewat hari ini: tidak muncul', async () => {
+    repo.listActivePurchasesForPatient.mockResolvedValue([quotaPurchase('clbeli0000000000000000003', new Date('2026-12-16T16:59:59.999Z'))]);
+    expect(await staff.packageQuotaForClient(522, scope(null, null), NOW)).toEqual([]);
+  });
+
+  it('cakupan kosong: [] tanpa query', async () => {
+    expect(await staff.packageQuotaForClient(522, scope(null, null, true), NOW)).toEqual([]);
+    expect(repo.listActivePurchasesForPatient).not.toHaveBeenCalled();
+  });
+});

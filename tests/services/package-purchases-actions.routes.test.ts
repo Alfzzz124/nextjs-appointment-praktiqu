@@ -21,6 +21,7 @@ import { scopeForRequest } from '@/services/service-catalog/scope';
 import * as resend from '@/app/api/v1/package-purchases/[id]/resend-link/route';
 import * as cancel from '@/app/api/v1/package-purchases/[id]/cancel/route';
 import * as refundDone from '@/app/api/v1/package-purchases/[id]/refund-done/route';
+import * as quota from '@/app/api/v1/clients/[id]/package-quota/route';
 
 const PUR = 'clpembelian000000000000001';
 const SCOPE: ServiceScope = { clinicId: 4n, doctorId: null, empty: false };
@@ -154,5 +155,31 @@ describe('POST …/refund-done', () => {
     const res = await actionCall(refundDone.POST, 'CLINIC_ADMIN', { action: 'refund-done', body: {} });
     expect(res.status).toBe(403);
     expect(res.json.code).toBe('forbidden');
+  });
+});
+
+describe('GET /api/v1/clients/{id}/package-quota', () => {
+  const get = (role: Role | null, id: string) =>
+    callRoute(quota.GET, { method: 'GET', path: `/api/v1/clients/${id}/package-quota`, role, params: { id } });
+
+  it('tanpa Authorization: 401', async () => {
+    expect((await get(null, '522')).status).toBe(401);
+  });
+
+  it('id bukan angka positif: 400 invalid_client_id', async () => {
+    for (const id of ['abc', '0', '-3']) {
+      const res = await get('RECEPTIONIST', id);
+      expect(res.status).toBe(400);
+      expect(res.json.code).toBe('invalid_client_id');
+    }
+    expect(svc.packageQuotaForClient).not.toHaveBeenCalled();
+  });
+
+  it.each<Role>(['RECEPTIONIST', 'PROFESSIONAL', 'CLINIC_ADMIN'])('%s: 200 { data } dengan cakupan', async (role) => {
+    svc.packageQuotaForClient.mockResolvedValue([{ purchaseId: PUR }]);
+    const res = await get(role, '522');
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ data: [{ purchaseId: PUR }] });
+    expect(svc.packageQuotaForClient).toHaveBeenCalledWith(522, SCOPE);
   });
 });

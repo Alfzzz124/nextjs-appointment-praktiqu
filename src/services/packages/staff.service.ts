@@ -11,7 +11,9 @@ import { logging } from '@/lib/logging';
 import {
   PURCHASE_REFUND_STATUS,
   PURCHASE_STATUS,
+  SESSION_QUOTA_STATUS,
   findPurchase,
+  listActivePurchasesForPatient,
   listPurchaseAuditTimes,
   listPurchasesForStaff,
   markPurchaseRefundDone,
@@ -24,7 +26,13 @@ import { findPatientIdsMatching } from '@/repositories/wp/patients.repo';
 import type { ServiceScope } from '@/services/service-catalog/scope';
 import { ConfirmationEmailFailedError, PurchaseViewFailedError, ResendRateLimitedError, type PackageError } from './errors';
 import { inScope } from './service';
-import { staffDetail, staffRows, type StaffPurchaseDetail, type StaffPurchaseRow } from './staff-view';
+import { DEFAULT_TIMEZONE } from '@/lib/time';
+import { findDoctorById, type WpDoctor } from '@/repositories/wp/doctors.repo';
+import { findMappingsByIds } from '@/repositories/wp/services.repo';
+import { localDate } from '@/services/booking/booking-policy';
+import { lastSchedulableDate } from './policy';
+import { professionalNameOf } from './view';
+import { mappingUsable, staffDetail, staffRows, type StaffPurchaseDetail, type StaffPurchaseRow } from './staff-view';
 import type { StaffPurchaseListQuery } from './staff-validation';
 
 export const PURCHASE_NOT_FOUND: PackageError = {
@@ -185,4 +193,82 @@ export async function markPurchaseRefunded(
       'Refund SUDAH ditandai selesai, tetapi rinciannya gagal dimuat. Muat ulang halaman ini; refund tidak perlu ditandai lagi.',
     );
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Kuota klien untuk Janji Manual                                      */
+/* ------------------------------------------------------------------ */
+
+export type QuotaItem = {
+  purchaseItemId: string;
+  mappingId: number;
+  serviceId: number;
+  serviceName: string;
+  durationMinutes: number;
+  quantity: number;
+  remaining: number;
+};
+
+export type QuotaPurchase = {
+  purchaseId: string;
+  packageName: string;
+  professional: { id: number; name: string };
+  clinicId: number;
+  expiresAt: string | null;
+  lastDate: string;
+  items: QuotaItem[];
+};
+
+/**
+ * Pembelian active klien dalam cakupan staf yang masih bisa dijadwalkan: lastDate ≥ hari ini dan
+ * minimal satu item tersedia dengan sisa > 0 (spec 2026-12-18 §2). Kedaluwarsa paling dulu di atas,
+ * tanpa batas di akhir (§6). Daftar kosong = Janji Manual tanpa pilihan "Pakai kuota paket".
+ */
+export async function packageQuotaForClient(patientId: number, scope: ServiceScope, now: Date = new Date()): Promise<QuotaPurchase[]> {
+  if (scope.empty) return [];
+  const rows = await listActivePurchasesForPatient(BigInt(patientId), {
+    clinicId: scope.clinicId ?? undefined,
+    doctorId: scope.doctorId ?? undefined,
+  });
+  if (rows.length === 0) return [];
+
+  const mappingIds = [...new Set(rows.flatMap((p) => p.items.map((i) => i.mappingId.toString())))].map((s) => BigInt(s));
+  const mappings = new Map((await findMappingsByIds(mappingIds)).map((m) => [m.id.toString(), m] as const));
+  const doctors = new Map<string, WpDoctor | null>();
+  for (const id of [...new Set(rows.map((p) => p.doctorId.toString()))]) doctors.set(id, await findDoctorById(BigInt(id)));
+
+  const out: QuotaPurchase[] = [];
+  for (const p of rows) {
+    const doctor = doctors.get(p.doctorId.toString()) ?? null;
+    const tz = doctor?.timezone || DEFAULT_TIMEZONE;
+    const lastDate = lastSchedulableDate(now, p.expiresAt ? localDate(p.expiresAt, tz) : null, tz);
+    if (lastDate < localDate(now, tz)) continue;
+    const items = p.items.flatMap((i): QuotaItem[] => {
+      const m = mappings.get(i.mappingId.toString());
+      const remaining = i.quantity - i.sessions.filter((s) => s.status !== SESSION_QUOTA_STATUS.RETURNED).length;
+      if (remaining <= 0 || !mappingUsable(m, p)) return [];
+      return [
+        {
+          purchaseItemId: i.id,
+          mappingId: Number(i.mappingId),
+          serviceId: Number(m.serviceId),
+          serviceName: i.serviceName,
+          durationMinutes: i.durationMinutes,
+          quantity: i.quantity,
+          remaining,
+        },
+      ];
+    });
+    if (items.length === 0) continue;
+    out.push({
+      purchaseId: p.id,
+      packageName: p.packageName,
+      professional: { id: Number(p.doctorId), name: professionalNameOf(doctor) },
+      clinicId: Number(p.clinicId),
+      expiresAt: p.expiresAt ? p.expiresAt.toISOString() : null,
+      lastDate,
+      items,
+    });
+  }
+  return out.sort((a, b) => (a.expiresAt ?? '9999').localeCompare(b.expiresAt ?? '9999'));
 }
