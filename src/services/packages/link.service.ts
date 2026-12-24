@@ -67,13 +67,14 @@ const PAST_CUTOFF: PackageError = {
 };
 
 /**
- * Respons penjadwalan lewat tautan: tampilan pembelian + janji yang baru dibuat (spec 2026-12-18 §5b).
- * `client` hanya untuk server FE (penerbitan nomor register); FE tidak meneruskannya ke peramban.
+ * Respons penjadwalan lewat tautan: tampilan pembelian, plus data janji yang baru dibuat HANYA bila server
+ * FE memintanya (header X-Praktiqu-Register, spec 2026-12-18 §5b) untuk menerbitkan nomor register. FE
+ * lama meneruskan seluruh `data` ke peramban, jadi tanpa permintaan itu nama, email, dan token tidak keluar.
  */
 export type LinkScheduled = PurchaseView & {
-  appointmentId: number;
-  appointmentToken: string;
-  client: { name: string; email: string };
+  appointmentId?: number;
+  appointmentToken?: string;
+  client?: { name: string; email: string };
 };
 
 /** Nama dan email pasien pembelian. Tidak pernah melempar: sesinya sudah tercatat saat ini dipanggil. */
@@ -145,6 +146,7 @@ export async function scheduleFromLink(
   token: string,
   input: LinkSessionInput,
   now: Date = new Date(),
+  opts: { register?: boolean } = {},
 ): Promise<LinkScheduled> {
   const p = await purchaseForToken(token);
   if (!p) throw PURCHASE_NOT_FOUND;
@@ -257,12 +259,14 @@ export async function scheduleFromLink(
   }
 
   // Token janji temu yang sama dengan booking publik dan klien pembelian: server FE menerbitkan nomor register darinya.
-  const scheduled = { appointmentId: created.id, appointmentToken: signAppointmentToken(created.id), client: await clientOf(p) };
+  const register = opts.register
+    ? { appointmentId: created.id, appointmentToken: signAppointmentToken(created.id), client: await clientOf(p) }
+    : {};
   let cancelledMeanwhile = false;
   try {
     const fresh = (await findPurchase(p.id)) ?? p;
     cancelledMeanwhile = fresh.status === PURCHASE_STATUS.CANCELLED;
-    if (!cancelledMeanwhile) return { ...(await purchaseView(fresh, now)), ...scheduled };
+    if (!cancelledMeanwhile) return { ...(await purchaseView(fresh, now)), ...register };
   } catch (err) {
     await logging.error('package: membangun tampilan setelah menjadwalkan gagal', err, {
       resource: 'package_purchase',
@@ -273,7 +277,7 @@ export async function scheduleFromLink(
   // Admin membatalkan pembelian setelah sesi ini tercatat: pembatalan itu juga melepas sesi ini, jadi
   // klien tidak boleh diberi tahu "terjadwal".
   if (cancelledMeanwhile) throw NOT_ACTIVE;
-  return { ...scheduledFallbackView(p, item, created.id, input.date, start.slice(0, 5), now), ...scheduled };
+  return { ...scheduledFallbackView(p, item, created.id, input.date, start.slice(0, 5), now), ...register };
 }
 
 /** Jawaban sukses minimal bila tampilan penuh tidak bisa dibangun: sesi baru sudah tercatat. */

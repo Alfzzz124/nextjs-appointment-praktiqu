@@ -192,7 +192,13 @@ describe('createPackagePurchase', () => {
 });
 
 describe('token janji temu per sesi awal (spec 2026-12-18 §5b)', () => {
-  it('tiap sesi di respons checkout membawa appointmentToken; replay memberi token yang sama', async () => {
+  const rowWith = (origins: Array<[bigint, string]>) => ({
+    ...purchaseRow,
+    items: [{ ...purchaseRow.items[0], sessions: origins.map(([appointmentId, origin]) => ({ appointmentId, origin, status: 'scheduled' })) }],
+  });
+
+  it('tiap sesi checkout membawa appointmentToken; replay memberi token yang sama', async () => {
+    repo.findPurchase.mockResolvedValue(rowWith([[950n, 'checkout'], [951n, 'checkout']]));
     view.purchaseView.mockResolvedValue({
       id: purchaseRow.id, status: 'pending_payment', items: [],
       sessions: [
@@ -201,9 +207,23 @@ describe('token janji temu per sesi awal (spec 2026-12-18 §5b)', () => {
       ],
     });
     const a = (await purchaseCreatedView(purchaseRow.id, NOW))!;
-    expect(a.sessions.map((s) => [s.appointmentId, verifyAppointmentIdToken(s.appointmentToken)])).toEqual([[950, 950], [951, 951]]);
+    expect(a.sessions.map((s) => [s.appointmentId, verifyAppointmentIdToken(s.appointmentToken!)])).toEqual([[950, 950], [951, 951]]);
     expect(a.sessions[0]).toMatchObject({ purchaseItemId: 'it1', appointmentToken: signAppointmentToken(950) });
     const b = (await purchaseCreatedView(purchaseRow.id, NOW))!;
     expect(b.sessions.map((s) => s.appointmentToken)).toEqual(a.sessions.map((s) => s.appointmentToken));
+  });
+
+  it('replay terlambat: sesi dari tautan atau staf tidak mendapat token, dan origin tidak ikut keluar', async () => {
+    repo.findPurchase.mockResolvedValue(rowWith([[950n, 'checkout'], [951n, 'link'], [952n, 'staff']]));
+    view.purchaseView.mockResolvedValue({
+      id: purchaseRow.id, status: 'active', items: [],
+      sessions: [950, 951, 952].map((appointmentId) => ({ appointmentId, status: 'scheduled' })),
+    });
+    const out = (await purchaseCreatedView(purchaseRow.id, NOW))!;
+    expect(out.sessions).toEqual([
+      { appointmentId: 950, status: 'scheduled', appointmentToken: signAppointmentToken(950) },
+      { appointmentId: 951, status: 'scheduled' },
+      { appointmentId: 952, status: 'scheduled' },
+    ]);
   });
 });

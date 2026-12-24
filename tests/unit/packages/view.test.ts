@@ -25,5 +25,7 @@ describe('purchaseView', () => {
       new Date('2026-12-18T03:00:00Z'),
     );
     expect(v).toMatchObject({ professionalId: 34, professionalName: 'Dianda' });
+    // Dipakai GET tautan, batal, dan payment-status: data register tidak pernah ada di sini.
+    expect(JSON.stringify(v)).not.toMatch(/"client"|appointmentToken/);
   });
 });

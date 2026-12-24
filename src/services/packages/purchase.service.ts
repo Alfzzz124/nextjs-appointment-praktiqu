@@ -45,8 +45,11 @@ import { checkPackageSlot, hhmmss, plusMinutes, slotProblem } from './slots';
 import { schedulePackageUnpaidCancel } from './unpaid';
 import { purchaseView, type PurchaseSessionView, type PurchaseView } from './view';
 
-/** Sesi awal di respons checkout, dengan token janji temu untuk nomor register FE (spec 2026-12-18 §5b). */
-export type CreatedSessionView = PurchaseSessionView & { appointmentToken: string };
+/**
+ * Sesi di respons checkout. Hanya sesi awal (origin 'checkout') yang membawa token janji temu untuk nomor
+ * register FE (spec 2026-12-18 §5b).
+ */
+export type CreatedSessionView = PurchaseSessionView & { appointmentToken?: string };
 
 export type PurchaseCreated = Omit<PurchaseView, 'sessions'> & {
   sessions: CreatedSessionView[];
@@ -166,10 +169,16 @@ export async function purchaseCreatedView(purchaseId: string, now: Date = new Da
     priceUsd,
     await resolveClinicPaymentForDisplay(Number(purchase.clinicId)),
   );
+  // Replay Idempotency-Key bisa datang lama setelah sesi lain dijadwalkan lewat tautan atau staf.
+  const fromCheckout = new Set(
+    purchase.items.flatMap((i) => i.sessions).filter((s) => s.origin === 'checkout').map((s) => Number(s.appointmentId)),
+  );
   return {
     ...view,
     // Token deterministik (signAppointmentToken), jadi replay Idempotency-Key memberi token yang sama.
-    sessions: view.sessions.map((s) => ({ ...s, appointmentToken: signAppointmentToken(s.appointmentId) })),
+    sessions: view.sessions.map((s) =>
+      fromCheckout.has(s.appointmentId) ? { ...s, appointmentToken: signAppointmentToken(s.appointmentId) } : s,
+    ),
     paymentToken: signPackagePaymentToken(purchase.id),
     ...display,
   };
