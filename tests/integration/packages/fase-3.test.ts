@@ -14,7 +14,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
-import { insertPurchase, markRefundOwed, type PurchaseRow } from '@/repositories/package-purchases.repo';
+import { insertPurchase, markRefundOwed, recordSession, resolveSession, type PurchaseRow } from '@/repositories/package-purchases.repo';
 
 const { BASE, END } = idBlock('integration/packages/fase-3.test.ts');
 const D = BigInt(BASE + 1);
@@ -146,5 +146,23 @@ describe('markRefundOwed (fase 3)', () => {
     const row = await prisma.packagePurchase.findUniqueOrThrow({ where: { id: p.id } });
     expect(row.refundAmount?.toFixed(0)).toBe('1500000');
     expect(row.refundStatus).toBe('NEEDED');
+  });
+});
+
+describe('alokasi tanpa selisih (recordSession, spec 2026-12-18 §5.2)', () => {
+  it('penanggung sisa yang masih hidup tidak digandakan setelah sesi lain dikembalikan', async () => {
+    const p = await purchase([{ quantity: 2, allocatedAmount: '749999', allocatedLast: '750001' }]);
+    const item = p.items[0].id;
+    const rec = (appointmentId: number) =>
+      recordSession({ purchaseItemId: item, appointmentId, origin: 'link', openStatuses: ['pending_payment'] });
+    const a = await rec(BASE + 31);
+    const b = await rec(BASE + 32);
+    if (!a.ok || !b.ok) throw new Error('setup gagal');
+    expect([a.session.amount.toFixed(0), b.session.amount.toFixed(0)]).toEqual(['749999', '750001']);
+    await resolveSession(a.session.id, 'returned', new Date());
+    const c = await rec(BASE + 33);
+    expect(c.ok && c.session.amount.toFixed(0)).toBe('749999');
+    const live = await prisma.packagePurchaseSession.findMany({ where: { purchaseItemId: item, status: { not: 'returned' } } });
+    expect(live.reduce((s, x) => s.add(x.amount), new Prisma.Decimal(0)).toFixed(0)).toBe('1500000');
   });
 });

@@ -128,13 +128,16 @@ export async function recordSession(input: {
       if (!input.openStatuses.includes(status as PurchaseStatus)) return { ok: false, reason: 'purchase_not_open' } as const;
 
       const item = await tx.packagePurchaseItem.findUniqueOrThrow({ where: { id: input.purchaseItemId } });
-      const used = await tx.packagePurchaseSession.count({
+      // Sesi yang memakai kuota beserta nilainya: sessionAmount perlu tahu apakah penanggung sisa
+      // pembulatan masih hidup.
+      const live = await tx.packagePurchaseSession.findMany({
         where: {
           purchaseItemId: item.id,
           status: { in: [SESSION_QUOTA_STATUS.SCHEDULED, SESSION_QUOTA_STATUS.CONSUMED] },
         },
+        select: { amount: true },
       });
-      if (used >= item.quantity) return { ok: false, reason: 'quota_exhausted' } as const;
+      if (live.length >= item.quantity) return { ok: false, reason: 'quota_exhausted' } as const;
 
       const last = await tx.packagePurchaseItem.findFirst({
         where: { purchaseId },
@@ -146,7 +149,7 @@ export async function recordSession(input: {
           purchaseItemId: item.id,
           appointmentId: BigInt(input.appointmentId),
           status: SESSION_QUOTA_STATUS.SCHEDULED,
-          amount: sessionAmount(item, last?.id === item.id, used + 1),
+          amount: sessionAmount(item, last?.id === item.id, live.map((s) => s.amount)),
           origin: input.origin,
         },
       });

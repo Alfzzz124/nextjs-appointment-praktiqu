@@ -63,12 +63,72 @@ describe('satuan uang', () => {
 
 describe('sessionAmount', () => {
   const item = { quantity: 3, allocatedAmount: new Prisma.Decimal(404761), allocatedLast: new Prisma.Decimal(404764) };
-  it('sesi ke-quantity dari item terakhir menanggung sisa pembulatan', () => {
-    expect(sessionAmount(item, true, 3).toFixed(0)).toBe('404764');
-    expect(sessionAmount(item, true, 2).toFixed(0)).toBe('404761');
+  const biasa = (n: number) => Array.from({ length: n }, () => new Prisma.Decimal(404761));
+
+  it('sesi hidup ke-quantity dari item terakhir menanggung sisa pembulatan', () => {
+    expect(sessionAmount(item, true, biasa(2)).toFixed(0)).toBe('404764');
+    expect(sessionAmount(item, true, biasa(1)).toFixed(0)).toBe('404761');
   });
+
   it('item yang bukan terakhir selalu allocatedAmount', () => {
-    expect(sessionAmount(item, false, 3).toFixed(0)).toBe('404761');
+    expect(sessionAmount(item, false, biasa(2)).toFixed(0)).toBe('404761');
+  });
+
+  it('sisa pembulatan tidak diberikan dua kali: penanggungnya masih hidup', () => {
+    // A (biasa), B (biasa), C (penanggung sisa) terjadwal; A dikembalikan; D dijadwalkan.
+    const hidup = [new Prisma.Decimal(404761), new Prisma.Decimal(404764)];
+    expect(sessionAmount(item, true, hidup).toFixed(0)).toBe('404761');
+  });
+});
+
+/** PRNG kecil yang bisa diulang (mulberry32): kegagalan selalu bisa direproduksi dari seed-nya. */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe('sessionAmount — properti (spec 2026-12-18 §5.2)', () => {
+  it('500 pembelian acak × 80 langkah jadwal/kembali/pakai: Σ sesi hidup ≤ harga, dan = harga saat kuota penuh', () => {
+    for (let seed = 1; seed <= 500; seed++) {
+      const r = rng(seed);
+      const int = (lo: number, hi: number) => lo + Math.floor(r() * (hi - lo + 1));
+      const n = int(1, 4);
+      const inputs = Array.from({ length: n }, () => ({ quantity: int(1, 5), normalMinor: int(0, 3) * 150_000 + int(0, 99_999) }));
+      const total = int(1, 5_000_000);
+      const alloc = allocate(total, inputs);
+      const items = inputs.map((it, i) => ({
+        quantity: it.quantity,
+        allocatedAmount: new Prisma.Decimal(alloc[i].allocatedMinor),
+        allocatedLast: new Prisma.Decimal(alloc[i].allocatedLastMinor),
+      }));
+      type S = { item: number; amount: Prisma.Decimal; status: 'scheduled' | 'consumed' | 'returned' };
+      const sessions: S[] = [];
+      const live = (i: number) => sessions.filter((s) => s.item === i && s.status !== 'returned');
+      const sum = () =>
+        sessions.filter((s) => s.status !== 'returned').reduce((acc, s) => acc.add(s.amount), new Prisma.Decimal(0));
+      const schedule = (i: number) =>
+        sessions.push({ item: i, status: 'scheduled', amount: sessionAmount(items[i], i === n - 1, live(i).map((s) => s.amount)) });
+
+      for (let step = 0; step < 80; step++) {
+        const op = r();
+        if (op < 0.55) {
+          const i = int(0, n - 1);
+          if (live(i).length < items[i].quantity) schedule(i);
+        } else {
+          const open = sessions.filter((s) => s.status === 'scheduled');
+          if (open.length > 0) open[int(0, open.length - 1)].status = op < 0.8 ? 'returned' : 'consumed';
+        }
+        expect(sum().lte(total), `seed ${seed}, langkah ${step}`).toBe(true);
+      }
+      for (let i = 0; i < n; i++) while (live(i).length < items[i].quantity) schedule(i);
+      expect(sum().toNumber(), `seed ${seed}: kuota penuh`).toBe(total);
+    }
   });
 });
 
