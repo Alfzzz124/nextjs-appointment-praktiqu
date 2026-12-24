@@ -1,0 +1,150 @@
+// tests/integration/packages/fase-3.test.ts
+/**
+ * Paket sesi fase 3 di MySQL uji: SQL fase 3 dan backfill, penanda refund, alokasi tanpa selisih,
+ * klaim pembayaran bersamaan, daftar staf beserta cakupannya, pembatalan staf yang berbarengan
+ * dengan penjadwalan, dan kueri kandidat rekonsiliasi. Bagian-bagiannya ditambahkan Task 1, 2,
+ * 5, 6, 8, dan 12.
+ *
+ * Spec: docs/superpowers/specs/2026-12-18-paket-sesi-fase-3-design.md §1, §3, §5, §6, §7
+ */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Prisma } from '@prisma/client';
+import { prisma } from '@/lib/db';
+import { assertTestDb } from '../../billing/fixtures';
+import { idBlock } from '../../helpers/id-blocks';
+import { insertPurchase, markRefundOwed, type PurchaseRow } from '@/repositories/package-purchases.repo';
+
+const { BASE, END } = idBlock('integration/packages/fase-3.test.ts');
+const D = BigInt(BASE + 1);
+const C = BigInt(BASE + 2);
+const PATIENT = BigInt(BASE + 20);
+
+async function wipe() {
+  assertTestDb();
+  const ids = (
+    await prisma.packagePurchase.findMany({ where: { doctorId: { gte: BigInt(BASE), lt: BigInt(END) } }, select: { id: true } })
+  ).map((p) => p.id);
+  for (const id of ids) {
+    await prisma.bookingIdempotencyKey.deleteMany({ where: { key: { startsWith: `paket-bayar:${id}` } } });
+    await prisma.bookingIdempotencyKey.deleteMany({ where: { key: { startsWith: `paket-staf:${id}:` } } });
+  }
+  await prisma.$executeRawUnsafe('DELETE FROM wp_kc_appointments WHERE doctor_id >= ? AND doctor_id < ?', BASE, END);
+  await prisma.paymentOrder.deleteMany({ where: { wcOrderId: { gte: BASE, lt: END } } });
+  await prisma.packagePurchase.deleteMany({ where: { doctorId: { gte: BigInt(BASE), lt: BigInt(END) } } });
+  await prisma.servicePackage.deleteMany({ where: { doctorId: { gte: BigInt(BASE), lt: BigInt(END) } } });
+  await prisma.kcUserMeta.deleteMany({ where: { userId: { gte: BigInt(BASE), lt: BigInt(END) } } });
+  await prisma.kcUser.deleteMany({ where: { id: { gte: BigInt(BASE), lt: BigInt(END) } } });
+}
+
+let packageId = '';
+
+beforeAll(async () => {
+  await wipe();
+  const pkg = await prisma.servicePackage.create({
+    data: { doctorId: D, clinicId: C, name: 'Paket Uji Fase 3', description: null, price: 1500000, priceUsd: null, validityDays: 90, createdBy: 'paket-uji-3' },
+  });
+  packageId = pkg.id;
+});
+afterAll(wipe);
+
+type ItemSeed = { quantity: number; allocatedAmount: string; allocatedLast: string };
+
+async function purchase(
+  items: ItemSeed[] = [{ quantity: 2, allocatedAmount: '750000', allocatedLast: '750000' }],
+  over: { doctorId?: bigint; clinicId?: bigint; patientId?: bigint } = {},
+): Promise<PurchaseRow> {
+  return insertPurchase(
+    {
+      packageId,
+      patientId: over.patientId ?? PATIENT,
+      doctorId: over.doctorId ?? D,
+      clinicId: over.clinicId ?? C,
+      packageName: 'Paket Uji Fase 3',
+      price: 1500000,
+      priceUsd: null,
+      currency: 'IDR',
+      validityDays: 90,
+    },
+    items.map((it, i) => ({
+      mappingId: BigInt(BASE + 100 + i),
+      serviceId: BigInt(BASE + 200 + i),
+      serviceName: `Layanan ${i}`,
+      durationMinutes: 60,
+      quantity: it.quantity,
+      normalPrice: new Prisma.Decimal(it.allocatedAmount),
+      allocatedAmount: new Prisma.Decimal(it.allocatedAmount),
+      allocatedLast: new Prisma.Decimal(it.allocatedLast),
+      sortOrder: i,
+    })),
+  );
+}
+
+/** Klien WP dengan kapabilitas kiviCare_patient (dibaca findPatientsByIds / findPatientIdsMatching). */
+async function seedWpPatient(id: number, name: string, email: string) {
+  await prisma.kcUser.create({
+    data: { id: BigInt(id), userLogin: `paket3-${id}`, userEmail: email, displayName: name, userRegistered: new Date() },
+  });
+  await prisma.kcUserMeta.createMany({
+    data: [
+      { userId: BigInt(id), metaKey: 'wp_capabilities', metaValue: 'a:1:{s:16:"kiviCare_patient";b:1;}' },
+      { userId: BigInt(id), metaKey: 'first_name', metaValue: name.split(' ')[0] },
+      { userId: BigInt(id), metaKey: 'last_name', metaValue: name.split(' ').slice(1).join(' ') },
+    ],
+  });
+}
+
+describe('SQL fase 3', () => {
+  it('enam kolom baru di package_purchases dengan tipe yang benar', async () => {
+    const cols = await prisma.$queryRawUnsafe<Array<{ COLUMN_NAME: string; COLUMN_TYPE: string; IS_NULLABLE: string; COLUMN_DEFAULT: string | null }>>(
+      `SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'package_purchases'
+          AND COLUMN_NAME IN ('refundStatus','refundNote','refundedAt','refundClosedBy','reminder14SentAt','reminder3SentAt')`,
+    );
+    const by = Object.fromEntries(cols.map((c) => [c.COLUMN_NAME, c]));
+    expect(Object.keys(by).sort()).toEqual(['refundClosedBy', 'refundNote', 'refundStatus', 'refundedAt', 'reminder14SentAt', 'reminder3SentAt']);
+    expect(by.refundStatus).toMatchObject({ COLUMN_TYPE: 'varchar(10)', IS_NULLABLE: 'NO', COLUMN_DEFAULT: 'NONE' });
+    expect(by.refundNote).toMatchObject({ COLUMN_TYPE: 'varchar(500)', IS_NULLABLE: 'YES' });
+    expect(by.refundedAt).toMatchObject({ COLUMN_TYPE: 'datetime(3)', IS_NULLABLE: 'YES' });
+    expect(by.refundClosedBy.COLUMN_TYPE).toMatch(/^bigint(\(20\))? unsigned$/);
+    expect(by.refundClosedBy.IS_NULLABLE).toBe('YES');
+    expect(by.reminder14SentAt).toMatchObject({ COLUMN_TYPE: 'datetime(3)', IS_NULLABLE: 'YES' });
+    expect(by.reminder3SentAt).toMatchObject({ COLUMN_TYPE: 'datetime(3)', IS_NULLABLE: 'YES' });
+  });
+
+  it('indeks refundStatus ada', async () => {
+    const idx = await prisma.$queryRawUnsafe<Array<{ INDEX_NAME: string }>>(
+      `SELECT INDEX_NAME FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'package_purchases' AND INDEX_NAME = 'package_purchases_refundStatus_idx'`,
+    );
+    expect(idx.length).toBeGreaterThan(0);
+  });
+
+  it('backfill: refundAmount terisi dan refundStatus NONE → NEEDED; yang lain tidak berubah', async () => {
+    const owed = await purchase();
+    await prisma.packagePurchase.update({
+      where: { id: owed.id },
+      data: { status: 'cancelled', refundAmount: new Prisma.Decimal(1500000), refundStatus: 'NONE' },
+    });
+    const clean = await purchase();
+    const backfill = readFileSync(resolve(process.cwd(), 'prisma/manual/2026-12-18-paket-sesi-fase-3.sql'), 'utf8')
+      .split('\n')
+      .find((l) => l.startsWith('UPDATE'));
+    expect(backfill).toBeDefined();
+    await prisma.$executeRawUnsafe(backfill!.replace(/;\s*$/, ''));
+    expect((await prisma.packagePurchase.findUniqueOrThrow({ where: { id: owed.id } })).refundStatus).toBe('NEEDED');
+    expect((await prisma.packagePurchase.findUniqueOrThrow({ where: { id: clean.id } })).refundStatus).toBe('NONE');
+  });
+});
+
+describe('markRefundOwed (fase 3)', () => {
+  it('mengisi refundAmount dan refundStatus NEEDED, sekali saja', async () => {
+    const p = await purchase();
+    expect(await markRefundOwed(p.id, new Prisma.Decimal(1500000))).toBe(true);
+    expect(await markRefundOwed(p.id, new Prisma.Decimal(1))).toBe(false);
+    const row = await prisma.packagePurchase.findUniqueOrThrow({ where: { id: p.id } });
+    expect(row.refundAmount?.toFixed(0)).toBe('1500000');
+    expect(row.refundStatus).toBe('NEEDED');
+  });
+});

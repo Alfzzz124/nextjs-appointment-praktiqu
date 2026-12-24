@@ -2167,6 +2167,16 @@ model PackagePurchase {
   scheduleTokenHash String    @unique @db.Char(64)
   refundAmount      Decimal?  @db.Decimal(12, 2)
   confirmationSentAt DateTime?
+  /// Fase 3: NONE | NEEDED | DONE. NEEDED diisi markRefundOwed (dibayar setelah batal) dan batal staf.
+  refundStatus      String    @default("NONE") @db.VarChar(10)
+  /// Catatan admin saat menandai refund selesai.
+  refundNote        String?   @db.VarChar(500)
+  refundedAt        DateTime?
+  /// wp user id admin yang menandai refund selesai.
+  refundClosedBy    BigInt?   @db.UnsignedBigInt
+  /// Pengingat masa berlaku H-14 / H-3 terkirim (diisi SETELAH kirim berhasil).
+  reminder14SentAt  DateTime?
+  reminder3SentAt   DateTime?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
@@ -2177,6 +2187,7 @@ model PackagePurchase {
   @@index([patientId])
   @@index([doctorId, status])
   @@index([status, expiresAt])
+  @@index([refundStatus])
   @@map("package_purchases")
 }
 

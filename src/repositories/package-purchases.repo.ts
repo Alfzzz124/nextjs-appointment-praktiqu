@@ -33,6 +33,9 @@ export const SESSION_QUOTA_STATUS = { SCHEDULED: 'scheduled', CONSUMED: 'consume
 export type SessionQuotaStatus = (typeof SESSION_QUOTA_STATUS)[keyof typeof SESSION_QUOTA_STATUS];
 export type SessionOrigin = 'checkout' | 'link' | 'staff';
 
+export const PURCHASE_REFUND_STATUS = { NONE: 'NONE', NEEDED: 'NEEDED', DONE: 'DONE' } as const;
+export type PurchaseRefundStatus = (typeof PURCHASE_REFUND_STATUS)[keyof typeof PURCHASE_REFUND_STATUS];
+
 export type PurchaseItemRow = PackagePurchaseItem & { sessions: PackagePurchaseSession[] };
 export type PurchaseRow = PackagePurchase & { items: PurchaseItemRow[] };
 export type SessionLinkRow = PackagePurchaseSession & { purchaseItem: PackagePurchaseItem & { purchase: PackagePurchase } };
@@ -263,11 +266,15 @@ export async function cancelPendingPurchase(id: string, reason: string, at: Date
   return count === 1;
 }
 
-/** Refund ditandai sekali: replay webhook tidak menimpa atau menyurati lagi. */
+/**
+ * Refund ditandai sekali: replay webhook tidak menimpa atau menyurati lagi. Fase 3: refundAmount dan
+ * refundStatus NEEDED ditulis bersama (spec 2026-12-18 §1). Batal staf selalu mengisi refundAmount
+ * (juga 0), jadi pembelian yang dibatalkan staf tidak pernah tertimpa harga penuh di sini.
+ */
 export async function markRefundOwed(id: string, amount: Prisma.Decimal): Promise<boolean> {
   const { count } = await prisma.packagePurchase.updateMany({
     where: { id, refundAmount: null },
-    data: { refundAmount: amount },
+    data: { refundAmount: amount, refundStatus: PURCHASE_REFUND_STATUS.NEEDED },
   });
   return count === 1;
 }
