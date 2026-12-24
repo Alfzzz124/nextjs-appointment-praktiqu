@@ -307,7 +307,7 @@ import {
 import { resolveClinicPayment } from '@/services/payments/clinic-payment.service';
 import { recordPaidAfterCancel } from '@/services/payments/paid-after-cancel';
 import { scheduleTokenFor, signPackagePaymentToken } from '@/lib/public/package-token';
-import { findPurchase } from '@/repositories/package-purchases.repo';
+import { claimPackagePayment, findPurchase, releasePackagePaymentClaim } from '@/repositories/package-purchases.repo';
 import { formatUsd } from '@/repositories/wp/usd-price-marker';
 import { applyPaidSideEffectsPackage } from '@/services/packages/paid.service';
 import { cancelPurchaseIfUnpaid } from '@/services/packages/unpaid';
@@ -911,64 +911,83 @@ export async function getPaymentOrderByPurchase(purchaseId: string): Promise<Pay
  * Satu order WooCommerce untuk satu pembelian paket: satu baris bernama paket, tanpa pajak.
  * Pemilihan metode dan dolar sama dengan initiatePublicPayment: pembelian USD ditagih tepat
  * harga dolarnya; rupiahnya diturunkan dari kurs saat ini.
+ *
+ * Dua permintaan bersamaan (spec 2026-12-18 §5.1): klaim di bawah kunci baris pembelian
+ * (claimPackagePayment) membiarkan satu saja lewat; yang kalah mendapat PaymentAlreadyInitiatedError.
+ * Order WooCommerce dibuat di luar transaksi. Klaim dilepas setelah baris payment_orders tercatat
+ * (order pending itu yang menahan pembukaan berikutnya) atau setelah gagal (supaya kiriman ulang bisa).
  */
 export async function initiatePackagePayment(
   purchaseId: string,
   method: PaymentMethod = 'xendit',
+  now: Date = new Date(),
 ): Promise<{ checkoutUrl: string; chargedAmount: number; chargedCurrency: string }> {
   const purchase = await findPurchase(purchaseId);
   if (!purchase) throw new PurchaseNotFoundError();
   if (purchase.status !== 'pending_payment') throw new PurchaseNotPendingError();
 
-  const existing = await getPaymentOrderByPurchase(purchaseId);
-  if (existing && (existing.status === 'pending' || existing.status === 'paid')) throw new PaymentAlreadyInitiatedError();
+  const claim = await claimPackagePayment(purchaseId, now);
+  if ('reason' in claim) {
+    if (claim.reason === 'not_found') throw new PurchaseNotFoundError();
+    if (claim.reason === 'not_pending') throw new PurchaseNotPendingError();
+    throw new PaymentAlreadyInitiatedError();
+  }
 
-  const clinicId = Number(purchase.clinicId);
-  const priceUsd = purchase.currency === 'USD' && purchase.priceUsd !== null ? formatUsd(purchase.priceUsd) : null;
-  const settings = method !== 'xendit' || priceUsd !== null ? await resolveClinicPayment(clinicId) : null;
-  const price =
-    priceUsd !== null && settings?.rate != null ? idrFromUsd(new Prisma.Decimal(priceUsd), settings.rate) : purchase.price;
-  const items: PaymentLineItem[] = [{ name: purchase.packageName, price, ...(priceUsd ? { priceUsd } : {}) }];
-  const taxes: PaymentTaxLine[] = [];
-  const usd: UsdCharge | null = method === 'xendit' || settings === null ? null : gateUsdCharge(items, taxes, settings);
+  try {
+    const clinicId = Number(purchase.clinicId);
+    const priceUsd = purchase.currency === 'USD' && purchase.priceUsd !== null ? formatUsd(purchase.priceUsd) : null;
+    const settings = method !== 'xendit' || priceUsd !== null ? await resolveClinicPayment(clinicId) : null;
+    const price =
+      priceUsd !== null && settings?.rate != null ? idrFromUsd(new Prisma.Decimal(priceUsd), settings.rate) : purchase.price;
+    const items: PaymentLineItem[] = [{ name: purchase.packageName, price, ...(priceUsd ? { priceUsd } : {}) }];
+    const taxes: PaymentTaxLine[] = [];
+    const usd: UsdCharge | null = method === 'xendit' || settings === null ? null : gateUsdCharge(items, taxes, settings);
 
-  const contact = await findWpUserContact(Number(purchase.patientId));
-  const token = signPackagePaymentToken(purchaseId);
-  const wcOrder = await createWcOrder({
-    source: 'package',
-    packagePurchaseId: purchaseId,
-    customerName: contact?.name || 'Klien',
-    customerEmail: contact?.email ?? '',
-    items,
-    taxes,
-    returnUrl: `${getPublicAppUrl()}/book/paket/success?pt=${token}`,
-    cancelUrl: `${getPublicAppUrl()}/book/paket/cancel?pt=${token}`,
-    method,
-    ...(usd ? { charge: usd.charge } : {}),
-  });
-  if (usd) await assertChargedAsQuoted(wcOrder, usd.quote);
+    const contact = await findWpUserContact(Number(purchase.patientId));
+    const token = signPackagePaymentToken(purchaseId, now);
+    const wcOrder = await createWcOrder({
+      source: 'package',
+      packagePurchaseId: purchaseId,
+      customerName: contact?.name || 'Klien',
+      customerEmail: contact?.email ?? '',
+      items,
+      taxes,
+      returnUrl: `${getPublicAppUrl()}/book/paket/success?pt=${token}`,
+      cancelUrl: `${getPublicAppUrl()}/book/paket/cancel?pt=${token}`,
+      method,
+      ...(usd ? { charge: usd.charge } : {}),
+    });
+    if (usd) await assertChargedAsQuoted(wcOrder, usd.quote);
 
-  await createPaymentOrder({
-    source: 'package',
-    packagePurchaseId: purchaseId,
-    wcOrderId: wcOrder.orderId,
-    expectedAmount: usd ? usd.quote.expectedIdr : price,
-    gateway: method,
-    chargedAmount: wcOrder.chargedAmount,
-    chargedCurrency: wcOrder.chargedCurrency,
-    fxRate: usd ? Number(usd.quote.effectiveFxRate) : wcOrder.fxRate,
-  });
-  await jobs.enqueue({
-    hook: 'praktiqu_payment_auto_cancel',
-    runAt: new Date(Date.now() + AUTO_CANCEL_MS),
-    args: { wcOrderId: wcOrder.orderId },
-  });
+    await createPaymentOrder({
+      source: 'package',
+      packagePurchaseId: purchaseId,
+      wcOrderId: wcOrder.orderId,
+      expectedAmount: usd ? usd.quote.expectedIdr : price,
+      gateway: method,
+      chargedAmount: wcOrder.chargedAmount,
+      chargedCurrency: wcOrder.chargedCurrency,
+      fxRate: usd ? Number(usd.quote.effectiveFxRate) : wcOrder.fxRate,
+    });
+    await jobs.enqueue({
+      hook: 'praktiqu_payment_auto_cancel',
+      runAt: new Date(Date.now() + AUTO_CANCEL_MS),
+      args: { wcOrderId: wcOrder.orderId },
+    });
 
-  return {
-    checkoutUrl: wcOrder.checkoutUrl,
-    chargedAmount: wcOrder.chargedAmount ?? price,
-    chargedCurrency: wcOrder.chargedCurrency,
-  };
+    return {
+      checkoutUrl: wcOrder.checkoutUrl,
+      chargedAmount: wcOrder.chargedAmount ?? price,
+      chargedCurrency: wcOrder.chargedCurrency,
+    };
+  } finally {
+    await releasePackagePaymentClaim(claim.key).catch((err) =>
+      logging.error('package: klaim checkout gagal dilepas (basi sendiri setelah 2 menit)', err, {
+        resource: 'package_purchase',
+        resourceId: purchaseId,
+      }),
+    );
+  }
 }
 
 export interface PackagePaymentStatusView extends PaymentStatusView {

@@ -9,12 +9,26 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
-import { insertPurchase, markRefundOwed, recordSession, resolveSession, type PurchaseRow } from '@/repositories/package-purchases.repo';
+import {
+  claimPackagePayment,
+  insertPurchase,
+  markRefundOwed,
+  recordSession,
+  releasePackagePaymentClaim,
+  resolveSession,
+  type PurchaseRow,
+} from '@/repositories/package-purchases.repo';
+import { PaymentAlreadyInitiatedError, initiatePackagePayment } from '@/services/payments/payment.service';
+
+// Hanya rute WooCommerce dan Action Scheduler yang dipalsukan; DB-nya asli.
+const wp = vi.hoisted(() => ({ createWcOrder: vi.fn() }));
+vi.mock('@/lib/wp-endpoint', async (orig) => ({ ...(await orig<typeof import('@/lib/wp-endpoint')>()), ...wp }));
+vi.mock('@/lib/jobs/client', () => ({ jobs: { enqueue: vi.fn(), cancel: vi.fn() } }));
 
 const { BASE, END } = idBlock('integration/packages/fase-3.test.ts');
 const D = BigInt(BASE + 1);
@@ -164,5 +178,36 @@ describe('alokasi tanpa selisih (recordSession, spec 2026-12-18 §5.2)', () => {
     expect(c.ok && c.session.amount.toFixed(0)).toBe('749999');
     const live = await prisma.packagePurchaseSession.findMany({ where: { purchaseItemId: item, status: { not: 'returned' } } });
     expect(live.reduce((s, x) => s.add(x.amount), new Prisma.Decimal(0)).toFixed(0)).toBe('1500000');
+  });
+});
+
+describe('inisiasi pembayaran bersamaan (spec 2026-12-18 §5.1)', () => {
+  it('dua permintaan serentak: satu order WooCommerce; yang kalah PaymentAlreadyInitiatedError', async () => {
+    process.env.APP_PUBLIC_URL = 'https://fe.test';
+    const p = await purchase();
+    let n = 0;
+    wp.createWcOrder.mockReset();
+    wp.createWcOrder.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+      n += 1;
+      return { orderId: BASE + 500 + n, checkoutUrl: `https://pay.test/${n}`, chargedAmount: 1500000, chargedCurrency: 'IDR', fxRate: null };
+    });
+    const results = await Promise.allSettled([initiatePackagePayment(p.id, 'xendit'), initiatePackagePayment(p.id, 'xendit')]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(lost.reason).toBeInstanceOf(PaymentAlreadyInitiatedError);
+    expect(wp.createWcOrder).toHaveBeenCalledTimes(1);
+    expect(await prisma.paymentOrder.count({ where: { packagePurchaseId: p.id } })).toBe(1);
+    expect(await prisma.bookingIdempotencyKey.count({ where: { key: `paket-bayar:${p.id}` } })).toBe(0);
+  });
+
+  it('klaim segar menolak; klaim basi (proses mati) diambil alih', async () => {
+    const p = await purchase();
+    const t0 = new Date();
+    expect(await claimPackagePayment(p.id, t0)).toEqual({ ok: true, key: `paket-bayar:${p.id}` });
+    expect(await claimPackagePayment(p.id, new Date(t0.getTime() + 60_000))).toEqual({ ok: false, reason: 'already_initiated' });
+    expect(await claimPackagePayment(p.id, new Date(t0.getTime() + 3 * 60_000))).toEqual({ ok: true, key: `paket-bayar:${p.id}` });
+    await releasePackagePaymentClaim(`paket-bayar:${p.id}`);
+    expect(await claimPackagePayment('clbelumpernahada000000001', t0)).toEqual({ ok: false, reason: 'not_found' });
   });
 });

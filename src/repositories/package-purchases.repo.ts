@@ -299,6 +299,57 @@ export async function findPaidOrderForPurchase(purchaseId: string): Promise<Paym
   });
 }
 
+/** Klaim pembukaan checkout paket dianggap masih berjalan selama ini (pola IN_PROGRESS_STALE_MS). */
+export const PAYMENT_CLAIM_STALE_MS = 2 * 60_000;
+const PAYMENT_CLAIM_FINGERPRINT = '0'.repeat(64);
+
+export function paymentClaimKey(purchaseId: string): string {
+  return `paket-bayar:${purchaseId}`;
+}
+
+export type PaymentClaim =
+  | { ok: true; key: string }
+  | { ok: false; reason: 'not_found' | 'not_pending' | 'already_initiated' };
+
+/**
+ * Satu pembukaan checkout per pembelian (spec 2026-12-18 §5.1). Baris pembelian dikunci FOR UPDATE;
+ * di bawah kunci itu klaim lalu order pending/paid diperiksa, dan klaim ditulis sebagai baris
+ * booking_idempotency_keys `paket-bayar:<id>`. Klaim HARUS dibaca sebelum order: pemenang mencatat
+ * order lalu melepas klaim tanpa memegang kunci ini, jadi klaim yang sudah hilang menjamin ordernya
+ * sudah terlihat oleh pembacaan sesudahnya (urutan sebaliknya bisa melewatkan keduanya).
+ * Klaim bukan baris payment_orders: wcOrderId di sana NOT NULL dan unik, padahal order WooCommerce baru dibuat SESUDAH transaksi ini, di luar kunci.
+ * package_purchases dan payment_orders dibaca dengan dua query (kolase berbeda, JOIN mentah galat 1267).
+ * Hanya klien `tx` di dalam transaksi.
+ */
+export async function claimPackagePayment(purchaseId: string, now: Date): Promise<PaymentClaim> {
+  const key = paymentClaimKey(purchaseId);
+  return prisma.$transaction(
+    async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ status: string }>>`
+        SELECT status FROM package_purchases WHERE id = ${purchaseId} FOR UPDATE`;
+      if (locked.length === 0) return { ok: false, reason: 'not_found' } as const;
+      if (locked[0].status !== PURCHASE_STATUS.PENDING_PAYMENT) return { ok: false, reason: 'not_pending' } as const;
+      const held = await tx.bookingIdempotencyKey.findUnique({ where: { key } });
+      if (held && held.createdAt.getTime() > now.getTime() - PAYMENT_CLAIM_STALE_MS) {
+        return { ok: false, reason: 'already_initiated' } as const;
+      }
+      const live = await tx.paymentOrder.findFirst({
+        where: { packagePurchaseId: purchaseId, status: { in: ['pending', 'paid'] } },
+        select: { id: true },
+      });
+      if (live) return { ok: false, reason: 'already_initiated' } as const;
+      if (held) await tx.bookingIdempotencyKey.update({ where: { key }, data: { createdAt: now } });
+      else await tx.bookingIdempotencyKey.create({ data: { key, fingerprint: PAYMENT_CLAIM_FINGERPRINT, createdAt: now } });
+      return { ok: true, key } as const;
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+  );
+}
+
+export async function releasePackagePaymentClaim(key: string): Promise<void> {
+  await prisma.bookingIdempotencyKey.deleteMany({ where: { key } });
+}
+
 /** Email konfirmasi dicatat terkirim sekali; update bersyarat supaya dua proses tidak saling menimpa. */
 export async function markConfirmationSent(purchaseId: string, at: Date): Promise<boolean> {
   const { count } = await prisma.packagePurchase.updateMany({
