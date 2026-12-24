@@ -5,7 +5,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Prisma } from '@prisma/client';
-import { scheduleTokenFor, signPackagePaymentToken } from '@/lib/public/package-token';
+import { scheduleTokenFor, verifyPackagePaymentToken } from '@/lib/public/package-token';
 import { notInternational, type ClinicPaymentSettings } from '@/services/payments/intl-pricing';
 
 const db = vi.hoisted(() => ({ paymentOrder: { create: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() } }));
@@ -67,7 +67,6 @@ beforeEach(() => {
 describe('initiatePackagePayment', () => {
   it('Xendit: satu baris bernama paket tanpa pajak, source package, kembali ke /book/paket', async () => {
     const res = await initiatePackagePayment(PUR, 'xendit');
-    const token = signPackagePaymentToken(PUR);
     expect(wp.createWcOrder).toHaveBeenCalledWith(expect.objectContaining({
       source: 'package',
       packagePurchaseId: PUR,
@@ -75,9 +74,13 @@ describe('initiatePackagePayment', () => {
       items: [{ name: 'Paket Terapi 4 Sesi', price: 1_500_000 }],
       taxes: [],
       method: 'xendit',
-      returnUrl: `https://fe.test/book/paket/success?pt=${token}`,
-      cancelUrl: `https://fe.test/book/paket/cancel?pt=${token}`,
     }));
+    // Token membawa waktu terbit, jadi dibaca balik, bukan dibandingkan dengan token yang ditandatangani ulang.
+    const arg = wp.createWcOrder.mock.calls[0][0] as { returnUrl: string; cancelUrl: string };
+    const pt = new URL(arg.returnUrl).searchParams.get('pt')!;
+    expect(arg.returnUrl).toBe(`https://fe.test/book/paket/success?pt=${pt}`);
+    expect(arg.cancelUrl).toBe(`https://fe.test/book/paket/cancel?pt=${pt}`);
+    expect(verifyPackagePaymentToken(pt)).toBe(PUR);
     expect(db.paymentOrder.create.mock.calls[0][0].data).toMatchObject({
       source: 'package', packagePurchaseId: PUR, wcOrderId: 4001, expectedAmount: 1_500_000, gateway: 'xendit',
     });

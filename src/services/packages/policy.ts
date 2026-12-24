@@ -101,3 +101,16 @@ export function remainingSessions(items: QuotaItem[]): number {
 export function isFullyConsumed(items: QuotaItem[]): boolean {
   return items.length > 0 && items.every((i) => i.sessions.filter((s) => s.status === CONSUMED).length >= i.quantity);
 }
+
+/* ------------------------------------------------------------------ */
+/* Umur token pembayaran `pt` (spec 2026-12-18 §5.3)                   */
+/* ------------------------------------------------------------------ */
+
+export const PAY_TOKEN_MAX_AGE_MS = 7 * 86_400_000;
+/** Token lama tanpa waktu terbit (terbit sebelum fase 3) diterima sampai saat ini, lalu ditolak. */
+export const LEGACY_PAY_TOKEN_UNTIL = new Date('2027-01-15T00:00:00Z');
+
+export function isPayTokenExpired(issuedAt: Date | null, now: Date): boolean {
+  if (issuedAt === null) return now.getTime() >= LEGACY_PAY_TOKEN_UNTIL.getTime();
+  return now.getTime() - issuedAt.getTime() > PAY_TOKEN_MAX_AGE_MS;
+}

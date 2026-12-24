@@ -295,6 +295,8 @@ function scheduledFallbackView(
 export async function cancelFromLink(token: string, appointmentId: number, now: Date = new Date()): Promise<PurchaseView> {
   const p = await purchaseForToken(token);
   if (!p) throw PURCHASE_NOT_FOUND;
+  // expired/completed: tidak ada sesi masa depan di sana; aturannya dirapikan (spec 2026-12-18 §5.4).
+  if (p.status !== PURCHASE_STATUS.ACTIVE) throw NOT_ACTIVE;
   const session = p.items.flatMap((i) => i.sessions).find((s) => Number(s.appointmentId) === appointmentId);
   if (!session || session.status !== SESSION_QUOTA_STATUS.SCHEDULED) {
     throw { _tag: 'not_found', code: 'session_not_found', message: 'Sesi tidak ditemukan' } satisfies PackageError;

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   SCHEDULE_TOKEN_RE,
   hashScheduleToken,
+  readPackagePaymentToken,
   scheduleTokenFor,
   signPackagePaymentToken,
   verifyPackagePaymentToken,
@@ -32,5 +33,21 @@ describe('token pembayaran paket', () => {
   it('tanda tangan palsu ditolak', () => {
     const t = signPackagePaymentToken('clpaket0000000000000000001');
     expect(verifyPackagePaymentToken(t.slice(0, -2) + 'xx')).toBeNull();
+  });
+});
+
+describe('token pembayaran paket — waktu terbit (fase 3)', () => {
+  const ID = 'clpaket0000000000000000001';
+  it('membawa waktu terbit dalam detik', () => {
+    const t = signPackagePaymentToken(ID, new Date('2026-12-18T03:00:00.900Z'));
+    expect(readPackagePaymentToken(t)).toEqual({ purchaseId: ID, issuedAt: new Date('2026-12-18T03:00:00Z') });
+    expect(verifyPackagePaymentToken(t)).toBe(ID);
+  });
+  it('token lama (sebelum fase 3) terbaca tanpa waktu terbit', () => {
+    expect(readPackagePaymentToken(signAppointmentToken(`pkg:${ID}`))).toEqual({ purchaseId: ID, issuedAt: null });
+  });
+  it('waktu terbit bukan angka, atau bagian tambahan: ditolak', () => {
+    expect(readPackagePaymentToken(signAppointmentToken(`pkg:${ID}:abc`))).toBeNull();
+    expect(readPackagePaymentToken(signAppointmentToken(`pkg:${ID}:1:2`))).toBeNull();
   });
 });

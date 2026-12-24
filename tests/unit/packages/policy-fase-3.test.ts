@@ -2,7 +2,7 @@
  * Pengingat masa berlaku (H-14, H-3) dan aturan completed. Spec 2026-12-18 §3.
  */
 import { describe, expect, it } from 'vitest';
-import { isFullyConsumed, reminderPlan, remainingSessions } from '@/services/packages/policy';
+import { LEGACY_PAY_TOKEN_UNTIL, isFullyConsumed, isPayTokenExpired, reminderPlan, remainingSessions } from '@/services/packages/policy';
 
 const NOW = new Date('2026-12-18T03:00:00Z');
 const DAY = 86_400_000;
@@ -53,5 +53,17 @@ describe('remainingSessions dan isFullyConsumed', () => {
     expect(isFullyConsumed([item(1, ['returned', 'consumed'])])).toBe(true);
     expect(isFullyConsumed([])).toBe(false);
     expect(isFullyConsumed([item(1, ['consumed']), item(1, [])])).toBe(false);
+  });
+});
+
+describe('isPayTokenExpired (spec 2026-12-18 §5.3)', () => {
+  it('lebih tua dari 7 hari: kedaluwarsa; tepat 7 hari: belum', () => {
+    expect(isPayTokenExpired(new Date(NOW.getTime() - 7 * DAY - 1000), NOW)).toBe(true);
+    expect(isPayTokenExpired(new Date(NOW.getTime() - 7 * DAY), NOW)).toBe(false);
+  });
+  it('token lama tanpa waktu terbit: berlaku sampai LEGACY_PAY_TOKEN_UNTIL', () => {
+    expect(LEGACY_PAY_TOKEN_UNTIL.toISOString()).toBe('2027-01-15T00:00:00.000Z');
+    expect(isPayTokenExpired(null, new Date('2027-01-14T23:59:59Z'))).toBe(false);
+    expect(isPayTokenExpired(null, new Date('2027-01-15T00:00:00Z'))).toBe(true);
   });
 });

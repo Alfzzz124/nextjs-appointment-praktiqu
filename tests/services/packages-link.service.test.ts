@@ -220,3 +220,11 @@ describe('cancelFromLink', () => {
     expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
   });
 });
+
+describe('cancelFromLink — fase 3: hanya pembelian active (spec 2026-12-18 §5.4)', () => {
+  it.each(['expired', 'completed'])('%s: 409 purchase_not_active, janji tidak disentuh', async (status) => {
+    repo.findPurchaseByTokenHash.mockResolvedValueOnce(purchase({ status }, [{ id: 's1', appointmentId: 950n, status: 'scheduled' }]));
+    await expect(cancelFromLink(TOKEN, 950, NOW)).rejects.toMatchObject({ code: 'purchase_not_active' });
+    expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+  });
+});

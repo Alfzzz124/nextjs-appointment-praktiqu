@@ -34,13 +34,28 @@ export function hashScheduleToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-export function signPackagePaymentToken(purchaseId: string): string {
-  return signAppointmentToken(PAY_PREFIX + purchaseId);
+export type PackagePaymentToken = { purchaseId: string; issuedAt: Date | null };
+
+/**
+ * Token pembayaran `pt` dengan waktu terbit (detik Unix): `pkg:<id>:<detik>`. Umurnya diputuskan
+ * isPayTokenExpired (policy.ts), bukan di sini.
+ */
+export function signPackagePaymentToken(purchaseId: string, issuedAt: Date = new Date()): string {
+  return signAppointmentToken(`${PAY_PREFIX}${purchaseId}:${Math.floor(issuedAt.getTime() / 1000)}`);
 }
 
-export function verifyPackagePaymentToken(token: string): string | null {
+/** Isi token pembayaran. issuedAt null = token lama (terbit sebelum fase 3) tanpa waktu terbit. */
+export function readPackagePaymentToken(token: string): PackagePaymentToken | null {
   const raw = verifyAppointmentToken(token);
   if (!raw || !raw.startsWith(PAY_PREFIX)) return null;
-  const id = raw.slice(PAY_PREFIX.length);
-  return PURCHASE_ID_RE.test(id) ? id : null;
+  const [id, ts, ...rest] = raw.slice(PAY_PREFIX.length).split(':');
+  if (rest.length > 0 || !PURCHASE_ID_RE.test(id)) return null;
+  if (ts === undefined) return { purchaseId: id, issuedAt: null };
+  if (!/^\d{1,12}$/.test(ts)) return null;
+  return { purchaseId: id, issuedAt: new Date(Number(ts) * 1000) };
+}
+
+/** Id pembelian dari token sah, tanpa memeriksa umur. */
+export function verifyPackagePaymentToken(token: string): string | null {
+  return readPackagePaymentToken(token)?.purchaseId ?? null;
 }
