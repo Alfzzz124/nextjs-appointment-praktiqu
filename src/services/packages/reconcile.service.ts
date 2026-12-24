@@ -6,7 +6,7 @@
  *
  *   - Sesi scheduled yang janjinya sudah CANCELLED → returned (sebelum batas waktu) atau consumed.
  *   - Sesi scheduled yang janjinya sudah CHECK_OUT → consumed.
- *   - Sesi PENDING milik pembelian active (konfirmasinya gagal) → dikonfirmasi ulang; sesi yang
+ *   - Sesi PENDING milik pembelian active atau expired (konfirmasinya gagal) → dikonfirmasi ulang; sesi yang
  *     dijadwalkan staf langsung BOOKED, tanpa persetujuan psikolog.
  *   - Sesi scheduled milik pembelian cancelled (pembatalan janjinya gagal saat pelepasan):
  *     janji PENDING/BOOKED dibatalkan lalu sesi → returned; janji yang sudah batal → returned;
@@ -15,6 +15,8 @@
  *     (sessionUsesQuota): sesi yang memakai kuota diselesaikan dengan aturan biasa, sisanya — termasuk
  *     yang menunggu persetujuan — dibatalkan dan returned.
  *   - Pembelian pending_payment yang lewat TTL + 15 menit → dilepas (cadangan job tak-dibayar).
+ *   - Fase 3 (spec 2026-12-18 §3): pembelian active yang kuotanya habis terpakai → completed, yang lewat
+ *     masa berlaku → expired, lalu email pengingat H-14/H-3.
  */
 import type { PaymentOrder } from '@prisma/client';
 import { logging } from '@/lib/logging';
@@ -31,6 +33,13 @@ import {
   listStaleUnpaidPurchaseIds,
   resolveSession,
   findSessionByAppointment,
+  completePurchase,
+  expirePurchase,
+  findPurchase,
+  listExpiredActivePurchaseIds,
+  listFullyConsumedActivePurchaseIds,
+  listReminderCandidates,
+  markRemindersSent,
   type SessionOrigin,
 } from '@/repositories/package-purchases.repo';
 import { SESSION_STATUS, listSessionsByIds } from '@/repositories/wp/sessions.repo';
@@ -41,6 +50,8 @@ import { settlePackageSession } from './session-hooks';
 import { applyPaidSideEffectsPackage } from './paid.service';
 import { awaitingApprovalIds, sessionUsesQuota, staffRefundedAt } from './refund';
 import { cancelPurchaseIfUnpaid } from './unpaid';
+import { isFullyConsumed, reminderPlan, remainingSessions } from './policy';
+import { deliverPackageReminder } from './reminders';
 
 export type ReconcileResult = {
   checked: number;
@@ -56,6 +67,12 @@ export type ReconcileResult = {
   skipped: number;
   /** Sesi scheduled yang janjinya hilang di KiviCare (tidak masuk jendela rekonsiliasi). */
   orphaned: number;
+  /** Fase 3: pembelian active yang masa berlakunya lewat → expired. */
+  expired: number;
+  /** Fase 3: email pengingat H-14/H-3 yang terkirim. */
+  remindersSent: number;
+  /** Fase 3: pembelian yang semua kuotanya consumed → completed. */
+  completed: number;
   failed: number;
   /** Terisi bila lari ini tidak jalan karena lari lain masih memegang kunci. */
   lockedOut?: true;
@@ -66,6 +83,8 @@ const LOCK_TTL_MS = 30 * 60_000;
 
 const BATCH = 500;
 const STALE_GRACE_MINUTES = 15;
+// expired ikut: sesinya dibayar dan dijadwalkan dalam masa berlaku, jadi konfirmasi yang gagal tetap diulang.
+const CONFIRMABLE: string[] = [PURCHASE_STATUS.ACTIVE, PURCHASE_STATUS.EXPIRED];
 
 async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Promise<void> {
   const stuck = await listScheduledSessionsOfCancelledPurchases(100);
@@ -166,22 +185,23 @@ export async function reconcilePackageSessions(now: Date = new Date()): Promise<
 }
 
 const emptyResult = (): ReconcileResult => ({
-  checked: 0, returned: 0, consumed: 0, confirmed: 0, cancelledSwept: 0, unpaidCancelled: 0, confirmationsRetried: 0, skipped: 0, orphaned: 0, failed: 0,
+  checked: 0,
+  returned: 0,
+  consumed: 0,
+  confirmed: 0,
+  cancelledSwept: 0,
+  unpaidCancelled: 0,
+  confirmationsRetried: 0,
+  skipped: 0,
+  orphaned: 0,
+  expired: 0,
+  remindersSent: 0,
+  completed: 0,
+  failed: 0,
 });
 
 async function runReconcile(now: Date): Promise<ReconcileResult> {
-  const result: ReconcileResult = {
-    checked: 0,
-    returned: 0,
-    consumed: 0,
-    confirmed: 0,
-    cancelledSwept: 0,
-    unpaidCancelled: 0,
-    confirmationsRetried: 0,
-    skipped: 0,
-    orphaned: 0,
-    failed: 0,
-  };
+  const result = emptyResult();
 
   // Sesi milik pembelian cancelled ditangani sapuan khusus di bawah: aturan batas waktu bisa
   // menghitungnya consumed, padahal pembelian yang batal tidak pernah memakai kuota.
@@ -223,7 +243,7 @@ async function runReconcile(now: Date): Promise<ReconcileResult> {
       } else if (row.status === SESSION_STATUS.CHECK_OUT) {
         const settled = await settlePackageSession(id, 'checked_out', now);
         if (settled) result[settled] += 1;
-      } else if (row.status === SESSION_STATUS.PENDING && s.purchaseItem.purchase.status === PURCHASE_STATUS.ACTIVE) {
+      } else if (row.status === SESSION_STATUS.PENDING && CONFIRMABLE.includes(s.purchaseItem.purchase.status)) {
         const purchaseId = s.purchaseItem.purchaseId;
         if (!orders.has(purchaseId)) orders.set(purchaseId, await findPaidOrderForPurchase(purchaseId));
         const order = orders.get(purchaseId);
@@ -261,5 +281,91 @@ async function runReconcile(now: Date): Promise<ReconcileResult> {
       }
     }
   }
+
+  // Fase 3 (spec 2026-12-18 §3). Selesai lebih dulu: pembelian yang kuotanya habis terpakai tepat saat
+  // masa berlakunya lewat dihitung completed, bukan expired.
+  await step('selesai', result, () => completeFinished(result));
+  await step('kedaluwarsa', result, () => expireOverdue(result, now));
+  await step('pengingat', result, () => sendReminders(result, now));
   return result;
+}
+
+/** Batch tiap langkah fase 3: paling banyak sekian pembelian per jam; sisanya jam berikutnya. */
+const PURCHASE_BATCH = 100;
+
+async function step(name: string, result: ReconcileResult, run: () => Promise<void>): Promise<void> {
+  try {
+    await run();
+  } catch (err) {
+    result.failed += 1;
+    await logging.error(`package: langkah rekonsiliasi ${name} gagal`, err, { resource: 'package_purchase' });
+  }
+}
+
+async function completeFinished(result: ReconcileResult): Promise<void> {
+  for (const id of await listFullyConsumedActivePurchaseIds(PURCHASE_BATCH)) {
+    try {
+      const p = await findPurchase(id);
+      if (!p || p.status !== PURCHASE_STATUS.ACTIVE || !isFullyConsumed(p.items)) continue;
+      if (!(await completePurchase(id))) continue;
+      result.completed += 1;
+      await logging.audit('package_purchase.completed', {
+        userId: null,
+        resource: 'package_purchase',
+        resourceId: id,
+        action: 'package_purchase.completed',
+      });
+    } catch (err) {
+      result.failed += 1;
+      await logging.error('package: menandai pembelian selesai gagal', err, { resource: 'package_purchase', resourceId: id });
+    }
+  }
+}
+
+/** Sisa kuota hangus, tanpa refund (keputusan 8 spec awal). Sesi scheduled tetap diselesaikan loop utama. */
+async function expireOverdue(result: ReconcileResult, now: Date): Promise<void> {
+  for (const id of await listExpiredActivePurchaseIds(now, PURCHASE_BATCH)) {
+    try {
+      if (!(await expirePurchase(id, now))) continue;
+      result.expired += 1;
+      await logging.audit('package_purchase.expired', {
+        userId: null,
+        resource: 'package_purchase',
+        resourceId: id,
+        action: 'package_purchase.expired',
+        metadata: { at: now.toISOString() },
+      });
+    } catch (err) {
+      result.failed += 1;
+      await logging.error('package: menandai pembelian kedaluwarsa gagal', err, { resource: 'package_purchase', resourceId: id });
+    }
+  }
+}
+
+/**
+ * Penanda diisi SETELAH kirim berhasil; kegagalan kirim dicoba lagi jam berikutnya. Klien tanpa email
+ * ditandai juga (dengan peringatan di log), supaya tidak memenuhi batch setiap jam.
+ */
+async function sendReminders(result: ReconcileResult, now: Date): Promise<void> {
+  for (const p of await listReminderCandidates(now, PURCHASE_BATCH)) {
+    try {
+      const plan = reminderPlan(p, remainingSessions(p.items), now);
+      if (!plan) continue;
+      const outcome = await deliverPackageReminder(p);
+      if (outcome === 'failed') continue;
+      await markRemindersSent(p.id, plan.mark, now);
+      if (outcome !== 'sent') continue;
+      result.remindersSent += 1;
+      await logging.audit('package_purchase.reminder_sent', {
+        userId: null,
+        resource: 'package_purchase',
+        resourceId: p.id,
+        action: 'package_purchase.reminder_sent',
+        metadata: { kind: plan.send, marked: plan.mark },
+      });
+    } catch (err) {
+      result.failed += 1;
+      await logging.error('package: pengingat masa berlaku gagal', err, { resource: 'package_purchase', resourceId: p.id });
+    }
+  }
 }

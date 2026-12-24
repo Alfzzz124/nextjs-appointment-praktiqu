@@ -18,8 +18,16 @@ import {
   activatePurchase,
   cancelActivePurchaseLocked,
   claimPackagePayment,
+  completePurchase,
+  expirePurchase,
   insertPurchase,
+  listExpiredActivePurchaseIds,
+  listFullyConsumedActivePurchaseIds,
+  listReminderCandidates,
+  listScheduledSessions,
+  markPurchaseRefundDone,
   markRefundOwed,
+  markRemindersSent,
   recordSession,
   releasePackagePaymentClaim,
   resolveSession,
@@ -31,6 +39,7 @@ import { cancelPurchaseByStaff } from '@/services/packages/staff-cancel.service'
 import { staffPurchaseListQuerySchema } from '@/services/packages/staff-validation';
 import { PaymentAlreadyInitiatedError, initiatePackagePayment } from '@/services/payments/payment.service';
 import { cancelPurchaseIfUnpaid } from '@/services/packages/unpaid';
+import { settlePackageSession } from '@/services/packages/session-hooks';
 
 // Hanya panggilan plugin (WooCommerce, janji) dan Action Scheduler yang dipalsukan; DB-nya asli.
 const wp = vi.hoisted(() => ({ createWcOrder: vi.fn(), wpRequestJson: vi.fn() }));
@@ -473,5 +482,100 @@ describe('batal staf ujung ke ujung: refundPreview = refund yang disimpan', () =
     }
     const approvals = await prisma.sessionApproval.findMany({ where: { appointmentId: { in: [BigInt(BASE + 702), BigInt(BASE + 706)] } } });
     expect(approvals.map((a) => [a.state, a.refundStatus])).toEqual([['CANCELLED', 'NONE'], ['CANCELLED', 'NONE']]);
+  });
+});
+
+describe('rekonsiliasi fase 3: kueri kandidat di MySQL (spec 2026-12-18 §3)', () => {
+  const DAY = 86_400_000;
+
+  it('pengingat: hanya active, expiresAt ≤ 14 hari, sisa kuota > 0, dan belum ditandai', async () => {
+    const now = new Date();
+    const soon = await purchase();
+    await activatePurchase(soon.id, now, new Date(now.getTime() + 2 * DAY));
+    const far = await purchase();
+    await activatePurchase(far.id, now, new Date(now.getTime() + 30 * DAY));
+    const full = await purchase([{ quantity: 1, allocatedAmount: '1500000', allocatedLast: '1500000' }]);
+    await activatePurchase(full.id, now, new Date(now.getTime() + 2 * DAY));
+    const r = await recordSession({ purchaseItemId: full.items[0].id, appointmentId: BASE + 731, origin: 'link', openStatuses: ['active'] });
+    expect(r.ok).toBe(true);
+
+    const ids = async () => (await listReminderCandidates(now, 10_000)).map((p) => p.id);
+    expect(await ids()).toContain(soon.id);
+    expect(await ids()).not.toContain(far.id);
+    expect(await ids()).not.toContain(full.id);
+    await markRemindersSent(soon.id, ['h14'], now);
+    expect(await ids()).toContain(soon.id); // H-3 masih jatuh tempo
+    await markRemindersSent(soon.id, ['h3'], now);
+    expect(await ids()).not.toContain(soon.id);
+    const row = await prisma.packagePurchase.findUniqueOrThrow({ where: { id: soon.id } });
+    expect(row.reminder14SentAt).not.toBeNull();
+    expect(row.reminder3SentAt).not.toBeNull();
+  });
+
+  it('selesai: setiap item consumed sebanyak quantity; kedaluwarsa: expiresAt sudah lewat; keduanya sekali saja', async () => {
+    const now = new Date();
+    const done = await purchase([{ quantity: 1, allocatedAmount: '1500000', allocatedLast: '1500000' }]);
+    await activatePurchase(done.id, now, null);
+    const rec = await recordSession({ purchaseItemId: done.items[0].id, appointmentId: BASE + 711, origin: 'link', openStatuses: ['active'] });
+    if (!rec.ok) throw new Error('setup gagal');
+    expect(await listFullyConsumedActivePurchaseIds(10_000)).not.toContain(done.id);
+    await resolveSession(rec.session.id, 'consumed', now);
+    expect(await listFullyConsumedActivePurchaseIds(10_000)).toContain(done.id);
+    expect(await completePurchase(done.id)).toBe(true);
+    expect(await completePurchase(done.id)).toBe(false);
+
+    const old = await purchase();
+    await activatePurchase(old.id, new Date(now.getTime() - 100 * DAY), new Date(now.getTime() - 1000));
+    const forever = await purchase();
+    await activatePurchase(forever.id, now, null);
+    expect(await listExpiredActivePurchaseIds(now, 10_000)).toContain(old.id);
+    expect(await listExpiredActivePurchaseIds(now, 10_000)).not.toContain(forever.id); // tanpa masa berlaku: tidak pernah expired
+    expect((await listReminderCandidates(now, 10_000)).map((p) => p.id)).not.toContain(forever.id);
+    expect(await expirePurchase(old.id, now)).toBe(true);
+    expect(await expirePurchase(old.id, now)).toBe(false);
+    expect((await prisma.packagePurchase.findUniqueOrThrow({ where: { id: old.id } })).status).toBe('expired');
+  });
+});
+
+describe('markPurchaseRefundDone', () => {
+  it('sekali saja: panggilan kedua false; catatan, waktu, dan penutup pertama tetap', async () => {
+    const p = await purchase();
+    await activatePurchase(p.id, new Date(), null);
+    await cancelActivePurchaseLocked(p.id, new Date(), () => new Prisma.Decimal(750000));
+    const first = new Date('2026-12-20T03:00:00Z');
+    expect(await markPurchaseRefundDone(p.id, BigInt(BASE + 10), 'transfer pertama', first)).toBe(true);
+    expect(await markPurchaseRefundDone(p.id, BigInt(BASE + 11), 'transfer kedua', new Date('2026-12-21T03:00:00Z'))).toBe(false);
+    const row = await prisma.packagePurchase.findUniqueOrThrow({ where: { id: p.id } });
+    expect([row.refundStatus, row.refundNote, row.refundedAt, row.refundClosedBy]).toEqual(['DONE', 'transfer pertama', first, BigInt(BASE + 10)]);
+  });
+});
+
+describe('sesi scheduled milik pembelian expired tetap diselesaikan rekonsiliasi', () => {
+  it('masuk daftar sapuan utama setelah expired; check-out dan batal lewat waktu → consumed', async () => {
+    const now = new Date();
+    const p = await purchase();
+    await activatePurchase(p.id, new Date(now.getTime() - 100 * 86_400_000), new Date(now.getTime() - 1000));
+    const ids = [BASE + 740, BASE + 741];
+    for (const id of ids) {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO wp_kc_appointments
+           (id, clinic_id, doctor_id, patient_id, appointment_start_date, appointment_start_time,
+            appointment_end_date, appointment_end_time, appointment_timezone, visit_type, status, created_at)
+         VALUES (?, ?, ?, ?, '2026-01-05', '09:00:00', '2026-01-05', '10:00:00', 'Asia/Jakarta', 'in_clinic', 1, NOW())`,
+        id, Number(C), Number(D), Number(PATIENT),
+      );
+      const rec = await recordSession({ purchaseItemId: p.items[0].id, appointmentId: id, origin: 'link', openStatuses: ['active'] });
+      if (!rec.ok) throw new Error('setup gagal');
+    }
+    expect(await expirePurchase(p.id, now)).toBe(true);
+
+    // Sudah lewat jam tapi belum di-check-out (BOOKED): menunggu, sama seperti pembelian active.
+    await prisma.$executeRawUnsafe('UPDATE wp_kc_appointments SET status = 3 WHERE id = ?', ids[0]);
+    await prisma.$executeRawUnsafe('UPDATE wp_kc_appointments SET status = 0 WHERE id = ?', ids[1]);
+    const listed = (await listScheduledSessions(10_000)).map((s) => Number(s.appointmentId));
+    expect(listed).toEqual(expect.arrayContaining(ids));
+    expect(await settlePackageSession(ids[0], 'checked_out', now)).toBe('consumed');
+    expect(await settlePackageSession(ids[1], 'cancelled', now)).toBe('consumed');
+    expect((await prisma.packagePurchase.findUniqueOrThrow({ where: { id: p.id } })).status).toBe('expired');
   });
 });

@@ -18,6 +18,7 @@ import {
 import { prisma } from '@/lib/db';
 import { hashScheduleToken, scheduleTokenFor } from '@/lib/public/package-token';
 import { sessionAmount } from '@/services/packages/allocation';
+import { REMINDER_LEAD_DAYS, type ReminderKind } from '@/services/packages/policy';
 import { APPOINTMENT_STATUS } from '@/repositories/wp/appointments.repo';
 
 export const PURCHASE_STATUS = {
@@ -586,4 +587,97 @@ export async function acquireReconcileLease(now: Date, ttlMs: number): Promise<s
 
 export async function releaseReconcileLease(token: string): Promise<void> {
   await prisma.setting.deleteMany({ where: { key: RECONCILE_LOCK_KEY, ownerId: token } });
+}
+
+/* ------------------------------------------------------------------ */
+/* Rekonsiliasi fase 3 (spec 2026-12-18 §3)                            */
+/* ------------------------------------------------------------------ */
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Pembelian active yang setiap itemnya punya sesi consumed sebanyak quantity. Hanya tabel aplikasi
+ * (kolase sama); service memeriksa ulang dengan isFullyConsumed sebelum menulis.
+ */
+export async function listFullyConsumedActivePurchaseIds(limit: number): Promise<string[]> {
+  const rows = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT p.id AS id
+      FROM package_purchases p
+     WHERE p.status = ${PURCHASE_STATUS.ACTIVE}
+       AND NOT EXISTS (
+         SELECT 1 FROM package_purchase_items i
+          WHERE i.purchaseId = p.id
+            AND i.quantity > (SELECT COUNT(*) FROM package_purchase_sessions s
+                               WHERE s.purchaseItemId = i.id AND s.status = ${SESSION_QUOTA_STATUS.CONSUMED}))
+     ORDER BY p.updatedAt ASC
+     LIMIT ${limit}`;
+  return rows.map((r) => r.id);
+}
+
+export async function completePurchase(id: string): Promise<boolean> {
+  const { count } = await prisma.packagePurchase.updateMany({
+    where: { id, status: PURCHASE_STATUS.ACTIVE },
+    data: { status: PURCHASE_STATUS.COMPLETED },
+  });
+  return count === 1;
+}
+
+/** Pembelian active yang masa berlakunya sudah lewat. expiresAt NULL (tanpa batas) tidak pernah ikut. */
+export async function listExpiredActivePurchaseIds(now: Date, limit: number): Promise<string[]> {
+  const rows = await prisma.packagePurchase.findMany({
+    where: { status: PURCHASE_STATUS.ACTIVE, expiresAt: { lt: now } },
+    select: { id: true },
+    orderBy: { expiresAt: 'asc' },
+    take: limit,
+  });
+  return rows.map((r) => r.id);
+}
+
+export async function expirePurchase(id: string, now: Date): Promise<boolean> {
+  const { count } = await prisma.packagePurchase.updateMany({
+    where: { id, status: PURCHASE_STATUS.ACTIVE, expiresAt: { lt: now } },
+    data: { status: PURCHASE_STATUS.EXPIRED },
+  });
+  return count === 1;
+}
+
+/**
+ * Pembelian active yang mungkin butuh pengingat: belum lewat, kedaluwarsa ≤ 14 hari lagi, masih bersisa
+ * kuota, dan H-14 belum ditandai — atau H-3 belum ditandai padahal ≤ 3 hari lagi. reminderPlan (policy)
+ * yang memutuskan; kueri ini hanya menyaring supaya batch tidak terisi pembelian yang tidak relevan.
+ */
+export async function listReminderCandidates(now: Date, limit: number): Promise<PurchaseRow[]> {
+  const in14 = new Date(now.getTime() + REMINDER_LEAD_DAYS.h14 * DAY_MS);
+  const in3 = new Date(now.getTime() + REMINDER_LEAD_DAYS.h3 * DAY_MS);
+  const ids = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT p.id AS id
+      FROM package_purchases p
+     WHERE p.status = ${PURCHASE_STATUS.ACTIVE}
+       AND p.expiresAt IS NOT NULL AND p.expiresAt > ${now} AND p.expiresAt <= ${in14}
+       AND (p.reminder14SentAt IS NULL OR (p.reminder3SentAt IS NULL AND p.expiresAt <= ${in3}))
+       AND EXISTS (
+         SELECT 1 FROM package_purchase_items i
+          WHERE i.purchaseId = p.id
+            AND i.quantity > (SELECT COUNT(*) FROM package_purchase_sessions s
+                               WHERE s.purchaseItemId = i.id
+                                 AND s.status IN (${SESSION_QUOTA_STATUS.SCHEDULED}, ${SESSION_QUOTA_STATUS.CONSUMED})))
+     ORDER BY p.expiresAt ASC
+     LIMIT ${limit}`;
+  if (ids.length === 0) return [];
+  return (await prisma.packagePurchase.findMany({
+    where: { id: { in: ids.map((r) => r.id) } },
+    include: INCLUDE,
+    orderBy: { expiresAt: 'asc' },
+  })) as PurchaseRow[];
+}
+
+/** Diisi SETELAH email terkirim (atau klien tanpa email), supaya kegagalan kirim dicoba lagi jam berikutnya. */
+export async function markRemindersSent(id: string, kinds: ReminderKind[], at: Date): Promise<void> {
+  await prisma.packagePurchase.update({
+    where: { id },
+    data: {
+      ...(kinds.includes('h14') ? { reminder14SentAt: at } : {}),
+      ...(kinds.includes('h3') ? { reminder3SentAt: at } : {}),
+    },
+  });
 }

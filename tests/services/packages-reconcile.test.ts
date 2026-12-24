@@ -17,6 +17,13 @@ const repo = vi.hoisted(() => ({
   acquireReconcileLease: vi.fn(),
   releaseReconcileLease: vi.fn(),
   listActivePurchasesNeedingConfirmation: vi.fn(),
+  findPurchase: vi.fn(),
+  listFullyConsumedActivePurchaseIds: vi.fn(),
+  completePurchase: vi.fn(),
+  listExpiredActivePurchaseIds: vi.fn(),
+  expirePurchase: vi.fn(),
+  listReminderCandidates: vi.fn(),
+  markRemindersSent: vi.fn(),
 }));
 const paid = vi.hoisted(() => ({ applyPaidSideEffectsPackage: vi.fn() }));
 vi.mock('@/services/packages/paid.service', () => paid);
@@ -34,6 +41,8 @@ vi.mock('@/services/approval/store', async (orig) => ({ ...(await orig<typeof im
 vi.mock('@/services/packages/appointments', () => appts);
 const unpaid = vi.hoisted(() => ({ cancelPurchaseIfUnpaid: vi.fn() }));
 vi.mock('@/services/packages/unpaid', () => unpaid);
+const reminders = vi.hoisted(() => ({ deliverPackageReminder: vi.fn() }));
+vi.mock('@/services/packages/reminders', () => reminders);
 const log = vi.hoisted(() => ({ logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn(), system: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
 
@@ -69,6 +78,14 @@ beforeEach(() => {
   repo.releaseReconcileLease.mockResolvedValue(undefined);
   repo.listActivePurchasesNeedingConfirmation.mockResolvedValue([]);
   paid.applyPaidSideEffectsPackage.mockResolvedValue(undefined);
+  repo.findPurchase.mockResolvedValue(null);
+  repo.listFullyConsumedActivePurchaseIds.mockResolvedValue([]);
+  repo.completePurchase.mockResolvedValue(true);
+  repo.listExpiredActivePurchaseIds.mockResolvedValue([]);
+  repo.expirePurchase.mockResolvedValue(true);
+  repo.listReminderCandidates.mockResolvedValue([]);
+  repo.markRemindersSent.mockResolvedValue(undefined);
+  reminders.deliverPackageReminder.mockResolvedValue('sent');
 });
 
 describe('reconcilePackageSessions', () => {
@@ -80,13 +97,22 @@ describe('reconcilePackageSessions', () => {
     expect(appts.confirmPackageAppointment.mock.calls[0][0]).toMatchObject({ id: 903 });
     expect(repo.listStaleUnpaidPurchaseIds).toHaveBeenCalledWith(new Date(NOW.getTime() - 75 * 60_000), 100);
     expect(unpaid.cancelPurchaseIfUnpaid).toHaveBeenCalledWith('clbasi00000000000000000001', 'unpaid', NOW);
-    expect(r).toEqual({ checked: 4, returned: 1, consumed: 1, confirmed: 1, cancelledSwept: 0, unpaidCancelled: 1, confirmationsRetried: 0, skipped: 0, orphaned: 0, failed: 0 });
+    expect(r).toEqual({ checked: 4, returned: 1, consumed: 1, confirmed: 1, cancelledSwept: 0, unpaidCancelled: 1, confirmationsRetried: 0, skipped: 0, orphaned: 0, failed: 0, expired: 0, remindersSent: 0, completed: 0 });
   });
 
   it('asal sesi diteruskan ke konfirmasi: sesi staf tidak boleh ditahan untuk persetujuan', async () => {
     repo.listScheduledSessions.mockResolvedValue([{ ...ses(903), origin: 'staff' }, { ...ses(904), origin: 'link' }]);
     await reconcilePackageSessions(NOW);
     expect(appts.confirmPackageAppointment.mock.calls.map((c) => [c[0].id, c[3]])).toEqual([[903, 'staff'], [904, 'link']]);
+  });
+
+  it('pembelian expired: sesi yang masih scheduled tetap diselesaikan, PENDING yang gagal dikonfirmasi tetap dicoba lagi', async () => {
+    repo.listScheduledSessions.mockResolvedValue([ses(901, 'expired'), ses(902, 'expired'), ses(903, 'expired')]);
+    const r = await reconcilePackageSessions(NOW);
+    expect(hooks.settlePackageSession).toHaveBeenCalledWith(901, 'cancelled', NOW);
+    expect(hooks.settlePackageSession).toHaveBeenCalledWith(902, 'checked_out', NOW);
+    expect(appts.confirmPackageAppointment.mock.calls.map((c) => c[0].id)).toEqual([903]);
+    expect(r).toMatchObject({ returned: 1, consumed: 1, confirmed: 1, failed: 0 });
   });
 
   it('satu kegagalan tidak menghentikan sapuan', async () => {
@@ -287,5 +313,82 @@ describe('sapuan pembelian yang dibatalkan staf (spec 2026-12-18 §2 butir 5)', 
     const r = await reconcilePackageSessions(NOW);
     expect(hooks.settlePackageSession).toHaveBeenCalledWith(965, 'checked_out', NOW);
     expect(r).toMatchObject({ consumed: 1, returned: 0, cancelledSwept: 0 });
+  });
+});
+
+describe('fase 3: selesai, kedaluwarsa, dan pengingat (spec 2026-12-18 §3)', () => {
+  const DAY = 86_400_000;
+  const active = (id: string, items: unknown[], over: Record<string, unknown> = {}) => ({ id, status: 'active', items, ...over });
+
+  beforeEach(() => {
+    repo.listScheduledSessions.mockResolvedValue([]);
+    repo.listStaleUnpaidPurchaseIds.mockResolvedValue([]);
+  });
+
+  it('selesai: hanya yang setiap itemnya consumed sebanyak quantity; dijalankan sebelum kedaluwarsa', async () => {
+    repo.listFullyConsumedActivePurchaseIds.mockResolvedValue(['clselesai0000000000000001', 'clbelum00000000000000001']);
+    repo.findPurchase.mockImplementation(async (id: string) =>
+      id.startsWith('clselesai')
+        ? active(id, [{ quantity: 1, sessions: [{ status: 'consumed' }] }])
+        : active(id, [{ quantity: 2, sessions: [{ status: 'consumed' }] }]),
+    );
+    repo.listExpiredActivePurchaseIds.mockResolvedValue(['clkedaluwarsa000000000001']);
+    const r = await reconcilePackageSessions(NOW);
+    expect(repo.completePurchase).toHaveBeenCalledTimes(1);
+    expect(repo.completePurchase).toHaveBeenCalledWith('clselesai0000000000000001');
+    expect(repo.listExpiredActivePurchaseIds).toHaveBeenCalledWith(NOW, 100);
+    expect(repo.expirePurchase).toHaveBeenCalledWith('clkedaluwarsa000000000001', NOW);
+    expect(repo.completePurchase.mock.invocationCallOrder[0]).toBeLessThan(repo.expirePurchase.mock.invocationCallOrder[0]);
+    expect(r).toMatchObject({ completed: 1, expired: 1, failed: 0 });
+    expect(log.logging.audit).toHaveBeenCalledWith('package_purchase.completed', expect.objectContaining({ resourceId: 'clselesai0000000000000001' }));
+    expect(log.logging.audit).toHaveBeenCalledWith('package_purchase.expired', expect.objectContaining({ resourceId: 'clkedaluwarsa000000000001' }));
+  });
+
+  it('kedaluwarsa yang kalah balapan tidak dihitung; satu pembelian gagal hanya dicatat', async () => {
+    repo.listExpiredActivePurchaseIds.mockResolvedValue(['cla00000000000000000000001', 'clb00000000000000000000001', 'clc00000000000000000000001']);
+    repo.expirePurchase.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('db')).mockResolvedValueOnce(true);
+    const r = await reconcilePackageSessions(NOW);
+    expect(r).toMatchObject({ expired: 1, failed: 1 });
+  });
+
+  it('pengingat: H-14 dan H-3 bersamaan → satu email, keduanya ditandai SETELAH terkirim', async () => {
+    const p = active('clingat00000000000000001', [{ quantity: 2, sessions: [] }], {
+      expiresAt: new Date(NOW.getTime() + 2 * DAY), reminder14SentAt: null, reminder3SentAt: null,
+    });
+    repo.listReminderCandidates.mockResolvedValue([p]);
+    const r = await reconcilePackageSessions(NOW);
+    expect(repo.listReminderCandidates).toHaveBeenCalledWith(NOW, 100);
+    expect(reminders.deliverPackageReminder).toHaveBeenCalledTimes(1);
+    expect(repo.markRemindersSent).toHaveBeenCalledWith(p.id, ['h14', 'h3'], NOW);
+    expect(reminders.deliverPackageReminder.mock.invocationCallOrder[0]).toBeLessThan(repo.markRemindersSent.mock.invocationCallOrder[0]);
+    expect(r.remindersSent).toBe(1);
+  });
+
+  it('kirim gagal: tidak ditandai (dicoba jam berikutnya); klien tanpa email: ditandai, tidak dihitung', async () => {
+    const p = (id: string) =>
+      active(id, [{ quantity: 2, sessions: [] }], { expiresAt: new Date(NOW.getTime() + 10 * DAY), reminder14SentAt: null, reminder3SentAt: null });
+    repo.listReminderCandidates.mockResolvedValue([p('clgagal00000000000000001'), p('cltanpaemail0000000000001')]);
+    reminders.deliverPackageReminder.mockResolvedValueOnce('failed').mockResolvedValueOnce('no_email');
+    const r = await reconcilePackageSessions(NOW);
+    expect(repo.markRemindersSent).toHaveBeenCalledTimes(1);
+    expect(repo.markRemindersSent).toHaveBeenCalledWith('cltanpaemail0000000000001', ['h14'], NOW);
+    expect(r.remindersSent).toBe(0);
+  });
+
+  it('kandidat yang ternyata belum jatuh tempo (masa berlaku tanpa sisa, dsb.) dilewati tanpa email', async () => {
+    repo.listReminderCandidates.mockResolvedValue([
+      active('clhabis00000000000000001', [{ quantity: 1, sessions: [{ status: 'scheduled' }] }], {
+        expiresAt: new Date(NOW.getTime() + 2 * DAY), reminder14SentAt: null, reminder3SentAt: null,
+      }),
+    ]);
+    await reconcilePackageSessions(NOW);
+    expect(reminders.deliverPackageReminder).not.toHaveBeenCalled();
+  });
+
+  it('langkah yang gagal total hanya menambah failed', async () => {
+    repo.listExpiredActivePurchaseIds.mockRejectedValue(new Error('db down'));
+    const r = await reconcilePackageSessions(NOW);
+    expect(r.failed).toBe(1);
+    expect(log.logging.error).toHaveBeenCalled();
   });
 });
