@@ -147,6 +147,23 @@ describe('applyPaidSideEffectsPackage', () => {
     expect(menunggu).toContain('Sesi Ditahan');
   });
 
+  it('sesi PENDING yang jamnya sudah lewat tidak ditulis menunggu persetujuan maupun terjadwal', async () => {
+    repo.findPurchase.mockResolvedValue(purchase('active'));
+    view.purchaseView.mockResolvedValue({
+      packageName: 'Paket Terapi 4 Sesi', professionalName: 'Dianda',
+      sessions: [
+        // NOW = 8 Des 10:00 WIB.
+        { status: 'scheduled', appointmentStatus: 'PENDING', date: '2026-12-08', startTime: '09:00', serviceName: 'Sesi Sudah Lewat' },
+        { status: 'scheduled', appointmentStatus: 'PENDING', date: '2026-12-08', startTime: '11:00', serviceName: 'Sesi Ditahan' },
+      ],
+      items: [{ remaining: 2 }],
+    });
+    await applyPaidSideEffectsPackage(ORDER, {}, NOW);
+    const text = (email.sendEmail.mock.calls[0][0] as { text: string }).text;
+    expect(text).toContain('Sesi Ditahan');
+    expect(text).not.toContain('Sesi Sudah Lewat');
+  });
+
   it('uang masuk untuk pembelian yang sudah batal: refund harga penuh ditandai, admin klinik disurati', async () => {
     repo.findPurchase.mockResolvedValue(purchase('cancelled'));
     repo.markRefundOwed.mockResolvedValue(true);

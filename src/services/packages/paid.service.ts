@@ -41,6 +41,7 @@ import { formatWaktu } from '@/services/session/reminder-email';
 import { confirmPackageAppointment } from './appointments';
 import { buildPackageConfirmationEmail, buildPurchasePaidAfterCancelEmail } from './emails';
 import { expiresAtFor } from './policy';
+import { sessionStarted } from './refund';
 import { settlePackageSessionSafe } from './session-hooks';
 import { purchaseView } from './view';
 
@@ -104,8 +105,12 @@ export async function deliverPackageConfirmation(purchaseId: string, now: Date =
     };
     // Janji PENDING milik pembelian aktif = ditahan untuk persetujuan psikolog, belum terjadwal.
     const held = (s: (typeof scheduledRows)[number]) => s.appointmentStatus === SESSION_STATUS.PENDING;
+    // PENDING yang jamnya sudah lewat tidak pernah dikonfirmasi (confirmPackageAppointment) dan tidak akan
+    // ditanggapi lagi: tidak ditulis terjadwal maupun menunggu persetujuan.
+    const passed = (s: (typeof scheduledRows)[number]) =>
+      held(s) && sessionStarted({ slotDate: s.date, startTime: s.startTime, timezone: tz }, now);
     const sessions = scheduledRows.filter((s) => !held(s)).map(fmt);
-    const awaitingApproval = scheduledRows.filter(held).map(fmt);
+    const awaitingApproval = scheduledRows.filter((s) => held(s) && !passed(s)).map(fmt);
     const built = buildPackageConfirmationEmail(
       {
         clientName: contact.name,
