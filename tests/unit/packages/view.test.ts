@@ -1,0 +1,29 @@
+/** PurchaseView membawa professionalId untuk register FE (spec 2026-12-18 §5b). */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const doctors = vi.hoisted(() => ({ findDoctorById: vi.fn() }));
+vi.mock('@/repositories/wp/doctors.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/wp/doctors.repo')>()), ...doctors }));
+const services = vi.hoisted(() => ({ findMappingsByIds: vi.fn() }));
+vi.mock('@/repositories/wp/services.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/wp/services.repo')>()), ...services }));
+
+import { purchaseView } from '@/services/packages/view';
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  doctors.findDoctorById.mockResolvedValue({ id: 34n, firstName: 'Dianda', lastName: null, displayName: 'dianda', timezone: 'Asia/Jakarta' });
+  services.findMappingsByIds.mockResolvedValue([]);
+});
+
+describe('purchaseView', () => {
+  it('professionalId = doctorId pembelian, di samping professionalName', async () => {
+    const v = await purchaseView(
+      {
+        id: 'clpembelian000000000000001', status: 'active', packageName: 'Paket Terapi 4 Sesi', doctorId: 34n, clinicId: 4n, patientId: 522n,
+        currency: 'IDR', price: 1_500_000, priceUsd: null, validityDays: null, purchasedAt: null, expiresAt: null,
+        items: [{ id: 'clpitem0000000000000000001', mappingId: 502n, serviceName: 'Konseling Individu', durationMinutes: 60, quantity: 4, sessions: [] }],
+      } as never,
+      new Date('2026-12-18T03:00:00Z'),
+    );
+    expect(v).toMatchObject({ professionalId: 34, professionalName: 'Dianda' });
+  });
+});

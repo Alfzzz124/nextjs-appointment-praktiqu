@@ -11,6 +11,7 @@
  */
 import { logging } from '@/lib/logging';
 import { DEFAULT_TIMEZONE } from '@/lib/time';
+import { signAppointmentToken } from '@/lib/public/appointment-token';
 import { SCHEDULE_TOKEN_RE, hashScheduleToken } from '@/lib/public/package-token';
 import { isWpSlotTaken } from '@/lib/wp-endpoint';
 import {
@@ -27,7 +28,7 @@ import { findDoctorById } from '@/repositories/wp/doctors.repo';
 import { findMappingsByIds, type ClinicServiceRow } from '@/repositories/wp/services.repo';
 import { SESSION_STATUS, findSessionById } from '@/repositories/wp/sessions.repo';
 import { isBeingConfirmed } from '@/services/approval/service';
-import { findApproval } from '@/services/approval/store';
+import { findApproval, findWpUserContact } from '@/services/approval/store';
 import { localDate } from '@/services/booking/booking-policy';
 import type { PublicDaySlots } from '@/services/public/public-catalog.service';
 import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
@@ -64,6 +65,31 @@ const PAST_CUTOFF: PackageError = {
   code: 'past_cancel_cutoff',
   message: 'Batas pembatalan sudah lewat (24 jam sebelum sesi). Hubungi klinik.',
 };
+
+/**
+ * Respons penjadwalan lewat tautan: tampilan pembelian + janji yang baru dibuat (spec 2026-12-18 §5b).
+ * `client` hanya untuk server FE (penerbitan nomor register); FE tidak meneruskannya ke peramban.
+ */
+export type LinkScheduled = PurchaseView & {
+  appointmentId: number;
+  appointmentToken: string;
+  client: { name: string; email: string };
+};
+
+/** Nama dan email pasien pembelian. Tidak pernah melempar: sesinya sudah tercatat saat ini dipanggil. */
+async function clientOf(p: PurchaseRow): Promise<{ name: string; email: string }> {
+  try {
+    const c = await findWpUserContact(Number(p.patientId));
+    return { name: c?.name ?? '', email: c?.email ?? '' };
+  } catch (err) {
+    await logging.warn('package: kontak klien tidak terbaca untuk respons tautan', {
+      resource: 'package_purchase',
+      resourceId: p.id,
+      metadata: { error: err instanceof Error ? err.message : String(err) },
+    });
+    return { name: '', email: '' };
+  }
+}
 
 export async function purchaseForToken(token: string): Promise<PurchaseRow | null> {
   if (!SCHEDULE_TOKEN_RE.test(token)) return null;
@@ -119,7 +145,7 @@ export async function scheduleFromLink(
   token: string,
   input: LinkSessionInput,
   now: Date = new Date(),
-): Promise<PurchaseView> {
+): Promise<LinkScheduled> {
   const p = await purchaseForToken(token);
   if (!p) throw PURCHASE_NOT_FOUND;
   if (p.status !== PURCHASE_STATUS.ACTIVE) throw NOT_ACTIVE;
@@ -230,11 +256,13 @@ export async function scheduleFromLink(
     });
   }
 
+  // Token janji temu yang sama dengan booking publik dan klien pembelian: server FE menerbitkan nomor register darinya.
+  const scheduled = { appointmentId: created.id, appointmentToken: signAppointmentToken(created.id), client: await clientOf(p) };
   let cancelledMeanwhile = false;
   try {
     const fresh = (await findPurchase(p.id)) ?? p;
     cancelledMeanwhile = fresh.status === PURCHASE_STATUS.CANCELLED;
-    if (!cancelledMeanwhile) return await purchaseView(fresh, now);
+    if (!cancelledMeanwhile) return { ...(await purchaseView(fresh, now)), ...scheduled };
   } catch (err) {
     await logging.error('package: membangun tampilan setelah menjadwalkan gagal', err, {
       resource: 'package_purchase',
@@ -245,7 +273,7 @@ export async function scheduleFromLink(
   // Admin membatalkan pembelian setelah sesi ini tercatat: pembatalan itu juga melepas sesi ini, jadi
   // klien tidak boleh diberi tahu "terjadwal".
   if (cancelledMeanwhile) throw NOT_ACTIVE;
-  return scheduledFallbackView(p, item, created.id, input.date, start.slice(0, 5), now);
+  return { ...scheduledFallbackView(p, item, created.id, input.date, start.slice(0, 5), now), ...scheduled };
 }
 
 /** Jawaban sukses minimal bila tampilan penuh tidak bisa dibangun: sesi baru sudah tercatat. */
@@ -263,6 +291,7 @@ function scheduledFallbackView(
     status: 'active',
     packageName: p.packageName,
     professionalName: '',
+    professionalId: Number(p.doctorId),
     clinicId: Number(p.clinicId),
     currency: p.currency === 'USD' ? 'USD' : 'IDR',
     price: p.price,

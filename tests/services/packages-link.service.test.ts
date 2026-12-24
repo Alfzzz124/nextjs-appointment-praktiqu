@@ -4,6 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { scheduleTokenFor } from '@/lib/public/package-token';
+import { signAppointmentToken, verifyAppointmentIdToken } from '@/lib/public/appointment-token';
 import { SESSION_STATUS } from '@/repositories/wp/sessions.repo';
 
 const repo = vi.hoisted(() => ({
@@ -27,7 +28,7 @@ vi.mock('@/repositories/wp/sessions.repo', async (orig) => ({
 }));
 const hooks = vi.hoisted(() => ({ settlePackageSession: vi.fn() }));
 vi.mock('@/services/packages/session-hooks', () => hooks);
-const store = vi.hoisted(() => ({ findApproval: vi.fn() }));
+const store = vi.hoisted(() => ({ findApproval: vi.fn(), findWpUserContact: vi.fn() }));
 vi.mock('@/services/approval/store', async (orig) => ({ ...(await orig<typeof import('@/services/approval/store')>()), ...store }));
 const log = vi.hoisted(() => ({ logging: { error: vi.fn(), warn: vi.fn(), activity: vi.fn(), system: vi.fn(), audit: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
@@ -62,6 +63,7 @@ beforeEach(() => {
   sessions.findSessionById.mockResolvedValue({ id: 950, status: SESSION_STATUS.PENDING, slotDate: '2026-12-11', startTime: '10:00:00', timezone: 'Asia/Jakarta' });
   view.purchaseView.mockResolvedValue({ id: PUR });
   store.findApproval.mockResolvedValue(null);
+  store.findWpUserContact.mockResolvedValue({ email: 'ada@contoh.test', name: 'Ada' });
   appts.cancelPackageAppointment.mockResolvedValue(undefined);
   appts.confirmPackageAppointment.mockResolvedValue('booked');
 });
@@ -130,7 +132,9 @@ describe('scheduleFromLink', () => {
 
   it('konfirmasi gagal setelah tercatat: tetap berhasil, galat dicatat', async () => {
     appts.confirmPackageAppointment.mockRejectedValue(new Error('plugin mati'));
-    await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({ id: PUR });
+    await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({
+      id: PUR, appointmentId: 950, appointmentToken: signAppointmentToken(950), client: { name: 'Ada', email: 'ada@contoh.test' },
+    });
     expect(log.logging.error).toHaveBeenCalledWith(expect.any(String), expect.any(Error), expect.objectContaining({ resource: 'package_purchase' }));
   });
 
@@ -143,7 +147,9 @@ describe('scheduleFromLink', () => {
 
   it('janji tidak terbaca setelah tercatat: peringatan, bukan galat', async () => {
     sessions.findSessionById.mockResolvedValue(null);
-    await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({ id: PUR });
+    await expect(scheduleFromLink(TOKEN, input, NOW)).resolves.toEqual({
+      id: PUR, appointmentId: 950, appointmentToken: signAppointmentToken(950), client: { name: 'Ada', email: 'ada@contoh.test' },
+    });
     expect(appts.confirmPackageAppointment).not.toHaveBeenCalled();
     expect(log.logging.warn).toHaveBeenCalled();
   });
@@ -233,5 +239,40 @@ describe('cancelFromLink — fase 3: hanya pembelian active (spec 2026-12-18 §5
     repo.findPurchaseByTokenHash.mockResolvedValueOnce(purchase({ status }, [{ id: 's1', appointmentId: 950n, status: 'scheduled' }]));
     await expect(cancelFromLink(TOKEN, 950, NOW)).rejects.toMatchObject({ code: 'purchase_not_active' });
     expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+  });
+});
+
+describe('scheduleFromLink — token janji temu (spec 2026-12-18 §5b)', () => {
+  const input = { purchaseItemId: ITEM, date: '2026-12-11', startTime: '10:00' };
+
+  it('respons membawa appointmentId dan appointmentToken janji yang baru dibuat', async () => {
+    const r = await scheduleFromLink(TOKEN, input, NOW);
+    expect(r).toMatchObject({ id: PUR, appointmentId: 950, appointmentToken: signAppointmentToken(950) });
+    expect(verifyAppointmentIdToken(r.appointmentToken)).toBe(950);
+  });
+
+  it('tampilan gagal dibangun: token, klien, dan professionalId tetap ada di jawaban cadangan', async () => {
+    view.purchaseView.mockRejectedValue(new Error('db'));
+    const r = await scheduleFromLink(TOKEN, input, NOW);
+    expect(r).toMatchObject({
+      professionalId: 34, appointmentId: 950, appointmentToken: signAppointmentToken(950), client: { name: 'Ada', email: 'ada@contoh.test' },
+    });
+  });
+
+  it('klien untuk server FE: dari pasien pembelian; tanpa kontak atau galat baca → string kosong, sesi tetap terjadwal', async () => {
+    await scheduleFromLink(TOKEN, input, NOW);
+    expect(store.findWpUserContact).toHaveBeenCalledWith(522);
+    store.findWpUserContact.mockResolvedValueOnce(null);
+    expect((await scheduleFromLink(TOKEN, input, NOW)).client).toEqual({ name: '', email: '' });
+    store.findWpUserContact.mockRejectedValueOnce(new Error('db'));
+    expect((await scheduleFromLink(TOKEN, input, NOW)).client).toEqual({ name: '', email: '' });
+  });
+
+  it('nama dan email klien tidak ditulis ke log mana pun, juga saat tampilan gagal dibangun', async () => {
+    view.purchaseView.mockRejectedValue(new Error('db'));
+    await scheduleFromLink(TOKEN, input, NOW);
+    const logged = JSON.stringify(Object.values(log.logging).flatMap((f) => f.mock.calls));
+    expect(logged).not.toContain('Ada');
+    expect(logged).not.toContain('ada@contoh.test');
   });
 });

@@ -45,6 +45,8 @@ export type PurchaseView = {
   status: 'pending_payment' | 'active' | 'completed' | 'expired' | 'cancelled';
   packageName: string;
   professionalName: string;
+  /** wp user id psikolog (= doctorId pembelian), untuk register FE (spec 2026-12-18 §5b). */
+  professionalId: number;
   clinicId: number;
   currency: 'IDR' | 'USD';
   price: number;
@@ -132,6 +134,7 @@ export async function purchaseView(purchase: PurchaseRow, now: Date = new Date()
     status: purchase.status as PurchaseView['status'],
     packageName: purchase.packageName,
     professionalName: professionalNameOf(doctor),
+    professionalId: Number(purchase.doctorId),
     clinicId: Number(purchase.clinicId),
     currency: purchase.currency === 'USD' ? 'USD' : 'IDR',
     price: purchase.price,
