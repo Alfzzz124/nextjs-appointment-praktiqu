@@ -297,9 +297,11 @@ export async function createWcOrder(input: CreateWcOrderInput): Promise<CreateWc
   };
 }
 
-export async function getWcOrderStatus(orderId: number): Promise<WcOrderStatus> {
+/** `timeoutMs`: untuk pemanggil yang mengecek banyak order berurutan; bawaannya batas fetch sendiri (~300 d). */
+export async function getWcOrderStatus(orderId: number, opts: { timeoutMs?: number } = {}): Promise<WcOrderStatus> {
   const res = await wpFetch(`${WP_PAYMENTS_BASE}/order/${orderId}`, {
     headers: { 'X-PraktiQU-Service-Token': serviceToken() },
+    ...(opts.timeoutMs !== undefined ? { signal: AbortSignal.timeout(opts.timeoutMs) } : {}),
   }, `/payments/order/${orderId}`);
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);

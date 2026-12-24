@@ -6,7 +6,8 @@
  * paket boleh tidak publik, jadi pemeriksaannya lewat generateSlots, bukan pembaca publik.
  */
 import { PROFESSIONAL_STATUS, findDoctorById } from '@/repositories/wp/doctors.repo';
-import { isTooSoon } from '@/services/booking/booking-policy';
+import { findConflictingAppointments } from '@/repositories/wp/appointments.repo';
+import { isTooSoon, minutesUntil } from '@/services/booking/booking-policy';
 import { toMinutes } from '@/services/booking/slot-math';
 import { googleBusyForRange } from '@/services/integrations/google-busy.service';
 import { generateSlots } from '@/services/professional/availability.service';
@@ -49,15 +50,16 @@ export async function packageSlotsForRange(
   });
 }
 
-export async function checkPackageSlot(
+/** Jam praktik lewat generateSlots (libur, janji lain, Google ter-cache, jeda), lalu Google langsung. */
+async function freeInSchedule(
   target: SlotTarget,
-  slot: { date: string; startTime: string; lastDate: string; timeZone: string },
-  now: Date = new Date(),
-): Promise<SlotVerdict> {
-  if (isTooSoon(slot.date, slot.startTime, now)) return 'too_soon';
-  if (slot.date > slot.lastDate) return 'beyond_validity';
-
-  const free = await generateSlots(target.doctorId, slot.date, target.serviceId, target.clinicId);
+  slot: { date: string; startTime: string; timeZone: string },
+): Promise<'ok' | 'taken'> {
+  // Durasi sesinya, bukan durasi layanan saat ini: janjinya dibuat sepanjang itu, dan
+  // packageSlotsForRange menawarkan jamnya dengan durasi yang sama.
+  const free = await generateSlots(target.doctorId, slot.date, target.serviceId, target.clinicId, {
+    durationMinutes: target.durationMinutes,
+  });
   const hhmm = slot.startTime.slice(0, 5);
   if (!free.some((s) => s.startTime.slice(0, 5) === hhmm)) return 'taken';
 
@@ -74,6 +76,43 @@ export async function checkPackageSlot(
   const end = start + target.durationMinutes;
   if ((busy[slot.date] ?? []).some((b) => b.start < end && b.end > start)) return 'taken';
   return 'ok';
+}
+
+export async function checkPackageSlot(
+  target: SlotTarget,
+  slot: { date: string; startTime: string; lastDate: string; timeZone: string },
+  now: Date = new Date(),
+): Promise<SlotVerdict> {
+  if (isTooSoon(slot.date, slot.startTime, now)) return 'too_soon';
+  if (slot.date > slot.lastDate) return 'beyond_validity';
+  return freeInSchedule(target, slot);
+}
+
+export type StaffSlotVerdict = 'ok' | 'past' | 'crosses_midnight' | 'beyond_validity' | 'taken';
+
+/**
+ * Slot Janji Manual dari kuota paket (spec 2026-12-18 §2). Staf tidak terkena jeda minimum booking
+ * publik (isTooSoon sengaja hanya untuk publik); jam mulainya cukup di masa depan. Tanpa
+ * outsideSchedule: aturan jadwal yang sama dengan sesi paket. Dengan outsideSchedule (aturan "Jam lain
+ * / di luar jadwal"): hanya tidak boleh bentrok dengan janji psikolog yang masih hidup.
+ */
+export async function checkStaffPackageSlot(
+  target: SlotTarget,
+  slot: { date: string; startTime: string; lastDate: string; timeZone: string; outsideSchedule: boolean },
+  now: Date = new Date(),
+): Promise<StaffSlotVerdict> {
+  if (minutesUntil(slot.date, slot.startTime, now, slot.timeZone) <= 0) return 'past';
+  // Jam selesai harus tetap di hari yang sama (TIME KiviCare tidak membungkus tengah malam).
+  if (toMinutes(slot.startTime) + target.durationMinutes >= 24 * 60) return 'crosses_midnight';
+  if (slot.date > slot.lastDate) return 'beyond_validity';
+  if (!slot.outsideSchedule) return freeInSchedule(target, slot);
+  const clashes = await findConflictingAppointments({
+    doctorId: BigInt(target.doctorId),
+    date: slot.date,
+    startTime: slot.startTime,
+    endTime: plusMinutes(slot.startTime, target.durationMinutes),
+  });
+  return clashes.length > 0 ? 'taken' : 'ok';
 }
 
 /** Galat untuk jawaban 409/422 yang menyebut sesi mana (`packageItemId`/`purchaseItemId`, `date`, `startTime`). */

@@ -30,6 +30,13 @@ export const OWNER_ROUTES: readonly Rule[] = [
   rule('/api/v1/service-packages', ['GET', 'POST']),
   rule('/api/v1/service-packages/[a-z0-9]{10,40}', ['GET', 'PUT', 'DELETE']),
 
+  // Pembelian paket klien (Paket Klien, Janji Manual dari kuota) — cakupan sama dengan paket, spec 2026-12-18
+  rule('/api/v1/package-purchases', ['GET']),
+  rule('/api/v1/package-purchases/[a-z0-9]{10,40}', ['GET']),
+  rule('/api/v1/package-purchases/[a-z0-9]{10,40}/(?:resend-link|cancel|refund-done|sessions)', ['POST']),
+  rule('/api/v1/package-purchases/[a-z0-9]{10,40}/slots', ['GET']),
+  rule(`/api/v1/clients/${ID}/package-quota`, ['GET']),
+
   // Practice schedules of every psychologist at the clinic
   rule(`/api/v1/${SCHEDULES}`, ['GET', 'POST']),
   rule(`/api/v1/${SCHEDULES}/${ID}`, ['GET', 'PUT', 'DELETE']),

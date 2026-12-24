@@ -2,25 +2,26 @@
  * Pembelian paket yang tidak dibayar dilepas setelah TTL yang sama dengan booking publik
  * (spec 2026-12-08 §3): pembelian menjadi cancelled (cancelReason unpaid), janji PENDING-nya
  * dibatalkan lewat plugin, dan sesinya kembali. Pembayaran yang sedang berjalan atau sudah
- * lunas tidak disentuh — sama persis dengan unpaid-booking.ts.
+ * lunas tidak disentuh — sama persis dengan unpaid-booking.ts — termasuk checkout yang baru
+ * dibuka (klaim segar, lihat claimPackagePayment).
  *
  * Dijalankan oleh job Action Scheduler `praktiqu_package_unpaid_cancel` (plugin 1.10.0),
  * oleh pembayaran yang gagal/kedaluwarsa, dan oleh rekonsiliasi per jam sebagai cadangan.
  */
-import { prisma } from '@/lib/db';
 import { jobs } from '@/lib/jobs/client';
 import { registerJobHandler } from '@/lib/jobs/webhook-handler';
 import { logging } from '@/lib/logging';
 import {
   PURCHASE_STATUS,
   SESSION_QUOTA_STATUS,
-  cancelPendingPurchase,
+  STAFF_CANCEL_REASON,
+  cancelPurchaseIfNoPayment,
   findPurchase,
   resolveSession,
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
 import { SESSION_STATUS, listSessionsByIds } from '@/repositories/wp/sessions.repo';
-import { findApprovals } from '@/services/approval/store';
+import { APPROVAL_STATE, findApprovals } from '@/services/approval/store';
 import { unpaidBookingTtlMinutes } from '@/services/public/unpaid-booking';
 import { cancelPackageAppointment } from './appointments';
 
@@ -29,7 +30,8 @@ export const PACKAGE_UNPAID_CANCEL_HOOK = 'praktiqu_package_unpaid_cancel' as co
 /** Event webhook yang dikirim Jobs::handle_package_unpaid_cancel(). */
 export const PACKAGE_UNPAID_CANCEL_EVENT = 'package.unpaid_cancel' as const;
 
-export type PurchaseCancelReason = 'unpaid' | 'payment_failed' | 'checkout_failed';
+/** 'staff': admin membatalkan pembelian yang masih pending_payment (spec 2026-12-18 §2). */
+export type PurchaseCancelReason = 'unpaid' | 'payment_failed' | 'checkout_failed' | 'staff';
 
 const PURCHASE_ID_RE = /^[a-z0-9]{10,40}$/;
 
@@ -52,9 +54,10 @@ export async function schedulePackageUnpaidCancel(purchaseId: string, now: Date 
  * Batalkan janji PENDING atau BOOKED (mis. staf menandainya lunas) yang tidak ditahan untuk
  * persetujuan, lalu kembalikan sesinya; sama dengan sapuan pembelian batal di rekonsiliasi.
  * Janji yang ditahan atau sudah CHECK_IN/CHECK_OUT dibiarkan scheduled (janji hidup tidak
- * boleh kehilangan kuotanya).
+ * boleh kehilangan kuotanya). `releaseAwaiting` (batal staf): janji yang masih menunggu persetujuan
+ * ikut dibatalkan, karena pembeliannya tidak pernah lunas dan sudah diputuskan batal.
  */
-export async function releaseSessions(purchase: PurchaseRow, now: Date): Promise<void> {
+export async function releaseSessions(purchase: PurchaseRow, now: Date, releaseAwaiting = false): Promise<void> {
   const scheduled = purchase.items.flatMap((i) => i.sessions.filter((s) => s.status === SESSION_QUOTA_STATUS.SCHEDULED));
   if (scheduled.length === 0) return;
   const ids = scheduled.map((s) => Number(s.appointmentId));
@@ -67,7 +70,8 @@ export async function releaseSessions(purchase: PurchaseRow, now: Date): Promise
     const id = Number(s.appointmentId);
     const row = rows.get(id);
     if (row && (row.status === SESSION_STATUS.PENDING || row.status === SESSION_STATUS.BOOKED)) {
-      if (approvals.has(id)) {
+      const approval = approvals.get(id);
+      if (approval && !(releaseAwaiting && approval.state === APPROVAL_STATE.AWAITING)) {
         // Janji masih hidup: kuotanya tidak boleh kembali. Sesi dibiarkan scheduled.
         await logging.warn('package: janji ditahan persetujuan, tidak dilepas bersama pembelian', {
           resource: 'session',
@@ -110,14 +114,9 @@ export async function cancelPurchaseIfUnpaid(
   const purchase = await findPurchase(purchaseId);
   if (!purchase || purchase.status !== PURCHASE_STATUS.PENDING_PAYMENT) return false;
 
-  const live = await prisma.paymentOrder.findFirst({
-    where: { packagePurchaseId: purchaseId, status: { in: ['pending', 'paid'] } },
-    select: { id: true },
-  });
-  if (live) return false;
-
-  if (!(await cancelPendingPurchase(purchaseId, reason, now))) return false;
-  await releaseSessions(purchase, now);
+  // Ditolak karena checkout sedang dibuka: rekonsiliasi per jam mencobanya lagi.
+  if (!(await cancelPurchaseIfNoPayment(purchaseId, reason, now))) return false;
+  await releaseSessions(purchase, now, reason === STAFF_CANCEL_REASON);
   await logging.audit('package_purchase.cancelled', {
     userId: null,
     resource: 'package_purchase',

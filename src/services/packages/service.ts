@@ -63,7 +63,7 @@ export type PackageView = {
 
 const MISSING_NAME = '(layanan tidak ditemukan)';
 
-function inScope(row: { clinicId: bigint; doctorId: bigint }, scope: ServiceScope): boolean {
+export function inScope(row: { clinicId: bigint; doctorId: bigint }, scope: ServiceScope): boolean {
   if (scope.empty) return false;
   if (scope.clinicId !== null && row.clinicId !== scope.clinicId) return false;
   if (scope.doctorId !== null && row.doctorId !== scope.doctorId) return false;

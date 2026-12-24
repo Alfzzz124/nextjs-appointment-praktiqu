@@ -11,6 +11,7 @@
  */
 import { logging } from '@/lib/logging';
 import { DEFAULT_TIMEZONE } from '@/lib/time';
+import { signAppointmentToken } from '@/lib/public/appointment-token';
 import { SCHEDULE_TOKEN_RE, hashScheduleToken } from '@/lib/public/package-token';
 import { isWpSlotTaken } from '@/lib/wp-endpoint';
 import {
@@ -27,15 +28,15 @@ import { findDoctorById } from '@/repositories/wp/doctors.repo';
 import { findMappingsByIds, type ClinicServiceRow } from '@/repositories/wp/services.repo';
 import { SESSION_STATUS, findSessionById } from '@/repositories/wp/sessions.repo';
 import { isBeingConfirmed } from '@/services/approval/service';
-import { findApproval } from '@/services/approval/store';
-import { localDate } from '@/services/booking/booking-policy';
+import { findApproval, findWpUserContact } from '@/services/approval/store';
 import type { PublicDaySlots } from '@/services/public/public-catalog.service';
 import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
 import type { PackageError } from './errors';
-import { PACKAGE_CANCEL_CUTOFF_MINUTES, isBeforeCancelCutoff, lastSchedulableDate } from './policy';
+import { PACKAGE_CANCEL_CUTOFF_MINUTES, isBeforeCancelCutoff, lastSchedulableDate, purchaseLastValidDate } from './policy';
 import { settlePackageSession } from './session-hooks';
 import { checkPackageSlot, hhmmss, packageSlotsForRange, plusMinutes, slotProblem } from './slots';
 import type { LinkSessionInput } from './public-validation';
+import { mappingUsable } from './staff-view';
 import { purchaseView, type PurchaseView } from './view';
 
 const PURCHASE_NOT_FOUND: PackageError = {
@@ -64,6 +65,32 @@ const PAST_CUTOFF: PackageError = {
   message: 'Batas pembatalan sudah lewat (24 jam sebelum sesi). Hubungi klinik.',
 };
 
+/**
+ * Respons penjadwalan lewat tautan: tampilan pembelian, plus data janji yang baru dibuat HANYA bila server
+ * FE memintanya (header X-Praktiqu-Register, spec 2026-12-18 §5b) untuk menerbitkan nomor register. FE
+ * lama meneruskan seluruh `data` ke peramban, jadi tanpa permintaan itu nama, email, dan token tidak keluar.
+ */
+export type LinkScheduled = PurchaseView & {
+  appointmentId?: number;
+  appointmentToken?: string;
+  client?: { name: string; email: string };
+};
+
+/** Nama dan email pasien pembelian. Tidak pernah melempar: sesinya sudah tercatat saat ini dipanggil. */
+async function clientOf(p: PurchaseRow): Promise<{ name: string; email: string }> {
+  try {
+    const c = await findWpUserContact(Number(p.patientId));
+    return { name: c?.name ?? '', email: c?.email ?? '' };
+  } catch (err) {
+    await logging.warn('package: kontak klien tidak terbaca untuk respons tautan', {
+      resource: 'package_purchase',
+      resourceId: p.id,
+      metadata: { error: err instanceof Error ? err.message : String(err) },
+    });
+    return { name: '', email: '' };
+  }
+}
+
 export async function purchaseForToken(token: string): Promise<PurchaseRow | null> {
   if (!SCHEDULE_TOKEN_RE.test(token)) return null;
   const p = await findPurchaseByTokenHash(hashScheduleToken(token));
@@ -71,17 +98,15 @@ export async function purchaseForToken(token: string): Promise<PurchaseRow | nul
   return p;
 }
 
-async function lastDateFor(purchase: PurchaseRow, now: Date): Promise<{ tz: string; lastDate: string }> {
+export async function lastDateFor(purchase: PurchaseRow, now: Date): Promise<{ tz: string; lastDate: string }> {
   const doctor = await findDoctorById(purchase.doctorId);
   const tz = doctor?.timezone || DEFAULT_TIMEZONE;
-  return { tz, lastDate: lastSchedulableDate(now, purchase.expiresAt ? localDate(purchase.expiresAt, tz) : null, tz) };
+  return { tz, lastDate: lastSchedulableDate(now, purchaseLastValidDate(purchase.expiresAt, tz), tz) };
 }
 
-async function usableMapping(purchase: PurchaseRow, mappingId: bigint): Promise<ClinicServiceRow | null> {
+export async function usableMapping(purchase: PurchaseRow, mappingId: bigint): Promise<ClinicServiceRow | null> {
   const m = (await findMappingsByIds([mappingId])).find((x) => x.id === mappingId);
-  return m && m.isActive && m.doctorId === purchase.doctorId && m.clinicId === purchase.clinicId && m.optionOf?.removed !== true
-    ? m
-    : null;
+  return mappingUsable(m, purchase) ? m : null;
 }
 
 async function freshView(purchase: PurchaseRow, now: Date): Promise<PurchaseView> {
@@ -120,7 +145,8 @@ export async function scheduleFromLink(
   token: string,
   input: LinkSessionInput,
   now: Date = new Date(),
-): Promise<PurchaseView> {
+  opts: { register?: boolean } = {},
+): Promise<LinkScheduled> {
   const p = await purchaseForToken(token);
   if (!p) throw PURCHASE_NOT_FOUND;
   if (p.status !== PURCHASE_STATUS.ACTIVE) throw NOT_ACTIVE;
@@ -210,7 +236,7 @@ export async function scheduleFromLink(
     throw (rec as { reason: string }).reason === 'quota_exhausted' ? QUOTA : NOT_ACTIVE;
   }
 
-  // Sesi sudah tercatat dan menghabiskan kuota: mulai dari sini tidak ada yang boleh melempar,
+  // Sesi sudah tercatat dan menghabiskan kuota: mulai dari sini galat tidak boleh dilempar,
   // karena 500 mengundang klien mengulang dan menghabiskan kuota lagi. Janji PENDING yang
   // tertinggal pada pembelian aktif dikonfirmasi ulang oleh rekonsiliasi per jam (Task 11).
   try {
@@ -231,8 +257,15 @@ export async function scheduleFromLink(
     });
   }
 
+  // Token janji temu yang sama dengan booking publik dan klien pembelian: server FE menerbitkan nomor register darinya.
+  const register = opts.register
+    ? { appointmentId: created.id, appointmentToken: signAppointmentToken(created.id), client: await clientOf(p) }
+    : {};
+  let cancelledMeanwhile = false;
   try {
-    return await freshView(p, now);
+    const fresh = (await findPurchase(p.id)) ?? p;
+    cancelledMeanwhile = fresh.status === PURCHASE_STATUS.CANCELLED;
+    if (!cancelledMeanwhile) return { ...(await purchaseView(fresh, now)), ...register };
   } catch (err) {
     await logging.error('package: membangun tampilan setelah menjadwalkan gagal', err, {
       resource: 'package_purchase',
@@ -240,7 +273,10 @@ export async function scheduleFromLink(
       metadata: { appointmentId: created.id },
     });
   }
-  return scheduledFallbackView(p, item, created.id, input.date, start.slice(0, 5), now);
+  // Admin membatalkan pembelian setelah sesi ini tercatat: pembatalan itu juga melepas sesi ini, jadi
+  // klien tidak boleh diberi tahu "terjadwal".
+  if (cancelledMeanwhile) throw NOT_ACTIVE;
+  return { ...scheduledFallbackView(p, item, created.id, input.date, start.slice(0, 5), now), ...register };
 }
 
 /** Jawaban sukses minimal bila tampilan penuh tidak bisa dibangun: sesi baru sudah tercatat. */
@@ -258,6 +294,7 @@ function scheduledFallbackView(
     status: 'active',
     packageName: p.packageName,
     professionalName: '',
+    professionalId: Number(p.doctorId),
     clinicId: Number(p.clinicId),
     currency: p.currency === 'USD' ? 'USD' : 'IDR',
     price: p.price,
@@ -295,6 +332,8 @@ function scheduledFallbackView(
 export async function cancelFromLink(token: string, appointmentId: number, now: Date = new Date()): Promise<PurchaseView> {
   const p = await purchaseForToken(token);
   if (!p) throw PURCHASE_NOT_FOUND;
+  // expired/completed: tidak ada sesi masa depan di sana; aturannya dirapikan (spec 2026-12-18 §5.4).
+  if (p.status !== PURCHASE_STATUS.ACTIVE) throw NOT_ACTIVE;
   const session = p.items.flatMap((i) => i.sessions).find((s) => Number(s.appointmentId) === appointmentId);
   if (!session || session.status !== SESSION_QUOTA_STATUS.SCHEDULED) {
     throw { _tag: 'not_found', code: 'session_not_found', message: 'Sesi tidak ditemukan' } satisfies PackageError;

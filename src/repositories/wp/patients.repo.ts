@@ -348,3 +348,49 @@ export async function patientIdsInClinic(ids: number[], clinicId: bigint): Promi
   );
   return new Set(rows.map((r) => Number(r.patient_id)));
 }
+
+/**
+ * Pasien per id, satu query (daftar dan rincian Paket Klien membaca ≤ 50 sekaligus). Pengguna tanpa
+ * kapabilitas kiviCare_patient tidak ikut.
+ */
+export async function findPatientsByIds(ids: bigint[]): Promise<WpPatient[]> {
+  const wanted = [...new Set(ids.map(String))];
+  if (wanted.length === 0) return [];
+  const rows = await prisma.$queryRawUnsafe<RawRow[]>(
+    `SELECT ${USER_COLUMNS},
+            ${metaSelects(META_KEYS)},
+            (SELECT pcm.clinic_id FROM wp_kc_patient_clinic_mappings pcm
+              WHERE pcm.patient_id = u.ID ORDER BY pcm.id ASC LIMIT 1) AS clinic_id
+       FROM wp_users AS u
+       ${metaJoins(META_KEYS)}
+      WHERE u.ID IN (${wanted.map(() => '?').join(',')}) AND ${HAS_ROLE_SQL}`,
+    ...wanted.map((id) => BigInt(id)),
+    ...ROLE_ARGS,
+  );
+  return rows.map(toPatient);
+}
+
+/**
+ * Id pasien yang email, nama tampilan, nama depan, atau nama belakangnya cocok (LIKE), terbaru dulu,
+ * paling banyak `limit`. Dipakai pencarian Paket Klien; daftar pembeliannya disaring dengan IN (…),
+ * bukan JOIN, karena kolase wp_users dan tabel aplikasi berbeda.
+ */
+export async function findPatientIdsMatching(search: string, limit: number): Promise<bigint[]> {
+  const term = likeTerm(search.trim());
+  const rows = await prisma.$queryRawUnsafe<Array<{ ID: bigint | number }>>(
+    `SELECT u.ID
+       FROM wp_users AS u
+       ${metaJoins(['first_name', 'last_name'])}
+      WHERE ${HAS_ROLE_SQL}
+        AND (u.user_email LIKE ? OR u.display_name LIKE ? OR m_first_name.meta_value LIKE ? OR m_last_name.meta_value LIKE ?)
+      ORDER BY u.ID DESC
+      LIMIT ?`,
+    ...ROLE_ARGS,
+    term,
+    term,
+    term,
+    term,
+    limit,
+  );
+  return rows.map((r) => BigInt(r.ID));
+}

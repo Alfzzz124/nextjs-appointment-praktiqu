@@ -9,7 +9,7 @@ import {
 } from '@/services/payments/payment.service';
 import { badRequest, notFound, conflict } from '@/lib/problem-details';
 import type { PaymentMethod } from '@/lib/wp-endpoint';
-import { paymentErrorProblem } from '@/services/payments/payment-errors';
+import { PaidByPackageError, paymentErrorProblem } from '@/services/payments/payment-errors';
 
 export const dynamic = 'force-dynamic';
 
@@ -51,6 +51,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
     if (err instanceof PaymentAlreadyInitiatedError) {
       const p = conflict('payment_already_initiated', 'Payment already initiated — check status instead');
+      return NextResponse.json(p, { status: p.status });
+    }
+    // Before the shared mapping: its sentence for this code is written for staff and bills.
+    if (err instanceof PaidByPackageError) {
+      const p = conflict('paid_by_package', 'Sesi ini termasuk paket Anda, jadi tidak perlu pembayaran terpisah.');
       return NextResponse.json(p, { status: p.status });
     }
     const paymentProblem = paymentErrorProblem(err);

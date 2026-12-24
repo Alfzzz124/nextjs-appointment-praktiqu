@@ -118,3 +118,35 @@ export function buildPurchasePaidAfterCancelEmail(f: {
     html: paragraphs.map((s) => `<p>${escapeHtml(s)}</p>`).join('\n'),
   };
 }
+
+export type PackageReminderInput = {
+  clientName: string;
+  packageName: string;
+  professionalName: string;
+  /** Tanggal kedaluwarsa yang sudah diformat (formatWaktu, zona klinik). */
+  expiresOn: string;
+  remaining: number;
+  link: string;
+};
+
+/** Pengingat masa berlaku H-14 / H-3 (spec 2026-12-18 §3). Gaya sama dengan email konfirmasi paket. */
+export function buildPackageReminderEmail(f: PackageReminderInput, language: PatientLanguage = 'id'): BuiltEmail {
+  const en = language === 'en';
+  const subject = en ? `Your package ${f.packageName} is valid until ${f.expiresOn}` : `Paket ${f.packageName} berlaku sampai ${f.expiresOn}`;
+  const hello = en ? `Hello ${f.clientName},` : `Halo ${f.clientName},`;
+  const main = en
+    ? `Your package ${f.packageName} with ${f.professionalName} is valid until ${f.expiresOn}; ${f.remaining} session(s) left.`
+    : `Paket Anda (${f.packageName} bersama ${f.professionalName}) berlaku sampai ${f.expiresOn}; sisa ${f.remaining} sesi.`;
+  const rule = en
+    ? 'Every session has to take place by that date. Sessions not used by then expire.'
+    : 'Semua sesi harus berlangsung paling lambat tanggal itu. Sesi yang belum terpakai setelahnya hangus.';
+  const label = en ? 'Book your sessions' : 'Jadwalkan sesi';
+  const keep = en
+    ? 'The link is the key to your package. Do not forward it.'
+    : 'Tautan ini adalah kunci paket Anda. Jangan diteruskan ke orang lain.';
+
+  const text = [hello, main, rule, `${label}: ${f.link}`, keep].join('\n\n');
+  const p = (s: string) => `<p>${escapeHtml(s)}</p>`;
+  const html = [p(hello), p(main), p(rule), `<p><a href="${escapeHtml(f.link)}">${escapeHtml(label)}</a></p>`, p(keep)].join('\n');
+  return { subject, html, text };
+}

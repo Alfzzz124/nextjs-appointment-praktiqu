@@ -1,5 +1,8 @@
 // src/app/api/v1/public/package-purchases/by-token/[token]/sessions/route.ts
-/** POST …/by-token/{token}/sessions { purchaseItemId, date, startTime } — jadwalkan satu sesi dari kuota. */
+/**
+ * POST …/by-token/{token}/sessions { purchaseItemId, date, startTime } — jadwalkan satu sesi dari kuota.
+ * Header `X-Praktiqu-Register: 1` (hanya server FE) menambahkan data penerbitan nomor register.
+ */
 import { NextRequest, NextResponse } from 'next/server';
 import { validationError } from '@/lib/problem-details';
 import { scheduleFromLink } from '@/services/packages/link.service';
@@ -18,7 +21,8 @@ export async function POST(req: NextRequest, { params }: { params: { token: stri
     return NextResponse.json(p, { status: p.status });
   }
   try {
-    const data = await scheduleFromLink(params.token, parsed.data);
+    const register = req.headers.get('x-praktiqu-register') === '1';
+    const data = await scheduleFromLink(params.token, parsed.data, new Date(), { register });
     return NextResponse.json({ data }, { status: 201 });
   } catch (err) {
     return publicPackageErrorResponse(err);

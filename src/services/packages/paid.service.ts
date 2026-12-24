@@ -23,11 +23,13 @@ import { DEFAULT_TIMEZONE, buildUtcDateTime } from '@/lib/time';
 import {
   PURCHASE_STATUS,
   SESSION_QUOTA_STATUS,
+  STAFF_CANCEL_REASON,
   activatePurchase,
   findPurchase,
   markConfirmationSent,
   markRefundOwed,
   type PurchaseRow,
+  type SessionOrigin,
 } from '@/repositories/package-purchases.repo';
 import { findDoctorById } from '@/repositories/wp/doctors.repo';
 import { findPatientLanguage } from '@/repositories/wp/patient-language.repo';
@@ -39,6 +41,7 @@ import { formatWaktu } from '@/services/session/reminder-email';
 import { confirmPackageAppointment } from './appointments';
 import { buildPackageConfirmationEmail, buildPurchasePaidAfterCancelEmail } from './emails';
 import { expiresAtFor } from './policy';
+import { sessionStarted } from './refund';
 import { settlePackageSessionSafe } from './session-hooks';
 import { purchaseView } from './view';
 
@@ -47,6 +50,7 @@ export async function confirmScheduledSessions(purchase: PurchaseRow, order: Pay
   const scheduled = purchase.items.flatMap((i) => i.sessions.filter((s) => s.status === SESSION_QUOTA_STATUS.SCHEDULED));
   if (scheduled.length === 0) return 0;
   const rows = await listSessionsByIds(scheduled.map((s) => Number(s.appointmentId)));
+  const origins = new Map(scheduled.map((s) => [Number(s.appointmentId), s.origin as SessionOrigin]));
   let confirmed = 0;
   for (const row of rows) {
     try {
@@ -56,7 +60,7 @@ export async function confirmScheduledSessions(purchase: PurchaseRow, order: Pay
         await settlePackageSessionSafe(row.id, unactivated ? 'cancelled_unactivated' : 'cancelled', now);
         continue;
       }
-      const outcome = await confirmPackageAppointment(row, order, now);
+      const outcome = await confirmPackageAppointment(row, order, now, origins.get(row.id));
       if (outcome !== 'skipped') confirmed += 1;
     } catch (err) {
       // Dicatat, tidak dilempar: panggilan berikutnya (polling, rekonsiliasi) mengulang sesi ini.
@@ -70,17 +74,25 @@ export async function confirmScheduledSessions(purchase: PurchaseRow, order: Pay
   return confirmed;
 }
 
-export async function sendPackageConfirmation(purchaseId: string, now: Date = new Date()): Promise<void> {
+export type ConfirmationDelivery = 'sent' | 'no_email' | 'failed';
+
+/**
+ * Kirim email konfirmasi paket (dengan tautan penjadwalan) sekali, tanpa menandai apa pun. Tidak pernah
+ * melempar. Dipakai jalur lunas (lewat sendPackageConfirmation) dan "Kirim ulang tautan" staf
+ * (spec 2026-12-18 §2), yang mengirim TAUTAN YANG SAMA: token tautan deterministik per pembelian.
+ */
+export async function deliverPackageConfirmation(purchaseId: string, now: Date = new Date()): Promise<ConfirmationDelivery> {
   try {
     const purchase = await findPurchase(purchaseId);
-    if (!purchase) return;
+    // Dibatalkan di antara pemanggil dan sini: tautannya sudah mati, jangan kabari klien paketnya aktif.
+    if (!purchase || purchase.status === PURCHASE_STATUS.CANCELLED) return 'failed';
     const contact = await findWpUserContact(Number(purchase.patientId));
     if (!contact) {
       await logging.warn('package: klien tanpa email — konfirmasi paket tidak terkirim', {
         resource: 'package_purchase',
         resourceId: purchaseId,
       });
-      return;
+      return 'no_email';
     }
     const view = await purchaseView(purchase, now);
     const doctor = await findDoctorById(purchase.doctorId);
@@ -93,8 +105,12 @@ export async function sendPackageConfirmation(purchaseId: string, now: Date = ne
     };
     // Janji PENDING milik pembelian aktif = ditahan untuk persetujuan psikolog, belum terjadwal.
     const held = (s: (typeof scheduledRows)[number]) => s.appointmentStatus === SESSION_STATUS.PENDING;
+    // PENDING yang jamnya sudah lewat tidak pernah dikonfirmasi (confirmPackageAppointment) dan tidak akan
+    // ditanggapi lagi: tidak ditulis terjadwal maupun menunggu persetujuan.
+    const passed = (s: (typeof scheduledRows)[number]) =>
+      held(s) && sessionStarted({ slotDate: s.date, startTime: s.startTime, timezone: tz }, now);
     const sessions = scheduledRows.filter((s) => !held(s)).map(fmt);
-    const awaitingApproval = scheduledRows.filter(held).map(fmt);
+    const awaitingApproval = scheduledRows.filter((s) => held(s) && !passed(s)).map(fmt);
     const built = buildPackageConfirmationEmail(
       {
         clientName: contact.name,
@@ -111,10 +127,20 @@ export async function sendPackageConfirmation(purchaseId: string, now: Date = ne
     const sent = await sendEmail({ to: contact.email, subject: built.subject, html: built.html, text: built.text, template: 'package_confirmation' });
     if (sent && sent.ok === false) {
       await logging.error('package: email konfirmasi paket ditolak pengirim', sent, { resource: 'package_purchase', resourceId: purchaseId });
-      return;
+      return 'failed';
     }
-    // Ditandai hanya setelah terkirim; gagal kirim membiarkannya NULL supaya panggilan berikutnya mengulang.
-    // Proses yang mati di antara kirim dan tanda ini mengirim satu email dobel: diterima.
+    return 'sent';
+  } catch (err) {
+    await logging.error('package: email konfirmasi paket gagal', err, { resource: 'package_purchase', resourceId: purchaseId });
+    return 'failed';
+  }
+}
+
+export async function sendPackageConfirmation(purchaseId: string, now: Date = new Date()): Promise<void> {
+  if ((await deliverPackageConfirmation(purchaseId, now)) !== 'sent') return;
+  // Ditandai hanya setelah terkirim; gagal kirim membiarkannya NULL supaya panggilan berikutnya mengulang.
+  // Proses yang mati di antara kirim dan tanda ini mengirim satu email dobel: diterima.
+  try {
     await markConfirmationSent(purchaseId, now);
   } catch (err) {
     await logging.error('package: email konfirmasi paket gagal', err, { resource: 'package_purchase', resourceId: purchaseId });
@@ -163,6 +189,17 @@ export async function recordPurchasePaidAfterCancel(purchase: PurchaseRow, order
   }
 }
 
+/**
+ * Order lunas milik pembelian cancelled. Dibatalkan staf SETELAH lunas (fase 3): uangnya sudah
+ * diperhitungkan di refund pembatalan itu, jadi replay webhook/polling bukan pembayaran-setelah-batal.
+ * Selain itu: pembayaran-setelah-batal. Tanpa gerbang justPaid: bila proses mati setelah markPaid,
+ * polling/rekonsiliasi berikutnya tetap mencatatnya (markRefundOwed idempoten).
+ */
+async function paidWhileCancelled(purchase: PurchaseRow, order: PaymentOrder, now: Date): Promise<void> {
+  if (purchase.cancelReason === STAFF_CANCEL_REASON && purchase.purchasedAt) return;
+  await recordPurchasePaidAfterCancel(purchase, order, now);
+}
+
 export async function applyPaidSideEffectsPackage(
   order: PaymentOrder,
   opts: { justPaid?: boolean } = {},
@@ -173,10 +210,7 @@ export async function applyPaidSideEffectsPackage(
   if (!purchase) return;
 
   if (purchase.status === PURCHASE_STATUS.CANCELLED) {
-    // Di fase 2 satu-satunya jalur batal adalah cancelPendingPurchase, jadi pembelian batal dengan
-    // order lunas selalu pembayaran-setelah-batal. Tanpa gerbang justPaid: bila proses mati setelah
-    // markPaid, polling/rekonsiliasi berikutnya tetap mencatatnya (markRefundOwed idempoten).
-    await recordPurchasePaidAfterCancel(purchase, order, now);
+    await paidWhileCancelled(purchase, order, now);
     return;
   }
 
@@ -188,8 +222,10 @@ export async function applyPaidSideEffectsPackage(
       expiresAtFor(now, purchase.validityDays, doctor?.timezone || DEFAULT_TIMEZONE),
     );
     if (!activated) {
-      // Pemanggil lain mengaktifkannya di antara baca dan tulis; ia yang mengirim email.
+      // Pemanggil lain mengaktifkannya di antara baca dan tulis (ia yang mengirim email), atau
+      // pembeliannya baru saja dibatalkan: uangnya sudah masuk, jadi harus tercatat untuk dikembalikan.
       const again = await findPurchase(purchase.id);
+      if (again?.status === PURCHASE_STATUS.CANCELLED) await paidWhileCancelled(again, order, now);
       if (!again || again.status !== PURCHASE_STATUS.ACTIVE) return;
     }
   } else if (purchase.status !== PURCHASE_STATUS.ACTIVE) {

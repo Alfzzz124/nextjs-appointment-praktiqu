@@ -69,7 +69,7 @@ const KNOWN: Record<string, Known> = {
   'src/services/packages/appointments.ts': {
     writes: 2,
     approvalAware: true,
-    why: 'paket sesi: pembatalan janji paket (tanpa refund) dan konfirmasi sesi lunas (persetujuan atau BOOKED)',
+    why: 'paket sesi: pembatalan janji paket (tanpa refund) dan satu tulisan BOOKED untuk konfirmasi sesi lunas (persetujuan atau BOOKED) dan Janji Manual dari kuota (tanpa persetujuan psikolog, spec 2026-12-18 keputusan 4)',
   },
   'src/repositories/wp/sessions.repo.ts': { writes: 2, approvalAware: false, why: 'defines setSessionStatusDirect (raw UPDATE)' },
   'src/repositories/wp/appointments.write.ts': {

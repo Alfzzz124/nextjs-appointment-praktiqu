@@ -29,6 +29,7 @@ vi.mock('@/lib/db', () => ({ prisma: db }));
 const wpEndpoint = vi.hoisted(() => ({ createWcOrder: vi.fn(), getWcOrderStatus: vi.fn() }));
 vi.mock('@/lib/wp-endpoint', () => wpEndpoint);
 
+const packages = vi.hoisted(() => ({ isPackageAppointment: vi.fn() }));
 // Paket sesi (fase 2): jalur ini kini bertanya "sesi paket?" — di tes ini selalu bukan.
 vi.mock('@/services/packages/session-hooks', () => ({
   isPackageAppointmentSafe: async () => false,
@@ -36,7 +37,7 @@ vi.mock('@/services/packages/session-hooks', () => ({
 }));
 vi.mock('@/repositories/package-purchases.repo', async (orig) => ({
   ...(await orig<typeof import('@/repositories/package-purchases.repo')>()),
-  isPackageAppointment: async () => false,
+  isPackageAppointment: packages.isPackageAppointment,
 }));
 
 const jobsClient = vi.hoisted(() => ({ jobs: { enqueue: vi.fn(), cancel: vi.fn() } }));
@@ -105,6 +106,7 @@ import {
   cancelIfStillPending,
   AppointmentNotFoundError, AppointmentNotPendingError, PaymentAlreadyInitiatedError,
 } from '@/services/payments/payment.service';
+import { PaidByPackageError } from '@/services/payments/payment-errors';
 import { calculateTax, getBill } from '@/services/billing/bill.service';
 import {
   ChargeMismatchError,
@@ -159,6 +161,7 @@ beforeEach(() => {
   approval.holdForApproval.mockResolvedValue(true);
   approval.completeApproval.mockResolvedValue(undefined);
   approval.publicApprovalFor.mockResolvedValue(null);
+  packages.isPackageAppointment.mockResolvedValue(false);
   // No option rows: every clinic is not international unless a test says otherwise.
   db.kcOption.findMany.mockResolvedValue([]);
   sessions.findSessionById.mockResolvedValue(appointmentRow('PENDING'));
@@ -303,6 +306,29 @@ describe('initiatePublicPayment', () => {
       }),
     }));
     expect(result.chargedCurrency).toBe('USD');
+  });
+});
+
+describe('initiatePublicPayment — janji sesi paket', () => {
+  beforeEach(() => db.paymentOrder.findFirst.mockResolvedValue(null));
+
+  const nothingWritten = () => {
+    expect(wpEndpoint.createWcOrder).not.toHaveBeenCalled();
+    expect(db.paymentOrder.create).not.toHaveBeenCalled();
+    expect(jobsClient.jobs.enqueue).not.toHaveBeenCalled();
+  };
+
+  it('ditolak PaidByPackageError sebelum order WooCommerce dan sebelum baris apa pun', async () => {
+    packages.isPackageAppointment.mockResolvedValue(true);
+    await expect(initiatePublicPayment(APPOINTMENT)).rejects.toBeInstanceOf(PaidByPackageError);
+    expect(packages.isPackageAppointment).toHaveBeenCalledWith(APPOINTMENT);
+    nothingWritten();
+  });
+
+  it('pencarian sesi paket gagal: galatnya merambat, tidak ada tagihan', async () => {
+    packages.isPackageAppointment.mockRejectedValue(new Error('db down'));
+    await expect(initiatePublicPayment(APPOINTMENT)).rejects.toThrow('db down');
+    nothingWritten();
   });
 });
 

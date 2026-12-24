@@ -1,6 +1,6 @@
 // tests/unit/packages/emails.test.ts
 import { describe, expect, it } from 'vitest';
-import { buildPackageConfirmationEmail, buildPurchasePaidAfterCancelEmail } from '@/services/packages/emails';
+import { buildPackageConfirmationEmail, buildPackageReminderEmail, buildPurchasePaidAfterCancelEmail } from '@/services/packages/emails';
 
 const base = {
   clientName: 'Ada <b>', packageName: 'Paket Terapi 4 Sesi', professionalName: 'Dianda',
@@ -41,5 +41,27 @@ describe('email paket dibayar setelah batal', () => {
     expect(e.subject).toBe('Pembayaran masuk untuk paket yang sudah dibatalkan: Ada');
     expect(e.text).toContain('Rp 1.500.000');
     expect(e.text).toContain('#4001');
+  });
+});
+
+describe('email pengingat masa berlaku (spec 2026-12-18 §3)', () => {
+  const f = {
+    clientName: 'Ada <b>', packageName: 'Paket Terapi 4 Sesi', professionalName: 'Dianda',
+    expiresOn: 'Senin, 1 Maret 2027', remaining: 2,
+    link: 'https://appointment.praktiqu.test/paket/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE',
+  };
+  it('menyebut tanggal berlaku, sisa sesi, dan tautan penjadwalan', () => {
+    const e = buildPackageReminderEmail(f, 'id');
+    expect(e.subject).toBe('Paket Paket Terapi 4 Sesi berlaku sampai Senin, 1 Maret 2027');
+    expect(e.text).toContain('berlaku sampai Senin, 1 Maret 2027; sisa 2 sesi');
+    expect(e.text).toContain('hangus');
+    expect(e.text).toContain(f.link);
+    expect(e.html).toContain(`href="${f.link}"`);
+    expect(e.html).toContain('Ada &lt;b&gt;');
+  });
+  it('bahasa Inggris', () => {
+    const e = buildPackageReminderEmail(f, 'en');
+    expect(e.subject).toBe('Your package Paket Terapi 4 Sesi is valid until Senin, 1 Maret 2027');
+    expect(e.text).toContain('2 session(s) left');
   });
 });

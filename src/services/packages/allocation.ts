@@ -42,13 +42,21 @@ export function fromMinor(minor: number, currency: PurchaseCurrency): Prisma.Dec
   return currency === 'USD' ? new Prisma.Decimal(minor).div(100) : new Prisma.Decimal(minor);
 }
 
-/** Nilai sesi yang baru dicatat. `usedAfterInsert` = sesi tak-returned item ini SETELAH sesi ini masuk. */
+/**
+ * Nilai sesi yang baru dicatat (spec 2026-12-18 §5.2). `liveAmounts` = nilai sesi item ini yang TIDAK
+ * returned, sebelum sesi ini masuk. Sisa pembulatan (`allocatedLast`) hanya untuk sesi hidup ke-quantity
+ * dari item terakhir, dan hanya kalau belum ada sesi hidup lain yang menanggungnya — misalnya ketika
+ * sesi biasa dikembalikan sementara penanggung sisa masih terjadwal. Dengan begitu Σ sesi hidup satu
+ * pembelian tidak pernah melebihi harga paket, dan sama persis dengannya saat kuota penuh.
+ */
 export function sessionAmount(
   item: { quantity: number; allocatedAmount: Prisma.Decimal; allocatedLast: Prisma.Decimal },
   isLastItem: boolean,
-  usedAfterInsert: number,
+  liveAmounts: Prisma.Decimal[],
 ): Prisma.Decimal {
-  return isLastItem && usedAfterInsert === item.quantity ? item.allocatedLast : item.allocatedAmount;
+  if (!isLastItem || liveAmounts.length + 1 !== item.quantity) return item.allocatedAmount;
+  if (item.allocatedLast.equals(item.allocatedAmount)) return item.allocatedAmount;
+  return liveAmounts.some((a) => a.equals(item.allocatedLast)) ? item.allocatedAmount : item.allocatedLast;
 }
 
 export type PricingMapping = {

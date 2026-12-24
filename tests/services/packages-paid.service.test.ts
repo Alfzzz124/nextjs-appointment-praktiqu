@@ -35,7 +35,7 @@ vi.mock('@/services/payments/paid-after-cancel', () => pac);
 const log = vi.hoisted(() => ({ logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
 
-import { applyPaidSideEffectsPackage } from '@/services/packages/paid.service';
+import { applyPaidSideEffectsPackage, deliverPackageConfirmation } from '@/services/packages/paid.service';
 
 const PUR = 'clpembelian000000000000001';
 const NOW = new Date('2026-12-08T03:00:00Z');
@@ -82,6 +82,14 @@ describe('applyPaidSideEffectsPackage', () => {
     expect(sent.to).toBe('ada@contoh.test');
     expect(sent.template).toBe('package_confirmation');
     expect(sent.text).toContain(`https://appointment.praktiqu.test/paket/${scheduleTokenFor(PUR)}`);
+  });
+
+  it('replay setelah aktif: asal sesi diteruskan, supaya sesi staf tidak ditahan untuk persetujuan', async () => {
+    const p = purchase('active', new Date());
+    Object.assign(p.items[0].sessions[0], { origin: 'staff' });
+    repo.findPurchase.mockResolvedValue(p);
+    await applyPaidSideEffectsPackage(ORDER, {}, NOW);
+    expect(appts.confirmPackageAppointment).toHaveBeenCalledWith(expect.objectContaining({ id: 901 }), ORDER, NOW, 'staff');
   });
 
   it('replay setelah aktif: janji batal memakai aturan batas waktu biasa', async () => {
@@ -139,6 +147,23 @@ describe('applyPaidSideEffectsPackage', () => {
     expect(menunggu).toContain('Sesi Ditahan');
   });
 
+  it('sesi PENDING yang jamnya sudah lewat tidak ditulis menunggu persetujuan maupun terjadwal', async () => {
+    repo.findPurchase.mockResolvedValue(purchase('active'));
+    view.purchaseView.mockResolvedValue({
+      packageName: 'Paket Terapi 4 Sesi', professionalName: 'Dianda',
+      sessions: [
+        // NOW = 8 Des 10:00 WIB.
+        { status: 'scheduled', appointmentStatus: 'PENDING', date: '2026-12-08', startTime: '09:00', serviceName: 'Sesi Sudah Lewat' },
+        { status: 'scheduled', appointmentStatus: 'PENDING', date: '2026-12-08', startTime: '11:00', serviceName: 'Sesi Ditahan' },
+      ],
+      items: [{ remaining: 2 }],
+    });
+    await applyPaidSideEffectsPackage(ORDER, {}, NOW);
+    const text = (email.sendEmail.mock.calls[0][0] as { text: string }).text;
+    expect(text).toContain('Sesi Ditahan');
+    expect(text).not.toContain('Sesi Sudah Lewat');
+  });
+
   it('uang masuk untuk pembelian yang sudah batal: refund harga penuh ditandai, admin klinik disurati', async () => {
     repo.findPurchase.mockResolvedValue(purchase('cancelled'));
     repo.markRefundOwed.mockResolvedValue(true);
@@ -164,5 +189,66 @@ describe('applyPaidSideEffectsPackage', () => {
     repo.markRefundOwed.mockResolvedValue(false);
     await applyPaidSideEffectsPackage(ORDER, {}, NOW);
     expect(email.sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe('deliverPackageConfirmation (fase 3: juga dipakai kirim ulang tautan)', () => {
+  it('no_email / failed / sent, dan tidak pernah menandai confirmationSentAt', async () => {
+    repo.findPurchase.mockResolvedValue(purchase('active'));
+    view.purchaseView.mockResolvedValue({ packageName: 'Paket Terapi 4 Sesi', professionalName: 'Dianda', sessions: [], items: [{ remaining: 4 }] });
+    bahasa.findPatientLanguage.mockResolvedValue('id');
+    store.findWpUserContact.mockResolvedValueOnce(null);
+    expect(await deliverPackageConfirmation(PUR, NOW)).toBe('no_email');
+    store.findWpUserContact.mockResolvedValue({ email: 'ada@contoh.test', name: 'Ada' });
+    email.sendEmail.mockResolvedValueOnce({ ok: false });
+    expect(await deliverPackageConfirmation(PUR, NOW)).toBe('failed');
+    email.sendEmail.mockResolvedValueOnce({ ok: true });
+    expect(await deliverPackageConfirmation(PUR, NOW)).toBe('sent');
+    expect(email.sendEmail).toHaveBeenLastCalledWith(expect.objectContaining({ to: 'ada@contoh.test', template: 'package_confirmation' }));
+    expect(repo.markConfirmationSent).not.toHaveBeenCalled();
+  });
+});
+
+describe('pembelian yang dibatalkan staf (fase 3)', () => {
+  it('dibatalkan setelah lunas: replay webhook/polling tidak menandai refund penuh', async () => {
+    repo.findPurchase.mockResolvedValue({ ...purchase('cancelled'), cancelReason: 'staff', purchasedAt: NOW });
+    await applyPaidSideEffectsPackage(ORDER, { justPaid: false }, NOW);
+    expect(repo.markRefundOwed).not.toHaveBeenCalled();
+  });
+
+  it('dibatalkan staf saat masih pending_payment, lalu dibayar: tetap dibayar-setelah-batal (harga penuh)', async () => {
+    repo.findPurchase.mockResolvedValue({ ...purchase('cancelled'), cancelReason: 'staff', purchasedAt: null });
+    repo.markRefundOwed.mockResolvedValue(true);
+    pac.refundRecipient.mockResolvedValue(null);
+    await applyPaidSideEffectsPackage(ORDER, { justPaid: true }, NOW);
+    expect(repo.markRefundOwed).toHaveBeenCalledWith(PUR, new Prisma.Decimal(1_500_000));
+  });
+});
+
+describe('dibatalkan admin selagi pembayaran diproses', () => {
+  it('batal di antara baca dan aktivasi (belum pernah lunas): uangnya dicatat harus dikembalikan', async () => {
+    repo.findPurchase.mockResolvedValueOnce(purchase('pending_payment')).mockResolvedValue({ ...purchase('cancelled'), cancelReason: 'staff', purchasedAt: null });
+    repo.activatePurchase.mockResolvedValue(false);
+    repo.markRefundOwed.mockResolvedValue(true);
+    pac.refundRecipient.mockResolvedValue(null);
+    await applyPaidSideEffectsPackage(ORDER, { justPaid: true }, NOW);
+    expect(repo.markRefundOwed).toHaveBeenCalledWith(PUR, new Prisma.Decimal(1_500_000));
+    expect(appts.confirmPackageAppointment).not.toHaveBeenCalled();
+    expect(email.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('diaktifkan pemanggil lain lalu dibatalkan staf: refund penuh tidak ditandai', async () => {
+    repo.findPurchase.mockResolvedValueOnce(purchase('pending_payment')).mockResolvedValue({ ...purchase('cancelled'), cancelReason: 'staff', purchasedAt: NOW });
+    repo.activatePurchase.mockResolvedValue(false);
+    await applyPaidSideEffectsPackage(ORDER, { justPaid: true }, NOW);
+    expect(repo.markRefundOwed).not.toHaveBeenCalled();
+  });
+
+  it('sesi yang gagal dikonfirmasi karena sudah batal tidak dikirim ke klien sebagai paket aktif', async () => {
+    repo.findPurchase.mockResolvedValueOnce(purchase('active')).mockResolvedValue(purchase('cancelled'));
+    appts.confirmPackageAppointment.mockResolvedValue('skipped');
+    await applyPaidSideEffectsPackage(ORDER, {}, NOW);
+    expect(email.sendEmail).not.toHaveBeenCalled();
+    expect(repo.markConfirmationSent).not.toHaveBeenCalled();
   });
 });

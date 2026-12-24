@@ -5,7 +5,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_STATUS, type SessionRow } from '@/repositories/wp/sessions.repo';
 
-const writes = vi.hoisted(() => ({ cancelAppointment: vi.fn(), setAppointmentStatus: vi.fn() }));
+const writes = vi.hoisted(() => ({
+  cancelAppointment: vi.fn(),
+  setAppointmentStatus: vi.fn(),
+  isStatusConflict: (err: unknown) => (err as { code?: string })?.code === 'praktiqu_status_conflict',
+}));
 vi.mock('@/repositories/wp/appointments.write', () => writes);
 const approval = vi.hoisted(() => ({
   closeOnCancel: vi.fn(), shouldHoldForApproval: vi.fn(), holdForApproval: vi.fn(), completeApproval: vi.fn(),
@@ -24,7 +28,8 @@ vi.mock('@/services/session/reminder-schedule', async (orig) => ({
   syncSessionReminders: (...a: unknown[]) => reminders.syncSessionReminders(...a),
 }));
 
-import { cancelPackageAppointment, confirmPackageAppointment } from '@/services/packages/appointments';
+import { bookStaffPackageAppointment, cancelPackageAppointment, confirmPackageAppointment } from '@/services/packages/appointments';
+import { APPOINTMENT_STATUS } from '@/repositories/wp/appointments.repo';
 
 const NOW = new Date('2026-12-09T03:00:00Z');
 const ORDER = { id: 'po_pkg', gateway: 'xendit', wcOrderId: 4001, transactionId: 'tx1' };
@@ -53,8 +58,17 @@ describe('cancelPackageAppointment', () => {
 describe('confirmPackageAppointment', () => {
   it('tanpa persetujuan: BOOKED dengan data pembayaran paket, lalu pengingat', async () => {
     expect(await confirmPackageAppointment(row(), ORDER, NOW)).toBe('booked');
-    expect(writes.setAppointmentStatus).toHaveBeenCalledWith(901, 1, { gateway: 'xendit', wcOrderId: 4001, transactionId: 'tx1' });
+    expect(writes.setAppointmentStatus).toHaveBeenCalledWith(901, 1, { gateway: 'xendit', wcOrderId: 4001, transactionId: 'tx1' }, { expectStatus: 2 });
     expect(reminders.syncSessionReminders).toHaveBeenCalled();
+  });
+  it('janji sudah bukan PENDING saat ditulis (dibatalkan admin): skipped, tanpa pengingat', async () => {
+    writes.setAppointmentStatus.mockRejectedValueOnce({ code: 'praktiqu_status_conflict' });
+    expect(await confirmPackageAppointment(row(), ORDER, NOW)).toBe('skipped');
+    expect(reminders.syncSessionReminders).not.toHaveBeenCalled();
+  });
+  it('galat plugin lain tetap dilempar', async () => {
+    writes.setAppointmentStatus.mockRejectedValueOnce(new Error('plugin mati'));
+    await expect(confirmPackageAppointment(row(), ORDER, NOW)).rejects.toThrow('plugin mati');
   });
   it('psikolog ber-approval: ditahan, email tanpa janji refund', async () => {
     approval.shouldHoldForApproval.mockResolvedValue(true);
@@ -62,13 +76,55 @@ describe('confirmPackageAppointment', () => {
     expect(approval.holdForApproval).toHaveBeenCalledWith({ row: row(), paymentOrderId: 'po_pkg', now: NOW, paket: true });
     expect(writes.setAppointmentStatus).not.toHaveBeenCalled();
   });
+  it('sesi staf pada psikolog ber-approval (disusul rekonsiliasi): BOOKED, tidak ditahan', async () => {
+    approval.shouldHoldForApproval.mockResolvedValue(true);
+    expect(await confirmPackageAppointment(row(), ORDER, NOW, 'staff')).toBe('booked');
+    expect(approval.holdForApproval).not.toHaveBeenCalled();
+    expect(writes.setAppointmentStatus).toHaveBeenCalledWith(901, 1, expect.anything(), { expectStatus: 2 });
+  });
   it('sudah punya catatan APPROVED yang belum sampai: diselesaikan', async () => {
     store.findApproval.mockResolvedValue({ state: 'APPROVED', appointmentId: 901 });
     expect(await confirmPackageAppointment(row(), ORDER, NOW)).toBe('skipped');
     expect(approval.completeApproval).toHaveBeenCalled();
   });
+  it('jam mulai sudah lewat: tidak pernah BOOKED, tidak ditahan, APPROVED pun tidak diselesaikan', async () => {
+    const past = row({ slotDate: '2026-12-09', startTime: '10:00:00' }); // tepat NOW (10:00 WIB)
+    approval.shouldHoldForApproval.mockResolvedValue(false); // psikolog ber-approval, sesi sudah mulai
+    for (const origin of ['link', 'checkout', 'staff'] as const) {
+      expect(await confirmPackageAppointment(past, ORDER, NOW, origin)).toBe('skipped');
+    }
+    store.findApproval.mockResolvedValue({ state: 'APPROVED', appointmentId: 901 });
+    expect(await confirmPackageAppointment(past, ORDER, NOW)).toBe('skipped');
+    expect(writes.setAppointmentStatus).not.toHaveBeenCalled();
+    expect(approval.holdForApproval).not.toHaveBeenCalled();
+    expect(approval.completeApproval).not.toHaveBeenCalled();
+  });
   it('bukan PENDING: tidak disentuh', async () => {
     expect(await confirmPackageAppointment(row({ status: SESSION_STATUS.BOOKED }), ORDER, NOW)).toBe('skipped');
     expect(writes.setAppointmentStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe('bookStaffPackageAppointment (Janji Manual dari kuota, spec 2026-12-18 keputusan 4)', () => {
+  it('BOOKED dengan data pembayaran order paket, pengingat disinkronkan, tanpa menanyakan persetujuan', async () => {
+    sessions.findSessionById.mockResolvedValue(row({ status: SESSION_STATUS.BOOKED }));
+    expect(await bookStaffPackageAppointment(901, ORDER)).toBe('booked');
+    expect(writes.setAppointmentStatus).toHaveBeenCalledWith(
+      901,
+      APPOINTMENT_STATUS.BOOKED,
+      { gateway: 'xendit', wcOrderId: 4001, transactionId: 'tx1' },
+      { expectStatus: APPOINTMENT_STATUS.PENDING },
+    );
+    expect(reminders.syncSessionReminders).toHaveBeenCalledWith(expect.objectContaining({ id: 901 }));
+    expect(approval.shouldHoldForApproval).not.toHaveBeenCalled();
+    expect(approval.holdForApproval).not.toHaveBeenCalled();
+  });
+
+  it('janji sudah bukan PENDING (dibatalkan di tengah jalan): skipped, tanpa pengingat; galat lain dilempar', async () => {
+    writes.setAppointmentStatus.mockRejectedValueOnce({ code: 'praktiqu_status_conflict' });
+    expect(await bookStaffPackageAppointment(901, ORDER)).toBe('skipped');
+    expect(reminders.syncSessionReminders).not.toHaveBeenCalled();
+    writes.setAppointmentStatus.mockRejectedValueOnce(new Error('plugin mati'));
+    await expect(bookStaffPackageAppointment(901, ORDER)).rejects.toThrow('plugin mati');
   });
 });

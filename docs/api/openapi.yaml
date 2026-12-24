@@ -1787,6 +1787,156 @@ paths:
                   - type
                   - title
                   - status
+  /api/v1/clients/{id}/package-quota:
+    get:
+      tags:
+        - package-purchases
+      summary: Active package quota of a client (Janji Manual)
+      description: >-
+        Pembelian active dalam cakupan staf dengan item tersedia bersisa > 0, kedaluwarsa paling dulu di atas.
+        Kosong = tidak ada pilihan "Pakai kuota paket". 400 `invalid_client_id`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: integer
+            minimum: 0
+            exclusiveMinimum: true
+            example: 17
+          required: true
+          name: id
+          in: path
+      responses:
+        '200':
+          description: Quota
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        purchaseId:
+                          type: string
+                        packageName:
+                          type: string
+                        professional:
+                          type: object
+                          properties:
+                            id:
+                              type: number
+                            name:
+                              type: string
+                          required:
+                            - id
+                            - name
+                          additionalProperties: false
+                        clinicId:
+                          type: number
+                        expiresAt:
+                          type: string
+                          nullable: true
+                        lastDate:
+                          type: string
+                        items:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              purchaseItemId:
+                                type: string
+                              mappingId:
+                                type: number
+                              serviceId:
+                                type: number
+                              serviceName:
+                                type: string
+                              durationMinutes:
+                                type: number
+                              quantity:
+                                type: number
+                              remaining:
+                                type: number
+                            required:
+                              - purchaseItemId
+                              - mappingId
+                              - serviceId
+                              - serviceName
+                              - durationMinutes
+                              - quantity
+                              - remaining
+                            additionalProperties: false
+                      required:
+                        - purchaseId
+                        - packageName
+                        - professional
+                        - clinicId
+                        - expiresAt
+                        - lastDate
+                        - items
+                      additionalProperties: false
+                required:
+                  - data
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
   /api/v1/clients/{id}/resend-credentials:
     post:
       tags:
@@ -5339,7 +5489,11 @@ paths:
       tags:
         - internal
       summary: Hourly reconciliation of package session quota (cron)
-      description: Header `x-cron-secret` = CRON_SECRET. Tanpa CRON_SECRET → 503 (gagal tertutup).
+      description: >-
+        Header `x-cron-secret` = CRON_SECRET. Tanpa CRON_SECRET → 503 (gagal tertutup). `paymentsChecked` =
+        pembelian basi berorder pending/paid yang dicek ke WooCommerce (paling banyak 20 per lari);
+        `paymentsRecovered` = di antaranya yang jadi aktif; `paymentsStuck` = uangnya masuk tapi tidak bisa
+        diaktifkan, periksa manual. `lockedOut: true` = lari lain masih berjalan, tidak ada yang dikerjakan.
       parameters:
         - schema:
             type: string
@@ -5365,16 +5519,50 @@ paths:
                         type: number
                       confirmed:
                         type: number
+                      cancelledSwept:
+                        type: number
                       unpaidCancelled:
+                        type: number
+                      paymentsChecked:
+                        type: number
+                      paymentsRecovered:
+                        type: number
+                      paymentsStuck:
+                        type: number
+                      confirmationsRetried:
+                        type: number
+                      skipped:
+                        type: number
+                      orphaned:
+                        type: number
+                      expired:
+                        type: number
+                      remindersSent:
+                        type: number
+                      completed:
                         type: number
                       failed:
                         type: number
+                      lockedOut:
+                        type: boolean
+                        enum:
+                          - true
                     required:
                       - checked
                       - returned
                       - consumed
                       - confirmed
+                      - cancelledSwept
                       - unpaidCancelled
+                      - paymentsChecked
+                      - paymentsRecovered
+                      - paymentsStuck
+                      - confirmationsRetried
+                      - skipped
+                      - orphaned
+                      - expired
+                      - remindersSent
+                      - completed
                       - failed
                 required:
                   - data
@@ -6588,6 +6776,2628 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
       security: []
+  /api/v1/package-purchases:
+    get:
+      tags:
+        - package-purchases
+      summary: List package purchases (Paket Klien)
+      description: >-
+        Cakupan sama dengan layanan: super semua, admin dan resepsionis kliniknya, psikolog miliknya, pemilik
+        klinik lewat OWNER_ROUTES. Di luar cakupan → 404 `purchase_not_found`. Akun tanpa tautan WordPress →
+        403. Terbaru dulu. `q` mencari nama atau email klien. `perPage` ≤ 50 (bawaan 50). 422 `invalid_query`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: integer
+            minimum: 0
+            exclusiveMinimum: true
+          required: false
+          name: doctorId
+          in: query
+        - schema:
+            type: string
+            enum:
+              - pending_payment
+              - active
+              - completed
+              - expired
+              - cancelled
+          required: false
+          name: status
+          in: query
+        - schema:
+            type: string
+            enum:
+              - needed
+          required: false
+          name: refund
+          in: query
+        - schema:
+            type: integer
+            minimum: 0
+            exclusiveMinimum: true
+          required: false
+          name: patientId
+          in: query
+        - schema:
+            type: string
+            minLength: 2
+            maxLength: 100
+          required: false
+          name: q
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+          required: false
+          name: page
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+          required: false
+          name: perPage
+          in: query
+      responses:
+        '200':
+          description: Purchases
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        buyer:
+                          type: object
+                          properties:
+                            patientId:
+                              type: number
+                            name:
+                              type: string
+                            email:
+                              type: string
+                            mobile:
+                              type: string
+                              nullable: true
+                          required:
+                            - patientId
+                            - name
+                            - email
+                            - mobile
+                          additionalProperties: false
+                        packageId:
+                          type: string
+                        packageName:
+                          type: string
+                        professional:
+                          type: object
+                          properties:
+                            id:
+                              type: number
+                            name:
+                              type: string
+                          required:
+                            - id
+                            - name
+                          additionalProperties: false
+                        clinic:
+                          type: object
+                          properties:
+                            id:
+                              type: number
+                            name:
+                              type: string
+                          required:
+                            - id
+                            - name
+                          additionalProperties: false
+                        status:
+                          type: string
+                          enum:
+                            - pending_payment
+                            - active
+                            - completed
+                            - expired
+                            - cancelled
+                        createdAt:
+                          type: string
+                        purchasedAt:
+                          type: string
+                          nullable: true
+                        expiresAt:
+                          type: string
+                          nullable: true
+                        cancelledAt:
+                          type: string
+                          nullable: true
+                        cancelReason:
+                          type: string
+                          nullable: true
+                        currency:
+                          type: string
+                          enum:
+                            - IDR
+                            - USD
+                        price:
+                          type: number
+                        priceUsd:
+                          type: string
+                          nullable: true
+                        items:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              id:
+                                type: string
+                              serviceName:
+                                type: string
+                              durationMinutes:
+                                type: number
+                              quantity:
+                                type: number
+                              used:
+                                type: number
+                              remaining:
+                                type: number
+                              available:
+                                type: boolean
+                            required:
+                              - id
+                              - serviceName
+                              - durationMinutes
+                              - quantity
+                              - used
+                              - remaining
+                              - available
+                            additionalProperties: false
+                        totalSessions:
+                          type: number
+                        remainingSessions:
+                          type: number
+                        refundStatus:
+                          type: string
+                          enum:
+                            - NONE
+                            - NEEDED
+                            - DONE
+                        refundAmount:
+                          type: string
+                          nullable: true
+                      required:
+                        - id
+                        - buyer
+                        - packageId
+                        - packageName
+                        - professional
+                        - clinic
+                        - status
+                        - createdAt
+                        - purchasedAt
+                        - expiresAt
+                        - cancelledAt
+                        - cancelReason
+                        - currency
+                        - price
+                        - priceUsd
+                        - items
+                        - totalSessions
+                        - remainingSessions
+                        - refundStatus
+                        - refundAmount
+                      additionalProperties: false
+                  pagination:
+                    type: object
+                    properties:
+                      currentPage:
+                        type: number
+                      totalPages:
+                        type: number
+                      totalItems:
+                        type: number
+                      itemsPerPage:
+                        type: number
+                    required:
+                      - currentPage
+                      - totalPages
+                      - totalItems
+                      - itemsPerPage
+                required:
+                  - data
+                  - pagination
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '422':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+  /api/v1/package-purchases/{id}:
+    get:
+      tags:
+        - package-purchases
+      summary: One package purchase with sessions and refund
+      description: >-
+        Cakupan sama dengan layanan: super semua, admin dan resepsionis kliniknya, psikolog miliknya, pemilik
+        klinik lewat OWNER_ROUTES. Di luar cakupan → 404 `purchase_not_found`. Akun tanpa tautan WordPress →
+        403. `refundPreview` dan `lastDate` hanya untuk pembelian active. 400 `invalid_purchase_id`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            example: clpembelian000000000000001
+          required: true
+          name: id
+          in: path
+      responses:
+        '200':
+          description: Purchase
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      buyer:
+                        type: object
+                        properties:
+                          patientId:
+                            type: number
+                          name:
+                            type: string
+                          email:
+                            type: string
+                          mobile:
+                            type: string
+                            nullable: true
+                        required:
+                          - patientId
+                          - name
+                          - email
+                          - mobile
+                        additionalProperties: false
+                      packageId:
+                        type: string
+                      packageName:
+                        type: string
+                      professional:
+                        type: object
+                        properties:
+                          id:
+                            type: number
+                          name:
+                            type: string
+                        required:
+                          - id
+                          - name
+                        additionalProperties: false
+                      clinic:
+                        type: object
+                        properties:
+                          id:
+                            type: number
+                          name:
+                            type: string
+                        required:
+                          - id
+                          - name
+                        additionalProperties: false
+                      status:
+                        type: string
+                        enum:
+                          - pending_payment
+                          - active
+                          - completed
+                          - expired
+                          - cancelled
+                      createdAt:
+                        type: string
+                      purchasedAt:
+                        type: string
+                        nullable: true
+                      expiresAt:
+                        type: string
+                        nullable: true
+                      cancelledAt:
+                        type: string
+                        nullable: true
+                      cancelReason:
+                        type: string
+                        nullable: true
+                      currency:
+                        type: string
+                        enum:
+                          - IDR
+                          - USD
+                      price:
+                        type: number
+                      priceUsd:
+                        type: string
+                        nullable: true
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            serviceName:
+                              type: string
+                            durationMinutes:
+                              type: number
+                            quantity:
+                              type: number
+                            used:
+                              type: number
+                            remaining:
+                              type: number
+                            available:
+                              type: boolean
+                          required:
+                            - id
+                            - serviceName
+                            - durationMinutes
+                            - quantity
+                            - used
+                            - remaining
+                            - available
+                          additionalProperties: false
+                      totalSessions:
+                        type: number
+                      remainingSessions:
+                        type: number
+                      refundStatus:
+                        type: string
+                        enum:
+                          - NONE
+                          - NEEDED
+                          - DONE
+                      refundAmount:
+                        type: string
+                        nullable: true
+                      sessions:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            appointmentId:
+                              type: number
+                            purchaseItemId:
+                              type: string
+                            serviceName:
+                              type: string
+                            date:
+                              type: string
+                              nullable: true
+                            startTime:
+                              type: string
+                              nullable: true
+                            appointmentStatus:
+                              type: string
+                              nullable: true
+                              enum:
+                                - CANCELLED
+                                - BOOKED
+                                - PENDING
+                                - CHECK_OUT
+                                - CHECK_IN
+                            quotaStatus:
+                              type: string
+                              enum:
+                                - scheduled
+                                - consumed
+                                - returned
+                            origin:
+                              type: string
+                              enum:
+                                - checkout
+                                - link
+                                - staff
+                            amount:
+                              type: string
+                            createdAt:
+                              type: string
+                            resolvedAt:
+                              type: string
+                              nullable: true
+                          required:
+                            - appointmentId
+                            - purchaseItemId
+                            - serviceName
+                            - date
+                            - startTime
+                            - appointmentStatus
+                            - quotaStatus
+                            - origin
+                            - amount
+                            - createdAt
+                            - resolvedAt
+                          additionalProperties: false
+                      refund:
+                        type: object
+                        properties:
+                          status:
+                            type: string
+                            enum:
+                              - NONE
+                              - NEEDED
+                              - DONE
+                          amount:
+                            type: string
+                            nullable: true
+                          note:
+                            type: string
+                            nullable: true
+                          refundedAt:
+                            type: string
+                            nullable: true
+                          closedBy:
+                            type: object
+                            nullable: true
+                            properties:
+                              id:
+                                type: number
+                              name:
+                                type: string
+                            required:
+                              - id
+                              - name
+                            additionalProperties: false
+                        required:
+                          - status
+                          - amount
+                          - note
+                          - refundedAt
+                          - closedBy
+                        additionalProperties: false
+                      refundPreview:
+                        type: string
+                        nullable: true
+                      lastDate:
+                        type: string
+                        nullable: true
+                    required:
+                      - id
+                      - buyer
+                      - packageId
+                      - packageName
+                      - professional
+                      - clinic
+                      - status
+                      - createdAt
+                      - purchasedAt
+                      - expiresAt
+                      - cancelledAt
+                      - cancelReason
+                      - currency
+                      - price
+                      - priceUsd
+                      - items
+                      - totalSessions
+                      - remainingSessions
+                      - refundStatus
+                      - refundAmount
+                      - sessions
+                      - refund
+                      - refundPreview
+                      - lastDate
+                    additionalProperties: false
+                required:
+                  - data
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '404':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+  /api/v1/package-purchases/{id}/cancel:
+    post:
+      tags:
+        - package-purchases
+      summary: Cancel a package purchase (admin, super admin)
+      description: >-
+        pending_payment → batal tanpa refund, janji yang menunggu persetujuan ikut dibatalkan (409
+        `payment_in_progress` bila pembayaran berjalan). active → batal; sesi yang tidak memakai kuota
+        dibatalkan dan dikembalikan; refund = harga − nilai sesi yang memakai kuota (consumed, sudah
+        check-in/check-out, atau sudah mulai dan pernah terkonfirmasi), NEEDED bila > 0. Janji yang masih
+        PENDING tidak pernah memakai kuota, apa pun jamnya. `meta.failedAppointmentIds` = janji yang gagal
+        dibatalkan lewat plugin (diulang rekonsiliasi). Status lain → 409 `purchase_not_cancellable`. Peran
+        selain admin/super → 403. 503 `purchase_view_failed`: pembelian SUDAH dibatalkan, muat ulang, jangan
+        kirim ulang. 400 `invalid_purchase_id`/`invalid_json`; 422 `validation_failed` (`reason` 3–500
+        karakter).
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            example: clpembelian000000000000001
+          required: true
+          name: id
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  minLength: 3
+                  maxLength: 500
+              required:
+                - reason
+              additionalProperties: false
+      responses:
+        '200':
+          description: Cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      buyer:
+                        type: object
+                        properties:
+                          patientId:
+                            type: number
+                          name:
+                            type: string
+                          email:
+                            type: string
+                          mobile:
+                            type: string
+                            nullable: true
+                        required:
+                          - patientId
+                          - name
+                          - email
+                          - mobile
+                        additionalProperties: false
+                      packageId:
+                        type: string
+                      packageName:
+                        type: string
+                      professional:
+                        type: object
+                        properties:
+                          id:
+                            type: number
+                          name:
+                            type: string
+                        required:
+                          - id
+                          - name
+                        additionalProperties: false
+                      clinic:
+                        type: object
+                        properties:
+                          id:
+                            type: number
+                          name:
+                            type: string
+                        required:
+                          - id
+                          - name
+                        additionalProperties: false
+                      status:
+                        type: string
+                        enum:
+                          - pending_payment
+                          - active
+                          - completed
+                          - expired
+                          - cancelled
+                      createdAt:
+                        type: string
+                      purchasedAt:
+                        type: string
+                        nullable: true
+                      expiresAt:
+                        type: string
+                        nullable: true
+                      cancelledAt:
+                        type: string
+                        nullable: true
+                      cancelReason:
+                        type: string
+                        nullable: true
+                      currency:
+                        type: string
+                        enum:
+                          - IDR
+                          - USD
+                      price:
+                        type: number
+                      priceUsd:
+                        type: string
+                        nullable: true
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            serviceName:
+                              type: string
+                            durationMinutes:
+                              type: number
+                            quantity:
+                              type: number
+                            used:
+                              type: number
+                            remaining:
+                              type: number
+                            available:
+                              type: boolean
+                          required:
+                            - id
+                            - serviceName
+                            - durationMinutes
+                            - quantity
+                            - used
+                            - remaining
+                            - available
+                          additionalProperties: false
+                      totalSessions:
+                        type: number
+                      remainingSessions:
+                        type: number
+                      refundStatus:
+                        type: string
+                        enum:
+                          - NONE
+                          - NEEDED
+                          - DONE
+                      refundAmount:
+                        type: string
+                        nullable: true
+                      sessions:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            appointmentId:
+                              type: number
+                            purchaseItemId:
+                              type: string
+                            serviceName:
+                              type: string
+                            date:
+                              type: string
+                              nullable: true
+                            startTime:
+                              type: string
+                              nullable: true
+                            appointmentStatus:
+                              type: string
+                              nullable: true
+                              enum:
+                                - CANCELLED
+                                - BOOKED
+                                - PENDING
+                                - CHECK_OUT
+                                - CHECK_IN
+                            quotaStatus:
+                              type: string
+                              enum:
+                                - scheduled
+                                - consumed
+                                - returned
+                            origin:
+                              type: string
+                              enum:
+                                - checkout
+                                - link
+                                - staff
+                            amount:
+                              type: string
+                            createdAt:
+                              type: string
+                            resolvedAt:
+                              type: string
+                              nullable: true
+                          required:
+                            - appointmentId
+                            - purchaseItemId
+                            - serviceName
+                            - date
+                            - startTime
+                            - appointmentStatus
+                            - quotaStatus
+                            - origin
+                            - amount
+                            - createdAt
+                            - resolvedAt
+                          additionalProperties: false
+                      refund:
+                        type: object
+                        properties:
+                          status:
+                            type: string
+                            enum:
+                              - NONE
+                              - NEEDED
+                              - DONE
+                          amount:
+                            type: string
+                            nullable: true
+                          note:
+                            type: string
+                            nullable: true
+                          refundedAt:
+                            type: string
+                            nullable: true
+                          closedBy:
+                            type: object
+                            nullable: true
+                            properties:
+                              id:
+                                type: number
+                              name:
+                                type: string
+                            required:
+                              - id
+                              - name
+                            additionalProperties: false
+                        required:
+                          - status
+                          - amount
+                          - note
+                          - refundedAt
+                          - closedBy
+                        additionalProperties: false
+                      refundPreview:
+                        type: string
+                        nullable: true
+                      lastDate:
+                        type: string
+                        nullable: true
+                    required:
+                      - id
+                      - buyer
+                      - packageId
+                      - packageName
+                      - professional
+                      - clinic
+                      - status
+                      - createdAt
+                      - purchasedAt
+                      - expiresAt
+                      - cancelledAt
+                      - cancelReason
+                      - currency
+                      - price
+                      - priceUsd
+                      - items
+                      - totalSessions
+                      - remainingSessions
+                      - refundStatus
+                      - refundAmount
+                      - sessions
+                      - refund
+                      - refundPreview
+                      - lastDate
+                    additionalProperties: false
+                  meta:
+                    type: object
+                    properties:
+                      failedAppointmentIds:
+                        type: array
+                        items:
+                          type: number
+                    required:
+                      - failedAppointmentIds
+                required:
+                  - data
+                  - meta
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '404':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '409':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '422':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '503':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+  /api/v1/package-purchases/{id}/refund-done:
+    post:
+      tags:
+        - package-purchases
+      summary: Mark a package refund as done (admin, super admin)
+      description: >-
+        Hanya bila refundStatus NEEDED (409 `refund_not_needed`). Badan boleh kosong. 503
+        `purchase_view_failed`: refund SUDAH ditandai selesai, muat ulang, jangan kirim ulang. 400
+        `invalid_purchase_id`/`invalid_json`; 422 `validation_failed` (`note` ≤ 500, tanpa field lain).
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            example: clpembelian000000000000001
+          required: true
+          name: id
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note:
+                  type: string
+                  nullable: true
+                  maxLength: 500
+              additionalProperties: false
+      responses:
+        '200':
+          description: Refund done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      buyer:
+                        type: object
+                        properties:
+                          patientId:
+                            type: number
+                          name:
+                            type: string
+                          email:
+                            type: string
+                          mobile:
+                            type: string
+                            nullable: true
+                        required:
+                          - patientId
+                          - name
+                          - email
+                          - mobile
+                        additionalProperties: false
+                      packageId:
+                        type: string
+                      packageName:
+                        type: string
+                      professional:
+                        type: object
+                        properties:
+                          id:
+                            type: number
+                          name:
+                            type: string
+                        required:
+                          - id
+                          - name
+                        additionalProperties: false
+                      clinic:
+                        type: object
+                        properties:
+                          id:
+                            type: number
+                          name:
+                            type: string
+                        required:
+                          - id
+                          - name
+                        additionalProperties: false
+                      status:
+                        type: string
+                        enum:
+                          - pending_payment
+                          - active
+                          - completed
+                          - expired
+                          - cancelled
+                      createdAt:
+                        type: string
+                      purchasedAt:
+                        type: string
+                        nullable: true
+                      expiresAt:
+                        type: string
+                        nullable: true
+                      cancelledAt:
+                        type: string
+                        nullable: true
+                      cancelReason:
+                        type: string
+                        nullable: true
+                      currency:
+                        type: string
+                        enum:
+                          - IDR
+                          - USD
+                      price:
+                        type: number
+                      priceUsd:
+                        type: string
+                        nullable: true
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            serviceName:
+                              type: string
+                            durationMinutes:
+                              type: number
+                            quantity:
+                              type: number
+                            used:
+                              type: number
+                            remaining:
+                              type: number
+                            available:
+                              type: boolean
+                          required:
+                            - id
+                            - serviceName
+                            - durationMinutes
+                            - quantity
+                            - used
+                            - remaining
+                            - available
+                          additionalProperties: false
+                      totalSessions:
+                        type: number
+                      remainingSessions:
+                        type: number
+                      refundStatus:
+                        type: string
+                        enum:
+                          - NONE
+                          - NEEDED
+                          - DONE
+                      refundAmount:
+                        type: string
+                        nullable: true
+                      sessions:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            appointmentId:
+                              type: number
+                            purchaseItemId:
+                              type: string
+                            serviceName:
+                              type: string
+                            date:
+                              type: string
+                              nullable: true
+                            startTime:
+                              type: string
+                              nullable: true
+                            appointmentStatus:
+                              type: string
+                              nullable: true
+                              enum:
+                                - CANCELLED
+                                - BOOKED
+                                - PENDING
+                                - CHECK_OUT
+                                - CHECK_IN
+                            quotaStatus:
+                              type: string
+                              enum:
+                                - scheduled
+                                - consumed
+                                - returned
+                            origin:
+                              type: string
+                              enum:
+                                - checkout
+                                - link
+                                - staff
+                            amount:
+                              type: string
+                            createdAt:
+                              type: string
+                            resolvedAt:
+                              type: string
+                              nullable: true
+                          required:
+                            - appointmentId
+                            - purchaseItemId
+                            - serviceName
+                            - date
+                            - startTime
+                            - appointmentStatus
+                            - quotaStatus
+                            - origin
+                            - amount
+                            - createdAt
+                            - resolvedAt
+                          additionalProperties: false
+                      refund:
+                        type: object
+                        properties:
+                          status:
+                            type: string
+                            enum:
+                              - NONE
+                              - NEEDED
+                              - DONE
+                          amount:
+                            type: string
+                            nullable: true
+                          note:
+                            type: string
+                            nullable: true
+                          refundedAt:
+                            type: string
+                            nullable: true
+                          closedBy:
+                            type: object
+                            nullable: true
+                            properties:
+                              id:
+                                type: number
+                              name:
+                                type: string
+                            required:
+                              - id
+                              - name
+                            additionalProperties: false
+                        required:
+                          - status
+                          - amount
+                          - note
+                          - refundedAt
+                          - closedBy
+                        additionalProperties: false
+                      refundPreview:
+                        type: string
+                        nullable: true
+                      lastDate:
+                        type: string
+                        nullable: true
+                    required:
+                      - id
+                      - buyer
+                      - packageId
+                      - packageName
+                      - professional
+                      - clinic
+                      - status
+                      - createdAt
+                      - purchasedAt
+                      - expiresAt
+                      - cancelledAt
+                      - cancelReason
+                      - currency
+                      - price
+                      - priceUsd
+                      - items
+                      - totalSessions
+                      - remainingSessions
+                      - refundStatus
+                      - refundAmount
+                      - sessions
+                      - refund
+                      - refundPreview
+                      - lastDate
+                    additionalProperties: false
+                required:
+                  - data
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '404':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '409':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '422':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '503':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+  /api/v1/package-purchases/{id}/resend-link:
+    post:
+      tags:
+        - package-purchases
+      summary: Resend the package confirmation email (same link)
+      description: >-
+        Hanya pembelian active (409 `purchase_not_active`). Tautan yang sama, tidak bisa dicabut. 3 kali per
+        pembelian per jam (429 `resend_rate_limited`, header Retry-After). 400 `invalid_purchase_id`, 422
+        `client_has_no_email`, 502 `confirmation_email_failed`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            example: clpembelian000000000000001
+          required: true
+          name: id
+          in: path
+      responses:
+        '200':
+          description: Sent
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      sentTo:
+                        type: string
+                    required:
+                      - sentTo
+                required:
+                  - data
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '404':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '409':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '422':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '429':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '502':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '503':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+  /api/v1/package-purchases/{id}/sessions:
+    post:
+      tags:
+        - package-purchases
+      summary: Schedule a session from the package quota (Janji Manual)
+      description: >-
+        Langsung BOOKED, tanpa pembayaran dan tanpa persetujuan psikolog; sesi origin `staff`. Tanpa
+        `outsideSchedule`: jam praktik + Google; dengan `outsideSchedule`: masa depan dan tidak bentrok janji.
+        Idempotency-Key opsional (replay 200). 409 `quota_exhausted`/`slot_taken`/`purchase_not_active`; 422
+        `service_unavailable`/`beyond_validity`/`slot_in_past`/`crosses_midnight`. `notes` (≤ 1000) menjadi
+        catatan janji. `appointmentToken` = token janji temu booking publik, untuk nomor register FE. Juga 409
+        `booking_in_progress` dan `upstream_write_rejected` (plugin menolak, atau janjinya dibatalkan saat
+        dijadwalkan); 422 `validation_failed`/`idempotency_key_reused`; 503
+        `purchase_view_failed`/`session_key_not_recorded` berarti sesi TERSIMPAN: kirim ulang dengan
+        Idempotency-Key yang sama. 503 `upstream_write_failed`/`upstream_misconfigured`/`service_unavailable`:
+        plugin atau DB sementara gagal. 400 `invalid_purchase_id`/`invalid_json`/`invalid_idempotency_key`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            example: clpembelian000000000000001
+          required: true
+          name: id
+          in: path
+        - schema:
+            type: string
+            maxLength: 128
+          required: false
+          name: Idempotency-Key
+          in: header
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                purchaseItemId:
+                  type: string
+                  pattern: ^[a-z0-9]{10,40}$
+                date:
+                  type: string
+                  pattern: ^\d{4}-\d{2}-\d{2}$
+                startTime:
+                  type: string
+                  pattern: ^\d{2}:\d{2}(:\d{2})?$
+                outsideSchedule:
+                  type: boolean
+                  default: false
+                notes:
+                  type: string
+                  maxLength: 1000
+              required:
+                - purchaseItemId
+                - date
+                - startTime
+              additionalProperties: false
+      responses:
+        '200':
+          description: Replayed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      appointmentId:
+                        type: number
+                      appointmentToken:
+                        type: string
+                      purchase:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                          buyer:
+                            type: object
+                            properties:
+                              patientId:
+                                type: number
+                              name:
+                                type: string
+                              email:
+                                type: string
+                              mobile:
+                                type: string
+                                nullable: true
+                            required:
+                              - patientId
+                              - name
+                              - email
+                              - mobile
+                            additionalProperties: false
+                          packageId:
+                            type: string
+                          packageName:
+                            type: string
+                          professional:
+                            type: object
+                            properties:
+                              id:
+                                type: number
+                              name:
+                                type: string
+                            required:
+                              - id
+                              - name
+                            additionalProperties: false
+                          clinic:
+                            type: object
+                            properties:
+                              id:
+                                type: number
+                              name:
+                                type: string
+                            required:
+                              - id
+                              - name
+                            additionalProperties: false
+                          status:
+                            type: string
+                            enum:
+                              - pending_payment
+                              - active
+                              - completed
+                              - expired
+                              - cancelled
+                          createdAt:
+                            type: string
+                          purchasedAt:
+                            type: string
+                            nullable: true
+                          expiresAt:
+                            type: string
+                            nullable: true
+                          cancelledAt:
+                            type: string
+                            nullable: true
+                          cancelReason:
+                            type: string
+                            nullable: true
+                          currency:
+                            type: string
+                            enum:
+                              - IDR
+                              - USD
+                          price:
+                            type: number
+                          priceUsd:
+                            type: string
+                            nullable: true
+                          items:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                id:
+                                  type: string
+                                serviceName:
+                                  type: string
+                                durationMinutes:
+                                  type: number
+                                quantity:
+                                  type: number
+                                used:
+                                  type: number
+                                remaining:
+                                  type: number
+                                available:
+                                  type: boolean
+                              required:
+                                - id
+                                - serviceName
+                                - durationMinutes
+                                - quantity
+                                - used
+                                - remaining
+                                - available
+                              additionalProperties: false
+                          totalSessions:
+                            type: number
+                          remainingSessions:
+                            type: number
+                          refundStatus:
+                            type: string
+                            enum:
+                              - NONE
+                              - NEEDED
+                              - DONE
+                          refundAmount:
+                            type: string
+                            nullable: true
+                          sessions:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                appointmentId:
+                                  type: number
+                                purchaseItemId:
+                                  type: string
+                                serviceName:
+                                  type: string
+                                date:
+                                  type: string
+                                  nullable: true
+                                startTime:
+                                  type: string
+                                  nullable: true
+                                appointmentStatus:
+                                  type: string
+                                  nullable: true
+                                  enum:
+                                    - CANCELLED
+                                    - BOOKED
+                                    - PENDING
+                                    - CHECK_OUT
+                                    - CHECK_IN
+                                quotaStatus:
+                                  type: string
+                                  enum:
+                                    - scheduled
+                                    - consumed
+                                    - returned
+                                origin:
+                                  type: string
+                                  enum:
+                                    - checkout
+                                    - link
+                                    - staff
+                                amount:
+                                  type: string
+                                createdAt:
+                                  type: string
+                                resolvedAt:
+                                  type: string
+                                  nullable: true
+                              required:
+                                - appointmentId
+                                - purchaseItemId
+                                - serviceName
+                                - date
+                                - startTime
+                                - appointmentStatus
+                                - quotaStatus
+                                - origin
+                                - amount
+                                - createdAt
+                                - resolvedAt
+                              additionalProperties: false
+                          refund:
+                            type: object
+                            properties:
+                              status:
+                                type: string
+                                enum:
+                                  - NONE
+                                  - NEEDED
+                                  - DONE
+                              amount:
+                                type: string
+                                nullable: true
+                              note:
+                                type: string
+                                nullable: true
+                              refundedAt:
+                                type: string
+                                nullable: true
+                              closedBy:
+                                type: object
+                                nullable: true
+                                properties:
+                                  id:
+                                    type: number
+                                  name:
+                                    type: string
+                                required:
+                                  - id
+                                  - name
+                                additionalProperties: false
+                            required:
+                              - status
+                              - amount
+                              - note
+                              - refundedAt
+                              - closedBy
+                            additionalProperties: false
+                          refundPreview:
+                            type: string
+                            nullable: true
+                          lastDate:
+                            type: string
+                            nullable: true
+                        required:
+                          - id
+                          - buyer
+                          - packageId
+                          - packageName
+                          - professional
+                          - clinic
+                          - status
+                          - createdAt
+                          - purchasedAt
+                          - expiresAt
+                          - cancelledAt
+                          - cancelReason
+                          - currency
+                          - price
+                          - priceUsd
+                          - items
+                          - totalSessions
+                          - remainingSessions
+                          - refundStatus
+                          - refundAmount
+                          - sessions
+                          - refund
+                          - refundPreview
+                          - lastDate
+                        additionalProperties: false
+                    required:
+                      - appointmentId
+                      - appointmentToken
+                      - purchase
+                required:
+                  - data
+        '201':
+          description: Scheduled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      appointmentId:
+                        type: number
+                      appointmentToken:
+                        type: string
+                      purchase:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                          buyer:
+                            type: object
+                            properties:
+                              patientId:
+                                type: number
+                              name:
+                                type: string
+                              email:
+                                type: string
+                              mobile:
+                                type: string
+                                nullable: true
+                            required:
+                              - patientId
+                              - name
+                              - email
+                              - mobile
+                            additionalProperties: false
+                          packageId:
+                            type: string
+                          packageName:
+                            type: string
+                          professional:
+                            type: object
+                            properties:
+                              id:
+                                type: number
+                              name:
+                                type: string
+                            required:
+                              - id
+                              - name
+                            additionalProperties: false
+                          clinic:
+                            type: object
+                            properties:
+                              id:
+                                type: number
+                              name:
+                                type: string
+                            required:
+                              - id
+                              - name
+                            additionalProperties: false
+                          status:
+                            type: string
+                            enum:
+                              - pending_payment
+                              - active
+                              - completed
+                              - expired
+                              - cancelled
+                          createdAt:
+                            type: string
+                          purchasedAt:
+                            type: string
+                            nullable: true
+                          expiresAt:
+                            type: string
+                            nullable: true
+                          cancelledAt:
+                            type: string
+                            nullable: true
+                          cancelReason:
+                            type: string
+                            nullable: true
+                          currency:
+                            type: string
+                            enum:
+                              - IDR
+                              - USD
+                          price:
+                            type: number
+                          priceUsd:
+                            type: string
+                            nullable: true
+                          items:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                id:
+                                  type: string
+                                serviceName:
+                                  type: string
+                                durationMinutes:
+                                  type: number
+                                quantity:
+                                  type: number
+                                used:
+                                  type: number
+                                remaining:
+                                  type: number
+                                available:
+                                  type: boolean
+                              required:
+                                - id
+                                - serviceName
+                                - durationMinutes
+                                - quantity
+                                - used
+                                - remaining
+                                - available
+                              additionalProperties: false
+                          totalSessions:
+                            type: number
+                          remainingSessions:
+                            type: number
+                          refundStatus:
+                            type: string
+                            enum:
+                              - NONE
+                              - NEEDED
+                              - DONE
+                          refundAmount:
+                            type: string
+                            nullable: true
+                          sessions:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                appointmentId:
+                                  type: number
+                                purchaseItemId:
+                                  type: string
+                                serviceName:
+                                  type: string
+                                date:
+                                  type: string
+                                  nullable: true
+                                startTime:
+                                  type: string
+                                  nullable: true
+                                appointmentStatus:
+                                  type: string
+                                  nullable: true
+                                  enum:
+                                    - CANCELLED
+                                    - BOOKED
+                                    - PENDING
+                                    - CHECK_OUT
+                                    - CHECK_IN
+                                quotaStatus:
+                                  type: string
+                                  enum:
+                                    - scheduled
+                                    - consumed
+                                    - returned
+                                origin:
+                                  type: string
+                                  enum:
+                                    - checkout
+                                    - link
+                                    - staff
+                                amount:
+                                  type: string
+                                createdAt:
+                                  type: string
+                                resolvedAt:
+                                  type: string
+                                  nullable: true
+                              required:
+                                - appointmentId
+                                - purchaseItemId
+                                - serviceName
+                                - date
+                                - startTime
+                                - appointmentStatus
+                                - quotaStatus
+                                - origin
+                                - amount
+                                - createdAt
+                                - resolvedAt
+                              additionalProperties: false
+                          refund:
+                            type: object
+                            properties:
+                              status:
+                                type: string
+                                enum:
+                                  - NONE
+                                  - NEEDED
+                                  - DONE
+                              amount:
+                                type: string
+                                nullable: true
+                              note:
+                                type: string
+                                nullable: true
+                              refundedAt:
+                                type: string
+                                nullable: true
+                              closedBy:
+                                type: object
+                                nullable: true
+                                properties:
+                                  id:
+                                    type: number
+                                  name:
+                                    type: string
+                                required:
+                                  - id
+                                  - name
+                                additionalProperties: false
+                            required:
+                              - status
+                              - amount
+                              - note
+                              - refundedAt
+                              - closedBy
+                            additionalProperties: false
+                          refundPreview:
+                            type: string
+                            nullable: true
+                          lastDate:
+                            type: string
+                            nullable: true
+                        required:
+                          - id
+                          - buyer
+                          - packageId
+                          - packageName
+                          - professional
+                          - clinic
+                          - status
+                          - createdAt
+                          - purchasedAt
+                          - expiresAt
+                          - cancelledAt
+                          - cancelReason
+                          - currency
+                          - price
+                          - priceUsd
+                          - items
+                          - totalSessions
+                          - remainingSessions
+                          - refundStatus
+                          - refundAmount
+                          - sessions
+                          - refund
+                          - refundPreview
+                          - lastDate
+                        additionalProperties: false
+                    required:
+                      - appointmentId
+                      - appointmentToken
+                      - purchase
+                required:
+                  - data
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '404':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '409':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '422':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '503':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+  /api/v1/package-purchases/{id}/slots:
+    get:
+      tags:
+        - package-purchases
+      summary: Bookable slots for one purchased item (staff)
+      description: >-
+        Rentang ≤ 31 hari, dipotong di `lastDate`. Kosong bila pembelian tidak active atau layanannya tidak
+        tersedia. Aturan slot publik (termasuk jeda 60 menit). 404 `item_not_found` bila item bukan milik
+        pembelian. 400 `invalid_purchase_id`/`invalid_item`/`invalid_range`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            example: clpembelian000000000000001
+          required: true
+          name: id
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: purchaseItemId
+          in: query
+        - schema:
+            type: string
+            example: '2026-12-10'
+          required: true
+          name: from
+          in: query
+        - schema:
+            type: string
+            example: '2026-12-23'
+          required: true
+          name: to
+          in: query
+      responses:
+        '200':
+          description: Slots
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      purchaseItemId:
+                        type: string
+                      lastDate:
+                        type: string
+                        nullable: true
+                      days:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            date:
+                              type: string
+                            slots:
+                              type: array
+                              items:
+                                type: object
+                                properties:
+                                  date:
+                                    type: string
+                                  startTime:
+                                    type: string
+                                  endTime:
+                                    type: string
+                                required:
+                                  - date
+                                  - startTime
+                                  - endTime
+                          required:
+                            - date
+                            - slots
+                    required:
+                      - purchaseItemId
+                      - lastDate
+                      - days
+                required:
+                  - data
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '404':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '503':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
   /api/v1/patient-medical-reports:
     get:
       tags:
@@ -9413,7 +12223,7 @@ paths:
         `Idempotency-Key` opsional (replay mengembalikan pembelian yang sama, 200). Jadwal opsional per sesi;
         janji dibuat PENDING dan dilepas kalau tidak dibayar dalam TTL booking publik. 409
         `slot_taken`/`booking_too_soon` dan 422 `beyond_validity` menyertakan `packageItemId`, `date`,
-        `startTime`.
+        `startTime`. Tiap sesi checkout di `sessions` membawa `appointmentToken` (nomor register FE).
       parameters:
         - schema:
             type: string
@@ -9504,6 +12314,8 @@ paths:
                         type: string
                       professionalName:
                         type: string
+                      professionalId:
+                        type: number
                       clinicId:
                         type: number
                       currency:
@@ -9611,6 +12423,8 @@ paths:
                                 - isOverdue
                             cancellable:
                               type: boolean
+                            appointmentToken:
+                              type: string
                           required:
                             - appointmentId
                             - purchaseItemId
@@ -9664,6 +12478,7 @@ paths:
                       - status
                       - packageName
                       - professionalName
+                      - professionalId
                       - clinicId
                       - currency
                       - price
@@ -9705,6 +12520,8 @@ paths:
                         type: string
                       professionalName:
                         type: string
+                      professionalId:
+                        type: number
                       clinicId:
                         type: number
                       currency:
@@ -9812,6 +12629,8 @@ paths:
                                 - isOverdue
                             cancellable:
                               type: boolean
+                            appointmentToken:
+                              type: string
                           required:
                             - appointmentId
                             - purchaseItemId
@@ -9865,6 +12684,7 @@ paths:
                       - status
                       - packageName
                       - professionalName
+                      - professionalId
                       - clinicId
                       - currency
                       - price
@@ -9984,7 +12804,8 @@ paths:
       summary: Open checkout for a package purchase
       description: >-
         Satu order WooCommerce, satu baris bernama paket, `source = package`. `token` = token pembayaran dari
-        jawaban pembelian.
+        jawaban pembelian. Token `pt` berumur > 7 hari (atau token lama tanpa waktu terbit setelah 2027-01-15)
+        → 410 `payment_token_expired`.
       parameters:
         - schema:
             type: string
@@ -10109,6 +12930,25 @@ paths:
                   - type
                   - title
                   - status
+        '410':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
         '502':
           description: RFC-7807 problem detail
           content:
@@ -10152,7 +12992,10 @@ paths:
       tags:
         - public-packages
       summary: Payment status of a package purchase
-      description: Token pembayaran di header `X-Package-Token`. `scheduleToken` hanya terisi setelah pembelian aktif.
+      description: >-
+        Token pembayaran di header `X-Package-Token`. `scheduleToken` hanya terisi setelah pembelian aktif.
+        Token `pt` berumur > 7 hari (atau token lama tanpa waktu terbit setelah 2027-01-15) → 410
+        `payment_token_expired`.
       parameters:
         - schema:
             type: string
@@ -10213,6 +13056,8 @@ paths:
                             type: string
                           professionalName:
                             type: string
+                          professionalId:
+                            type: number
                           clinicId:
                             type: number
                           currency:
@@ -10335,6 +13180,7 @@ paths:
                           - status
                           - packageName
                           - professionalName
+                          - professionalId
                           - clinicId
                           - currency
                           - price
@@ -10395,6 +13241,25 @@ paths:
                   - type
                   - title
                   - status
+        '410':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
   /api/v1/public/package-purchases/by-token/{token}:
     get:
       tags:
@@ -10435,6 +13300,8 @@ paths:
                         type: string
                       professionalName:
                         type: string
+                      professionalId:
+                        type: number
                       clinicId:
                         type: number
                       currency:
@@ -10557,6 +13424,7 @@ paths:
                       - status
                       - packageName
                       - professionalName
+                      - professionalId
                       - clinicId
                       - currency
                       - price
@@ -10614,7 +13482,11 @@ paths:
       tags:
         - public-packages
       summary: Schedule a session from the package quota
-      description: Hanya untuk pembelian `active`. Kuota habis (termasuk dua tab bersamaan) → 409 `quota_exhausted`.
+      description: >-
+        Hanya untuk pembelian `active`. Kuota habis (termasuk dua tab bersamaan) → 409 `quota_exhausted`.
+        Dengan header `X-Praktiqu-Register: 1` (hanya server FE) respons juga membawa `appointmentId`,
+        `appointmentToken`, dan `client` janji yang baru dibuat (nomor register FE); jangan diteruskan ke
+        peramban. Tanpa header ketiganya tidak ada.
       parameters:
         - schema:
             type: string
@@ -10622,6 +13494,13 @@ paths:
           required: true
           name: token
           in: path
+        - schema:
+            type: string
+            enum:
+              - '1'
+          required: false
+          name: X-Praktiqu-Register
+          in: header
       requestBody:
         required: true
         content:
@@ -10667,6 +13546,8 @@ paths:
                         type: string
                       professionalName:
                         type: string
+                      professionalId:
+                        type: number
                       clinicId:
                         type: number
                       currency:
@@ -10784,11 +13665,26 @@ paths:
                             - appointmentStatus
                             - approval
                             - cancellable
+                      appointmentId:
+                        type: number
+                      appointmentToken:
+                        type: string
+                      client:
+                        type: object
+                        properties:
+                          name:
+                            type: string
+                          email:
+                            type: string
+                        required:
+                          - name
+                          - email
                     required:
                       - id
                       - status
                       - packageName
                       - professionalName
+                      - professionalId
                       - clinicId
                       - currency
                       - price
@@ -10903,7 +13799,9 @@ paths:
       tags:
         - public-packages
       summary: Cancel a package session before the 24-hour cutoff
-      description: 'Sebelum jam mulai − 24 jam: janji dibatalkan dan kuota kembali. Sesudahnya → 409 `past_cancel_cutoff`.'
+      description: >-
+        Sebelum jam mulai − 24 jam: janji dibatalkan dan kuota kembali. Sesudahnya → 409 `past_cancel_cutoff`.
+        Pembelian expired/completed → 409 `purchase_not_active`.
       parameters:
         - schema:
             type: string
@@ -10944,6 +13842,8 @@ paths:
                         type: string
                       professionalName:
                         type: string
+                      professionalId:
+                        type: number
                       clinicId:
                         type: number
                       currency:
@@ -11066,6 +13966,7 @@ paths:
                       - status
                       - packageName
                       - professionalName
+                      - professionalId
                       - clinicId
                       - currency
                       - price
@@ -11507,7 +14408,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Appointment not awaiting payment, or payment already initiated
+          description: >-
+            `appointment_not_pending`, `payment_already_initiated`, or `paid_by_package` (the appointment is a
+            session of a package, so no separate payment is needed and no order is created).
           content:
             application/json:
               schema:
@@ -15930,7 +18833,8 @@ paths:
         SUPER_ADMIN, CLINIC_ADMIN and RECEPTIONIST within their clinic; PROFESSIONAL for own sessions. Client
         and psychologist are emailed the new time. Refusals are problem+json with the code in `title`:
         slot_taken, session_changed, same_slot, slot_in_past, not_reschedulable, session_already_started,
-        unavailable, schedule_busy, forbidden, upstream_write_failed.
+        unavailable, schedule_busy, forbidden, upstream_write_failed, and beyond_validity: a package session
+        cannot move past the last day of its purchase's validity (`detail`, in Indonesian, names that day).
       requestBody:
         required: true
         content:
@@ -15971,7 +18875,7 @@ paths:
         '409':
           description: slot_taken, session_changed, not_reschedulable, session_already_started
         '422':
-          description: Validation error, or slot_in_past
+          description: Validation error, slot_in_past, or beyond_validity (package session)
         '503':
           description: schedule_busy, upstream_write_failed
       security:

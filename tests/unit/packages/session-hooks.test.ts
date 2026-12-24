@@ -84,6 +84,46 @@ describe('settlePackageSession', () => {
     repo.findSessionByAppointment.mockResolvedValue(link());
     expect(await settlePackageSession(7, 'cancelled_unactivated', new Date('2026-12-10T08:00:00+07:00'))).toBe('returned');
   });
+  it('dibatalkan sebelum sempat di-BOOKED (Janji Manual), dalam 24 jam → returned', async () => {
+    repo.findSessionByAppointment.mockResolvedValue(link());
+    expect(await settlePackageSession(7, 'cancelled_unbooked', new Date('2026-12-10T08:00:00+07:00'))).toBe('returned');
+  });
+  describe('pembelian lunas yang dibatalkan staf: refund saat itu yang menentukan, bukan batas 24 jam', () => {
+    const staffCancelled = (cancelledAt: string, over: Record<string, unknown> = {}) => ({
+      ...link(),
+      purchaseItem: {
+        purchaseId: 'pur1',
+        purchase: { id: 'pur1', status: 'cancelled', cancelReason: 'staff', purchasedAt: new Date('2026-12-01T00:00:00Z'), cancelledAt: new Date(cancelledAt), ...over },
+      },
+    });
+    const T2H = new Date('2026-12-10T08:00:00+07:00');
+
+    it('batal lewat plugin gagal, lalu admin membatalkannya dari dasbor T-2h → returned (sudah direfund)', async () => {
+      sessions.findSessionById.mockResolvedValue({ ...row, status: 'CANCELLED' });
+      repo.findSessionByAppointment.mockResolvedValue(staffCancelled('2026-12-10T07:00:00+07:00'));
+      expect(await settlePackageSession(7, 'cancelled', T2H)).toBe('returned');
+    });
+    it('tetap returned walau baru diselesaikan setelah jam mulainya', async () => {
+      sessions.findSessionById.mockResolvedValue({ ...row, status: 'CANCELLED' });
+      repo.findSessionByAppointment.mockResolvedValue(staffCancelled('2026-12-10T07:00:00+07:00'));
+      expect(await settlePackageSession(7, 'cancelled', new Date('2026-12-10T15:00:00+07:00'))).toBe('returned');
+    });
+    it('sudah mulai saat dibatalkan staf (tidak direfund) → consumed', async () => {
+      sessions.findSessionById.mockResolvedValue({ ...row, status: 'CANCELLED' });
+      repo.findSessionByAppointment.mockResolvedValue(staffCancelled('2026-12-10T10:30:00+07:00'));
+      expect(await settlePackageSession(7, 'cancelled', new Date('2026-12-10T12:00:00+07:00'))).toBe('consumed');
+    });
+    it('sudah mulai tapi masih menunggu persetujuan saat dibatalkan staf → returned', async () => {
+      sessions.findSessionById.mockResolvedValue({ ...row, status: 'CANCELLED' });
+      approvals.findApproval.mockResolvedValue({ state: 'CANCELLED', decidedAt: new Date('2026-12-10T10:30:00+07:00') });
+      repo.findSessionByAppointment.mockResolvedValue(staffCancelled('2026-12-10T10:30:00+07:00'));
+      expect(await settlePackageSession(7, 'cancelled', new Date('2026-12-10T12:00:00+07:00'))).toBe('returned');
+    });
+    it('check-out tetap consumed', async () => {
+      repo.findSessionByAppointment.mockResolvedValue(staffCancelled('2026-12-10T07:00:00+07:00'));
+      expect(await settlePackageSession(7, 'checked_out', T2H)).toBe('consumed');
+    });
+  });
   it('sesi yang sudah diselesaikan tidak disentuh', async () => {
     repo.findSessionByAppointment.mockResolvedValue(link('consumed'));
     expect(await settlePackageSession(7, 'rejected')).toBeNull();

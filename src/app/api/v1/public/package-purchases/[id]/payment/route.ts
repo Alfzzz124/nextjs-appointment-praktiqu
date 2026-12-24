@@ -5,8 +5,9 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { verifyPackagePaymentToken } from '@/lib/public/package-token';
-import { badRequest, conflict, notFound } from '@/lib/problem-details';
+import { readPackagePaymentToken } from '@/lib/public/package-token';
+import { badRequest, conflict, gone, notFound } from '@/lib/problem-details';
+import { isPayTokenExpired } from '@/services/packages/policy';
 import type { PaymentMethod } from '@/lib/wp-endpoint';
 import { paymentErrorProblem } from '@/services/payments/payment-errors';
 import {
@@ -27,11 +28,16 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const p = badRequest('invalid_input', 'token is required');
     return NextResponse.json(p, { status: p.status });
   }
-  const purchaseId = verifyPackagePaymentToken(parsed.data.token);
-  if (!purchaseId || purchaseId !== params.id) {
+  const token = readPackagePaymentToken(parsed.data.token);
+  if (!token || token.purchaseId !== params.id) {
     const p = badRequest('invalid_token', 'Token pembayaran paket tidak sah');
     return NextResponse.json(p, { status: p.status });
   }
+  if (isPayTokenExpired(token.issuedAt, new Date())) {
+    const p = gone('payment_token_expired', 'Tautan ini sudah kedaluwarsa; cek email Anda untuk tautan paket');
+    return NextResponse.json(p, { status: p.status });
+  }
+  const purchaseId = token.purchaseId;
   try {
     const data = await initiatePackagePayment(purchaseId, parsed.data.method);
     return NextResponse.json({ data }, { status: 201 });

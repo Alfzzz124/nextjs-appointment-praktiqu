@@ -15,6 +15,7 @@
  */
 import { DEFAULT_TIMEZONE } from '@/lib/time';
 import { logging } from '@/lib/logging';
+import { signAppointmentToken } from '@/lib/public/appointment-token';
 import { signPackagePaymentToken } from '@/lib/public/package-token';
 import { isWpSlotTaken, type PaymentMethod } from '@/lib/wp-endpoint';
 import { findPackageRow, type PackageRow } from '@/repositories/packages.repo';
@@ -42,9 +43,16 @@ import { packagePaymentDisplay } from './public.service';
 import type { CreatePurchaseInput } from './public-validation';
 import { checkPackageSlot, hhmmss, plusMinutes, slotProblem } from './slots';
 import { schedulePackageUnpaidCancel } from './unpaid';
-import { purchaseView, type PurchaseView } from './view';
+import { purchaseView, type PurchaseSessionView, type PurchaseView } from './view';
 
-export type PurchaseCreated = PurchaseView & {
+/**
+ * Sesi di respons checkout. Hanya sesi awal (origin 'checkout') yang membawa token janji temu untuk nomor
+ * register FE (spec 2026-12-18 §5b).
+ */
+export type CreatedSessionView = PurchaseSessionView & { appointmentToken?: string };
+
+export type PurchaseCreated = Omit<PurchaseView, 'sessions'> & {
+  sessions: CreatedSessionView[];
   paymentToken: string;
   paymentMethods: PaymentMethod[];
   usd: PublicUsdView | null;
@@ -161,7 +169,19 @@ export async function purchaseCreatedView(purchaseId: string, now: Date = new Da
     priceUsd,
     await resolveClinicPaymentForDisplay(Number(purchase.clinicId)),
   );
-  return { ...view, paymentToken: signPackagePaymentToken(purchase.id), ...display };
+  // Replay Idempotency-Key bisa datang lama setelah sesi lain dijadwalkan lewat tautan atau staf.
+  const fromCheckout = new Set(
+    purchase.items.flatMap((i) => i.sessions).filter((s) => s.origin === 'checkout').map((s) => Number(s.appointmentId)),
+  );
+  return {
+    ...view,
+    // Token deterministik (signAppointmentToken), jadi replay Idempotency-Key memberi token yang sama.
+    sessions: view.sessions.map((s) =>
+      fromCheckout.has(s.appointmentId) ? { ...s, appointmentToken: signAppointmentToken(s.appointmentId) } : s,
+    ),
+    paymentToken: signPackagePaymentToken(purchase.id),
+    ...display,
+  };
 }
 
 /**

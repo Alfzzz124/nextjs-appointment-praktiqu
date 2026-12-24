@@ -1,6 +1,7 @@
 // tests/payments/package-routes.test.ts
 /** Rute pembayaran paket publik: pemeriksaan token (400 invalid_token) dan pemetaan error. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { signAppointmentToken } from '@/lib/public/appointment-token';
 import { NextRequest } from 'next/server';
 
 vi.mock('@/services/payments/payment.service', () => ({
@@ -81,5 +82,37 @@ describe('GET /public/package-purchases/{id}/payment-status', () => {
     const res = await get(A, signPackagePaymentToken(A));
     expect(res.status).toBe(200);
     expect(svc.checkPackagePaymentStatus).toHaveBeenCalledWith(A);
+  });
+});
+
+describe('umur token pt (spec 2026-12-18 §5.3)', () => {
+  const DAY = 86_400_000;
+  afterEach(() => vi.useRealTimers());
+
+  it('lebih tua dari 7 hari: 410 payment_token_expired di payment-status dan payment', async () => {
+    const old = signPackagePaymentToken(A, new Date(Date.now() - 8 * DAY));
+    const s = await get(A, old);
+    expect(s.status).toBe(410);
+    const body = JSON.stringify(await s.json());
+    expect(body).toContain('payment_token_expired');
+    expect(body).toContain('Tautan ini sudah kedaluwarsa; cek email Anda untuk tautan paket');
+    expect((await post(A, { token: old })).status).toBe(410);
+    expect(svc.checkPackagePaymentStatus).not.toHaveBeenCalled();
+    expect(svc.initiatePackagePayment).not.toHaveBeenCalled();
+  });
+
+  it('6 hari: masih diterima', async () => {
+    m(svc.checkPackagePaymentStatus).mockResolvedValue({ status: 'pending' });
+    expect((await get(A, signPackagePaymentToken(A, new Date(Date.now() - 6 * DAY)))).status).toBe(200);
+  });
+
+  it('token lama tanpa waktu terbit: diterima sebelum 2027-01-15, 410 sesudahnya', async () => {
+    const legacy = signAppointmentToken(`pkg:${A}`);
+    m(svc.checkPackagePaymentStatus).mockResolvedValue({ status: 'pending' });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-14T23:59:59Z'));
+    expect((await get(A, legacy)).status).toBe(200);
+    vi.setSystemTime(new Date('2027-01-15T00:00:00Z'));
+    expect((await get(A, legacy)).status).toBe(410);
   });
 });

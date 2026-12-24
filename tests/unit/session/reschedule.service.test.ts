@@ -71,6 +71,12 @@ const log = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/logging', () => log);
 
+// Paket sesi: bawaan bukan janji paket.
+const paket = vi.hoisted(() => ({ findSessionByAppointment: vi.fn() }));
+vi.mock('@/repositories/package-purchases.repo', async (orig) => ({ ...(await (orig as () => Promise<Record<string, unknown>>)()), ...paket }));
+const doctors = vi.hoisted(() => ({ findDoctorById: vi.fn() }));
+vi.mock('@/repositories/wp/doctors.repo', async (orig) => ({ ...(await (orig as () => Promise<Record<string, unknown>>)()), ...doctors }));
+
 import { rescheduleSession } from '@/services/session/reschedule.service';
 
 // Sekarang: Selasa 20 Okt 2026 08:00 WIB. Sesi: Rabu 21 Okt 09:00–10:00 WIB.
@@ -120,6 +126,8 @@ beforeEach(() => {
   conflicts.findConflictingAppointments.mockResolvedValue([]);
   offDays.listDoctorOffDays.mockResolvedValue([]);
   offDays.listClinicOffDays.mockResolvedValue([]);
+  paket.findSessionByAppointment.mockResolvedValue(null);
+  doctors.findDoctorById.mockResolvedValue({ id: 34n, timezone: 'Asia/Jakarta' });
   writes.rescheduleAppointment.mockResolvedValue({
     id: 812,
     startDate: '2026-10-22',
@@ -193,6 +201,50 @@ describe('rescheduleSession — sesi dan slot yang ditolak sebelum plugin', () =
       endTime: '11:00:00',
       excludeAppointmentId: 812n,
     });
+    expect(writes.rescheduleAppointment).not.toHaveBeenCalled();
+  });
+});
+
+describe('rescheduleSession — sesi paket hanya di dalam masa berlaku pembeliannya', () => {
+  const link = (expiresAt: Date | null) => ({ id: 's812', purchaseItem: { purchase: { doctorId: 34n, status: 'active', expiresAt } } });
+
+  it('sesudah tanggal terakhir: 422 beyond_validity yang menyebut tanggalnya, plugin tidak dipanggil', async () => {
+    paket.findSessionByAppointment.mockResolvedValue(link(new Date('2026-10-21T16:59:59.999Z')));
+    const err = await move().catch((e) => e);
+    expect(err).toMatchObject({ code: 'beyond_validity', status: 422 });
+    expect(err.message).toContain('Rabu, 21 Oktober 2026');
+    expect(paket.findSessionByAppointment).toHaveBeenCalledWith(812);
+    expect(writes.rescheduleAppointment).not.toHaveBeenCalled();
+  });
+
+  it('tepat di tanggal terakhir: boleh', async () => {
+    paket.findSessionByAppointment.mockResolvedValue(link(new Date('2026-10-22T16:59:59.999Z')));
+    await expect(move()).resolves.toMatchObject({ id: 812 });
+  });
+
+  it('tanggal terakhir dibaca di zona waktu psikolog', async () => {
+    // Akhir 21 Okt WIT (UTC+9) = 14:59:59Z; di zona UTC+14 saat itu sudah 22 Okt.
+    paket.findSessionByAppointment.mockResolvedValue(link(new Date('2026-10-21T14:59:59.999Z')));
+    doctors.findDoctorById.mockResolvedValue({ id: 34n, timezone: 'Pacific/Kiritimati' });
+    await expect(move()).resolves.toMatchObject({ id: 812 });
+    repo.findSessionById.mockReset().mockResolvedValueOnce(row()).mockResolvedValue(MOVED);
+    doctors.findDoctorById.mockResolvedValue({ id: 34n, timezone: 'Asia/Jayapura' });
+    await expect(move()).rejects.toMatchObject({ code: 'beyond_validity' });
+  });
+
+  it('batas 60 hari pemesanan publik tidak ikut berlaku', async () => {
+    paket.findSessionByAppointment.mockResolvedValue(link(new Date('2027-03-01T16:59:59.999Z')));
+    await expect(move({ slotDate: '2027-02-15' })).resolves.toMatchObject({ id: 812 });
+  });
+
+  it('pembelian tanpa masa berlaku: tidak dibatasi', async () => {
+    paket.findSessionByAppointment.mockResolvedValue(link(null));
+    await expect(move({ slotDate: '2028-02-15' })).resolves.toMatchObject({ id: 812 });
+  });
+
+  it('pencarian paket gagal: galatnya naik dan jadwal tidak dipindah', async () => {
+    paket.findSessionByAppointment.mockRejectedValue(new Error('db down'));
+    await expect(move()).rejects.toThrow('db down');
     expect(writes.rescheduleAppointment).not.toHaveBeenCalled();
   });
 });

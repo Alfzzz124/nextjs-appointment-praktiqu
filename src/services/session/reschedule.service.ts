@@ -3,7 +3,7 @@
  * klien tetap. Menggantikan "batalkan + booking baru" di specs/005-session-mgmt.
  *
  * Validitas slot diputuskan di sini, dengan aturan yang sama dengan `createSession`:
- * bukan hari libur, tidak bentrok. Plugin memindahnya di bawah lock jadwal psikolog dan
+ * bukan hari libur, tidak bentrok; sesi paket juga tidak melewati masa berlaku pembeliannya. Plugin memindahnya di bawah lock jadwal psikolog dan
  * menolak yang hanya bisa dijamin di sana: slot yang keburu diambil, atau baris yang
  * berubah sejak dibaca. Sesudahnya: pengingat dijadwal ulang dari baris baca ulang, klien
  * dan psikolog diberi email, dan pemindahan diaudit.
@@ -20,6 +20,8 @@ import { rescheduleAppointment } from '@/repositories/wp/appointments.write';
 import { SESSION_STATUS, findSessionById, toKcStatus, type SessionRow } from '@/repositories/wp/sessions.repo';
 import { resolveKcActor } from '@/services/billing/kc-actor';
 import { mail, mailFacts } from '@/services/approval/service';
+import { packageLastValidDate } from '@/services/packages/session-hooks';
+import { formatWaktu } from './reminder-email';
 import { sessionStartsAtUtc, syncSessionReminders } from './reminder-schedule';
 import { buildClientRescheduledEmail, buildProfessionalRescheduledEmail } from './reschedule-email';
 import {
@@ -90,6 +92,15 @@ export async function rescheduleSession(args: RescheduleArgs): Promise<SessionWi
   }
   if (args.slotDate === row.slotDate && startTime === row.startTime) {
     throw new SessionServiceError('same_slot', 'The session is already at that time', 400);
+  }
+  const lastValid = await packageLastValidDate(row.id);
+  if (lastValid !== null && args.slotDate > lastValid) {
+    const { tanggal } = formatWaktu(buildUtcDateTime(lastValid, 0, 'UTC'), 'UTC');
+    throw new SessionServiceError(
+      'beyond_validity',
+      `Tanggal ini melewati masa berlaku paket. Sesi ini paling lambat dijadwalkan ${tanggal}.`,
+      422,
+    );
   }
   await assertNotOffDay(row.professionalId, row.clinicId, args.slotDate, startTime, endTime);
   const clashes = await findConflictingAppointments({

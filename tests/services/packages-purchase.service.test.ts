@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { WpEndpointError } from '@/lib/wp-endpoint';
 import { notInternational } from '@/services/payments/intl-pricing';
 import { verifyPackagePaymentToken } from '@/lib/public/package-token';
+import { signAppointmentToken, verifyAppointmentIdToken } from '@/lib/public/appointment-token';
 
 const pkgRepo = vi.hoisted(() => ({ findPackageRow: vi.fn() }));
 vi.mock('@/repositories/packages.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/packages.repo')>()), ...pkgRepo }));
@@ -187,5 +188,42 @@ describe('createPackagePurchase', () => {
     await expect(createPackagePurchase(input([]), NOW)).rejects.toMatchObject({ _tag: 'not_found' });
     services.findMappingsByIds.mockResolvedValueOnce([mapping(501, 3001, 'Tes', '300000'), { ...mapping(502, 3002, 'K', '425000'), isActive: false }]);
     await expect(createPackagePurchase(input([]), NOW)).rejects.toMatchObject({ _tag: 'not_found' });
+  });
+});
+
+describe('token janji temu per sesi awal (spec 2026-12-18 §5b)', () => {
+  const rowWith = (origins: Array<[bigint, string]>) => ({
+    ...purchaseRow,
+    items: [{ ...purchaseRow.items[0], sessions: origins.map(([appointmentId, origin]) => ({ appointmentId, origin, status: 'scheduled' })) }],
+  });
+
+  it('tiap sesi checkout membawa appointmentToken; replay memberi token yang sama', async () => {
+    repo.findPurchase.mockResolvedValue(rowWith([[950n, 'checkout'], [951n, 'checkout']]));
+    view.purchaseView.mockResolvedValue({
+      id: purchaseRow.id, status: 'pending_payment', items: [],
+      sessions: [
+        { appointmentId: 950, purchaseItemId: 'it1', status: 'scheduled' },
+        { appointmentId: 951, purchaseItemId: 'it2', status: 'scheduled' },
+      ],
+    });
+    const a = (await purchaseCreatedView(purchaseRow.id, NOW))!;
+    expect(a.sessions.map((s) => [s.appointmentId, verifyAppointmentIdToken(s.appointmentToken!)])).toEqual([[950, 950], [951, 951]]);
+    expect(a.sessions[0]).toMatchObject({ purchaseItemId: 'it1', appointmentToken: signAppointmentToken(950) });
+    const b = (await purchaseCreatedView(purchaseRow.id, NOW))!;
+    expect(b.sessions.map((s) => s.appointmentToken)).toEqual(a.sessions.map((s) => s.appointmentToken));
+  });
+
+  it('replay terlambat: sesi dari tautan atau staf tidak mendapat token, dan origin tidak ikut keluar', async () => {
+    repo.findPurchase.mockResolvedValue(rowWith([[950n, 'checkout'], [951n, 'link'], [952n, 'staff']]));
+    view.purchaseView.mockResolvedValue({
+      id: purchaseRow.id, status: 'active', items: [],
+      sessions: [950, 951, 952].map((appointmentId) => ({ appointmentId, status: 'scheduled' })),
+    });
+    const out = (await purchaseCreatedView(purchaseRow.id, NOW))!;
+    expect(out.sessions).toEqual([
+      { appointmentId: 950, status: 'scheduled', appointmentToken: signAppointmentToken(950) },
+      { appointmentId: 951, status: 'scheduled' },
+      { appointmentId: 952, status: 'scheduled' },
+    ]);
   });
 });

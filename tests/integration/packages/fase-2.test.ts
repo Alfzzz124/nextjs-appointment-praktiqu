@@ -10,7 +10,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
-import { acquireReconcileLease, releaseReconcileLease, listActivePurchasesNeedingConfirmation, markConfirmationSent, activatePurchase, insertPurchase, countScheduledSessionsWithoutAppointment, listScheduledSessions, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase } from '@/repositories/package-purchases.repo';
+import { acquireReconcileLease, releaseReconcileLease, listActivePurchasesNeedingConfirmation, markConfirmationSent, activatePurchase, insertPurchase, countScheduledSessionsWithoutAppointment, listScheduledSessions, listScheduledSessionsOfCancelledPurchases, recordSession, resolveSession, cancelPendingPurchase, cancelActivePurchaseLocked } from '@/repositories/package-purchases.repo';
 import { getRevenueChart, getStatistics } from '@/services/billing/dashboard.service';
 import { claimIdempotencyKey, completeIdempotencyKeyForPurchase } from '@/services/public/booking-idempotency.service';
 
@@ -112,7 +112,33 @@ describe('listScheduledSessionsOfCancelledPurchases', () => {
     await resolveSession(b.session.id, 'returned', new Date());
     expect(await cancelPendingPurchase(p.id, 'unpaid', new Date())).toBe(true);
     const rows = (await listScheduledSessionsOfCancelledPurchases(1000)).filter((r) => r.purchaseId === p.id);
-    expect(rows).toEqual([{ appointmentId: BigInt(BASE + 71), purchaseItemId: p.items[0].id, purchaseId: p.id }]);
+    expect(rows).toEqual([
+      { appointmentId: BigInt(BASE + 71), purchaseItemId: p.items[0].id, purchaseId: p.id, cancelReason: 'unpaid', cancelledAt: expect.any(Date), purchasedAt: null },
+    ]);
+  });
+
+  it('CHECK_OUT dan PENDING yang ditahan persetujuan hanya ikut untuk batal staf; belum pernah lunas: hanya yang AWAITING', async () => {
+    const seen = async (base: number, cancel: (id: string) => Promise<unknown>) => {
+      const p = await purchaseWith([{ quantity: 4, allocatedAmount: '375000', allocatedLast: '375000' }]);
+      for (const [n, status, approval] of [[0, 3, null], [1, 2, 'AWAITING'], [2, 2, 'APPROVED'], [3, 4, null]] as const) {
+        await appointment(base + n, status);
+        if (approval) {
+          await prisma.sessionApproval.create({
+            data: { appointmentId: BigInt(base + n), doctorWpUserId: D, clinicId: C, state: approval, requestedAt: new Date() },
+          });
+        }
+        await recordSession({ purchaseItemId: p.items[0].id, appointmentId: base + n, origin: 'checkout', openStatuses: ['pending_payment'] });
+      }
+      await cancel(p.id);
+      return (await listScheduledSessionsOfCancelledPurchases(1000)).filter((r) => r.purchaseId === p.id).map((r) => Number(r.appointmentId) - base).sort();
+    };
+    const afterPaid = async (id: string) => {
+      await activatePurchase(id, new Date(), null);
+      await cancelActivePurchaseLocked(id, new Date(), () => new Prisma.Decimal(0));
+    };
+    expect(await seen(BASE + 310, afterPaid)).toEqual([0, 1, 2]);
+    expect(await seen(BASE + 320, (id) => cancelPendingPurchase(id, 'staff', new Date()))).toEqual([1]);
+    expect(await seen(BASE + 330, (id) => cancelPendingPurchase(id, 'unpaid', new Date()))).toEqual([]);
   });
 });
 
@@ -244,17 +270,18 @@ describe('laporan: tagihan sesi paket senilai alokasinya', () => {
 
 describe('laporan: pendapatan sesi paket hanya dari pembelian lunas', () => {
   const T = 800; // blok id terpisah dari describe di atas
-  const ids = { ctlPaid: BASE + T, ctlUnpaid: BASE + T + 1, returned: BASE + T + 2, pending: BASE + T + 3, cancelled: BASE + T + 4, ok: BASE + T + 5, consumed: BASE + T + 6 };
+  const ids = { ctlPaid: BASE + T, ctlUnpaid: BASE + T + 1, returned: BASE + T + 2, pending: BASE + T + 3, cancelled: BASE + T + 4, ok: BASE + T + 5, consumed: BASE + T + 6,
+    staffConsumed: BASE + T + 7, staffReturned: BASE + T + 8, staffUnpaid: BASE + T + 9, unpaidConsumed: BASE + T + 10 };
   const CL = BigInt(BASE + 3); // klinik sendiri supaya angkanya terpisah
   const D2 = BigInt(BASE + 4);
 
-  async function session(appt: number, purchaseStatus: string, sessionStatus: string) {
+  async function session(appt: number, purchaseStatus: string, sessionStatus: string, over: { cancelReason?: string; purchasedAt?: Date } = {}) {
     const p = await insertPurchase(
       { packageId, patientId: BigInt(BASE + 20), doctorId: D2, clinicId: CL, packageName: 'Paket Ketat', price: 1500000, priceUsd: null, currency: 'IDR', validityDays: 90 },
       [{ mappingId: BigInt(BASE + 160), serviceId: BigInt(BASE + 260), serviceName: 'Konseling', durationMinutes: 60, quantity: 3,
          normalPrice: new Prisma.Decimal('500000'), allocatedAmount: new Prisma.Decimal('500000'), allocatedLast: new Prisma.Decimal('500000'), sortOrder: 0 }],
     );
-    await prisma.packagePurchase.update({ where: { id: p.id }, data: { status: purchaseStatus } });
+    await prisma.packagePurchase.update({ where: { id: p.id }, data: { status: purchaseStatus, ...over } });
     const r = await recordSession({ purchaseItemId: p.items[0].id, appointmentId: appt, origin: 'checkout', openStatuses: ['pending_payment', 'active', 'completed', 'cancelled'] });
     if (r.ok !== true) throw new Error((r as { reason: string }).reason);
     await prisma.packagePurchaseSession.update({ where: { id: r.session.id }, data: { status: sessionStatus } });
@@ -276,6 +303,13 @@ describe('laporan: pendapatan sesi paket hanya dari pembelian lunas', () => {
     await session(ids.cancelled, 'cancelled', 'scheduled');
     await session(ids.ok, 'active', 'scheduled');
     await session(ids.consumed, 'completed', 'consumed');
+    // Dibatalkan staf setelah lunas: hanya sesi yang terpakai (tidak direfund) tetap pendapatan.
+    const paidThenStaff = { cancelReason: 'staff', purchasedAt: new Date('2026-12-01T00:00:00Z') };
+    await session(ids.staffConsumed, 'cancelled', 'consumed', paidThenStaff);
+    await session(ids.staffReturned, 'cancelled', 'returned', paidThenStaff);
+    // Tidak pernah lunas (atau dibayar setelah batal: purchasedAt tetap kosong): 0.
+    await session(ids.staffUnpaid, 'cancelled', 'consumed', { cancelReason: 'staff' });
+    await session(ids.unpaidConsumed, 'cancelled', 'consumed', { cancelReason: 'unpaid' });
     await bill(ids.ctlPaid, ids.ctlPaid, '300000.00', 'paid');
     await bill(ids.ctlUnpaid, ids.ctlUnpaid, '200000.00', 'unpaid');
     // tagihan paket sendiri 'paid' tetap tidak boleh dihitung bila sesinya tak memenuhi syarat
@@ -284,6 +318,7 @@ describe('laporan: pendapatan sesi paket hanya dari pembelian lunas', () => {
     await bill(ids.cancelled, ids.cancelled, '999000.00', 'paid');
     await bill(ids.ok, ids.ok, '999000.00', 'unpaid');
     await bill(ids.consumed, ids.consumed, '999000.00', 'unpaid');
+    for (const id of [ids.staffConsumed, ids.staffReturned, ids.staffUnpaid, ids.unpaidConsumed]) await bill(id, id, '999000.00', 'paid');
   });
   afterAll(async () => {
     await prisma.$executeRawUnsafe(`DELETE FROM wp_kc_bills WHERE id >= ? AND id < ?`, BASE, END);
@@ -292,12 +327,12 @@ describe('laporan: pendapatan sesi paket hanya dari pembelian lunas', () => {
 
   it('hanya tagihan biasa lunas + sesi paket lunas (aktif/selesai, terjadwal/terpakai) yang dihitung', async () => {
     const stats = await getStatistics({ limit: 10, period: 'month' }, { clinicId: CL });
-    expect(stats.bills).toBe(7);
-    // 300000 (biasa lunas) + 500000 (active+scheduled) + 500000 (completed+consumed)
-    expect(stats.revenue).toBe(1300000);
-    expect(stats.paid_bills).toBe(3);
+    expect(stats.bills).toBe(11);
+    // 300000 (biasa lunas) + 500000 (active+scheduled) + 500000 (completed+consumed) + 500000 (batal staf+consumed)
+    expect(stats.revenue).toBe(1800000);
+    expect(stats.paid_bills).toBe(4);
     const { chart } = await getRevenueChart({ limit: 10, period: 'month' }, { clinicId: CL });
-    expect(chart.find((r) => r.bucket === '2026-12')?.revenue).toBe(1300000);
+    expect(chart.find((r) => r.bucket === '2026-12')?.revenue).toBe(1800000);
   });
 });
 

@@ -5,7 +5,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Prisma } from '@prisma/client';
-import { scheduleTokenFor, signPackagePaymentToken } from '@/lib/public/package-token';
+import { scheduleTokenFor, verifyPackagePaymentToken } from '@/lib/public/package-token';
 import { notInternational, type ClinicPaymentSettings } from '@/services/payments/intl-pricing';
 
 const db = vi.hoisted(() => ({ paymentOrder: { create: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() } }));
@@ -18,7 +18,7 @@ vi.mock('@/services/billing/bill.service', () => ({
   calculateTax: vi.fn().mockResolvedValue({ total_tax: 0, calculated_taxes: [] }),
   getBill: vi.fn(),
 }));
-const repo = vi.hoisted(() => ({ findPurchase: vi.fn() }));
+const repo = vi.hoisted(() => ({ findPurchase: vi.fn(), claimPackagePayment: vi.fn(), releasePackagePaymentClaim: vi.fn(), findPaidOrderForPurchase: vi.fn() }));
 vi.mock('@/repositories/package-purchases.repo', async (orig) => ({ ...(await orig<typeof import('@/repositories/package-purchases.repo')>()), ...repo }));
 const store = vi.hoisted(() => ({ findWpUserContact: vi.fn() }));
 vi.mock('@/services/approval/store', async (orig) => ({ ...(await orig<typeof import('@/services/approval/store')>()), ...store }));
@@ -40,6 +40,7 @@ import {
   cancelIfStillPending,
   checkPackagePaymentStatus,
   initiatePackagePayment,
+  recoverStalePackagePayment,
 } from '@/services/payments/payment.service';
 
 const PUR = 'clpembelian000000000000001';
@@ -57,6 +58,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   process.env.APP_PUBLIC_URL = 'https://fe.test';
   repo.findPurchase.mockResolvedValue(purchase());
+  repo.claimPackagePayment.mockResolvedValue({ ok: true, key: `paket-bayar:${PUR}`, token: 'token-milik-permintaan-ini' });
+  repo.releasePackagePaymentClaim.mockResolvedValue(undefined);
+  repo.findPaidOrderForPurchase.mockResolvedValue(null);
   db.paymentOrder.findFirst.mockResolvedValue(null);
   db.paymentOrder.create.mockImplementation(async ({ data }: { data: unknown }) => data);
   store.findWpUserContact.mockResolvedValue({ email: 'ada@contoh.test', name: 'Ada' });
@@ -67,7 +71,6 @@ beforeEach(() => {
 describe('initiatePackagePayment', () => {
   it('Xendit: satu baris bernama paket tanpa pajak, source package, kembali ke /book/paket', async () => {
     const res = await initiatePackagePayment(PUR, 'xendit');
-    const token = signPackagePaymentToken(PUR);
     expect(wp.createWcOrder).toHaveBeenCalledWith(expect.objectContaining({
       source: 'package',
       packagePurchaseId: PUR,
@@ -75,9 +78,13 @@ describe('initiatePackagePayment', () => {
       items: [{ name: 'Paket Terapi 4 Sesi', price: 1_500_000 }],
       taxes: [],
       method: 'xendit',
-      returnUrl: `https://fe.test/book/paket/success?pt=${token}`,
-      cancelUrl: `https://fe.test/book/paket/cancel?pt=${token}`,
     }));
+    // Token membawa waktu terbit, jadi dibaca balik, bukan dibandingkan dengan token yang ditandatangani ulang.
+    const arg = wp.createWcOrder.mock.calls[0][0] as { returnUrl: string; cancelUrl: string };
+    const pt = new URL(arg.returnUrl).searchParams.get('pt')!;
+    expect(arg.returnUrl).toBe(`https://fe.test/book/paket/success?pt=${pt}`);
+    expect(arg.cancelUrl).toBe(`https://fe.test/book/paket/cancel?pt=${pt}`);
+    expect(verifyPackagePaymentToken(pt)).toBe(PUR);
     expect(db.paymentOrder.create.mock.calls[0][0].data).toMatchObject({
       source: 'package', packagePurchaseId: PUR, wcOrderId: 4001, expectedAmount: 1_500_000, gateway: 'xendit',
     });
@@ -90,16 +97,30 @@ describe('initiatePackagePayment', () => {
     await expect(initiatePackagePayment(PUR)).rejects.toBeInstanceOf(PurchaseNotPendingError);
   });
 
-  it('order yang masih menunggu: ditolak, tidak membuat order kedua', async () => {
-    db.paymentOrder.findFirst.mockResolvedValue({ status: 'pending' });
+  it('klaim ditolak (order pending/paid, atau klaim lain masih berjalan): PaymentAlreadyInitiatedError, tanpa order kedua', async () => {
+    repo.claimPackagePayment.mockResolvedValue({ ok: false, reason: 'already_initiated' });
     await expect(initiatePackagePayment(PUR)).rejects.toBeInstanceOf(PaymentAlreadyInitiatedError);
+    expect(wp.createWcOrder).not.toHaveBeenCalled();
+    expect(repo.releasePackagePaymentClaim).not.toHaveBeenCalled();
+  });
+
+  it('status berubah di bawah kunci: not_pending → PurchaseNotPendingError', async () => {
+    repo.claimPackagePayment.mockResolvedValue({ ok: false, reason: 'not_pending' });
+    await expect(initiatePackagePayment(PUR)).rejects.toBeInstanceOf(PurchaseNotPendingError);
     expect(wp.createWcOrder).not.toHaveBeenCalled();
   });
 
-  it('order yang sudah lunas: ditolak, tidak membuat order kedua', async () => {
-    db.paymentOrder.findFirst.mockResolvedValue({ status: 'paid' });
-    await expect(initiatePackagePayment(PUR)).rejects.toBeInstanceOf(PaymentAlreadyInitiatedError);
-    expect(wp.createWcOrder).not.toHaveBeenCalled();
+  it('klaim dilepas setelah order tercatat, dan juga saat WooCommerce gagal', async () => {
+    await initiatePackagePayment(PUR, 'xendit');
+    expect(repo.releasePackagePaymentClaim).toHaveBeenCalledWith(`paket-bayar:${PUR}`, 'token-milik-permintaan-ini');
+    expect(repo.releasePackagePaymentClaim.mock.invocationCallOrder[0]).toBeGreaterThan(db.paymentOrder.create.mock.invocationCallOrder[0]);
+
+    repo.releasePackagePaymentClaim.mockClear();
+    db.paymentOrder.create.mockClear();
+    wp.createWcOrder.mockRejectedValueOnce(new Error('WC down'));
+    await expect(initiatePackagePayment(PUR, 'xendit')).rejects.toThrow('WC down');
+    expect(repo.releasePackagePaymentClaim).toHaveBeenCalledWith(`paket-bayar:${PUR}`, 'token-milik-permintaan-ini');
+    expect(db.paymentOrder.create).not.toHaveBeenCalled();
   });
 
   it('pembelian USD yang ditagih lain dari penawaran: ChargeMismatchError, tanpa baris order, order WC dibatalkan', async () => {
@@ -166,5 +187,128 @@ describe('checkPackagePaymentStatus: order pending basi', () => {
     const v = await checkPackagePaymentStatus(PUR);
     expect(paid.applyPaidSideEffectsPackage).toHaveBeenCalledWith(paidRow, { justPaid: true });
     expect(v.status).toBe('paid');
+  });
+});
+
+describe('recoverStalePackagePayment: pembelian pending yang tidak bisa dibatalkan (webhook hilang)', () => {
+  const HOUR = 3_600_000;
+  const NOW = new Date();
+  const order = (ageHours: number, status = 'pending') => ({
+    id: 'po1', source: 'package', packagePurchaseId: PUR, status, expectedAmount: 1_500_000, chargedAmount: null, chargedCurrency: 'IDR',
+    wcOrderId: 4001, createdAt: new Date(NOW.getTime() - ageHours * HOUR),
+  });
+  const wcSays = (over: Record<string, unknown>) =>
+    wp.getWcOrderStatus.mockResolvedValue({ isPaid: false, amount: 1_500_000, currency: 'IDR', transactionId: null, status: 'pending', ...over });
+
+  it('tanpa order hidup: none, WooCommerce tidak dipanggil', async () => {
+    expect(await recoverStalePackagePayment(PUR, NOW)).toBe('none');
+    expect(wp.getWcOrderStatus).not.toHaveBeenCalled();
+  });
+
+  it('WC sudah lunas: order ditandai lunas dan efek samping diterapkan', async () => {
+    const o = order(3);
+    db.paymentOrder.findFirst.mockResolvedValue(o);
+    db.paymentOrder.findUnique.mockResolvedValueOnce(o).mockResolvedValueOnce({ ...o, status: 'paid' });
+    db.paymentOrder.updateMany.mockResolvedValue({ count: 1 });
+    wcSays({ isPaid: true, status: 'completed', transactionId: 'tx' });
+    repo.findPurchase.mockResolvedValue(purchase({ status: 'active' }));
+    expect(await recoverStalePackagePayment(PUR, NOW)).toBe('activated');
+    expect(paid.applyPaidSideEffectsPackage).toHaveBeenCalledWith({ ...o, status: 'paid' }, { justPaid: true });
+    expect(wp.getWcOrderStatus).toHaveBeenCalledWith(4001, { timeoutMs: expect.any(Number) });
+  });
+
+  it('order sudah paid tapi efek sampingnya dulu gagal: diterapkan lagi tanpa bertanya ke WC', async () => {
+    const o = order(200, 'paid');
+    repo.findPaidOrderForPurchase.mockResolvedValue(o);
+    repo.findPurchase.mockResolvedValue(purchase({ status: 'active' }));
+    expect(await recoverStalePackagePayment(PUR, NOW)).toBe('activated');
+    expect(paid.applyPaidSideEffectsPackage).toHaveBeenCalledWith(o);
+    expect(wp.getWcOrderStatus).not.toHaveBeenCalled();
+  });
+
+  it('order paid yang tetap tidak bisa diaktifkan: stuck, dicatat sebagai error dengan id pembeliannya', async () => {
+    repo.findPaidOrderForPurchase.mockResolvedValue(order(200, 'paid'));
+    paid.applyPaidSideEffectsPackage.mockRejectedValueOnce(new Error('db sibuk'));
+    expect(await recoverStalePackagePayment(PUR, NOW)).toBe('stuck');
+    expect(log.logging.error).toHaveBeenCalledWith(
+      expect.stringContaining('tidak bisa diaktifkan'), expect.any(Error), expect.objectContaining({ resourceId: PUR }),
+    );
+  });
+
+  it('WC lunas dengan nominal lain: stuck; tidak pernah dibatalkan walau sudah lama', async () => {
+    const o = order(200);
+    db.paymentOrder.findFirst.mockResolvedValue(o);
+    db.paymentOrder.findUnique.mockResolvedValue(o);
+    wcSays({ isPaid: true, status: 'processing', amount: 1_000_000 });
+    expect(await recoverStalePackagePayment(PUR, NOW)).toBe('stuck');
+    expect(db.paymentOrder.updateMany).not.toHaveBeenCalled();
+    expect(unpaid.cancelPurchaseIfUnpaid).not.toHaveBeenCalled();
+  });
+
+  it('WC batal/gagal: order ditutup dan pembeliannya dilepas', async () => {
+    const o = order(3);
+    db.paymentOrder.findFirst.mockResolvedValue(o);
+    db.paymentOrder.findUnique.mockResolvedValue({ ...o, status: 'failed' });
+    db.paymentOrder.updateMany.mockResolvedValue({ count: 1 });
+    wcSays({ status: 'cancelled' });
+    repo.findPurchase.mockResolvedValue(purchase({ status: 'cancelled' }));
+    expect(await recoverStalePackagePayment(PUR, NOW)).toBe('released');
+    expect(unpaid.cancelPurchaseIfUnpaid).toHaveBeenCalledWith(PUR, 'payment_failed');
+  });
+
+  it('WC masih menunggu, belum 24 jam: waiting, tidak ada yang ditulis', async () => {
+    db.paymentOrder.findFirst.mockResolvedValue(order(23));
+    wcSays({});
+    expect(await recoverStalePackagePayment(PUR, NOW)).toBe('waiting');
+    expect(db.paymentOrder.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('WC masih menunggu setelah 24 jam (job batal otomatis hilang): order kedaluwarsa, pembelian dilepas', async () => {
+    const o = order(24);
+    db.paymentOrder.findFirst.mockResolvedValue(o);
+    db.paymentOrder.findUnique.mockResolvedValue({ ...o, status: 'expired' });
+    db.paymentOrder.updateMany.mockResolvedValue({ count: 1 });
+    wcSays({});
+    repo.findPurchase.mockResolvedValue(purchase({ status: 'cancelled' }));
+    expect(await recoverStalePackagePayment(PUR, NOW)).toBe('released');
+    expect(db.paymentOrder.updateMany).toHaveBeenCalledWith({ where: { wcOrderId: 4001, status: 'pending' }, data: { status: 'expired' } });
+    expect(unpaid.cancelPurchaseIfUnpaid).toHaveBeenCalledWith(PUR, 'payment_failed');
+  });
+
+  it('WC tidak terjangkau: galatnya naik dan tidak ada yang dibatalkan, berapa pun umur ordernya', async () => {
+    db.paymentOrder.findFirst.mockResolvedValue(order(200));
+    wp.getWcOrderStatus.mockRejectedValue(new Error('WC down'));
+    await expect(recoverStalePackagePayment(PUR, NOW)).rejects.toThrow('WC down');
+    expect(db.paymentOrder.updateMany).not.toHaveBeenCalled();
+    expect(unpaid.cancelPurchaseIfUnpaid).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Pemenang menulis order lalu melepas klaim tanpa memegang kunci baris pembelian, jadi itu bisa
+ * terjadi di antara dua pembacaan milik yang kalah. Klaim harus dibaca sebelum order.
+ */
+describe('claimPackagePayment: pemenang selesai di tengah transaksi yang kalah', () => {
+  it('tetap ditolak, apa pun yang dibaca lebih dulu setelah status pembelian', async () => {
+    const { claimPackagePayment } = await vi.importActual<typeof import('@/repositories/package-purchases.repo')>(
+      '@/repositories/package-purchases.repo',
+    );
+    const now = new Date();
+    let claimRow: { createdAt: Date } | null = { createdAt: now };
+    let orderRow: { id: string } | null = null;
+    const read = <T,>(value: () => T) => async () => {
+      const seen = value();
+      orderRow = { id: 'po-pemenang' };
+      claimRow = null;
+      return seen;
+    };
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ status: 'pending_payment' }]),
+      paymentOrder: { findFirst: vi.fn(read(() => orderRow)) },
+      bookingIdempotencyKey: { findUnique: vi.fn(read(() => claimRow)), create: vi.fn(), update: vi.fn() },
+    };
+    Object.assign(db, { $transaction: async (fn: (client: typeof tx) => unknown) => fn(tx) });
+    expect(await claimPackagePayment(PUR, now)).toEqual({ ok: false, reason: 'already_initiated' });
+    expect(tx.bookingIdempotencyKey.create).not.toHaveBeenCalled();
   });
 });

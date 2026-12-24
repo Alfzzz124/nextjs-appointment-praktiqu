@@ -28,6 +28,7 @@ import { POST as verify } from '@/app/api/v1/public/payment-verify/route';
 import * as svc from '@/services/payments/payment.service';
 import {
   ChargeMismatchError,
+  PaidByPackageError,
   PaymentMethodNotAllowedError,
   PaypalRateMissingError,
   ServiceNotOfferedError,
@@ -173,6 +174,17 @@ describe('POST /public/payments — international payment errors', () => {
     const body = await res.json();
     expect(body).toMatchObject({ status, code });
     expect(JSON.stringify(body)).not.toContain('secret wp detail');
+  });
+
+  it('answers a package session with 409 paid_by_package and a sentence for the client', async () => {
+    (svc.initiatePublicPayment as any).mockRejectedValue(new PaidByPackageError('appointment 5150'));
+    const res = await initiate(req({ token: 'good' }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({
+      status: 409,
+      code: 'paid_by_package',
+      detail: 'Sesi ini termasuk paket Anda, jadi tidak perlu pembayaran terpisah.',
+    });
   });
 
   it('maps an unreachable WordPress to 503 payment_unavailable', async () => {
