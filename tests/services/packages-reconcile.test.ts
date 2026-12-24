@@ -212,3 +212,42 @@ describe('POST /api/v1/internal/package-sessions/reconcile', () => {
     expect((await res.json()).data).toMatchObject({ checked: 4 });
   });
 });
+
+describe('sapuan pembelian yang dibatalkan staf (spec 2026-12-18 §2 butir 5)', () => {
+  const CANCELLED_AT = new Date('2026-12-09T01:00:00Z'); // 08:00 WIB
+  const staffRow = (appointmentId: number) => ({
+    appointmentId: BigInt(appointmentId), purchaseItemId: 'it1', purchaseId: 'clpembelian000000000000001',
+    cancelReason: 'staff', cancelledAt: CANCELLED_AT,
+  });
+
+  it('sesi yang sudah mulai saat dibatalkan diselesaikan dengan aturan biasa; yang belum mulai tetap dilepas', async () => {
+    repo.listScheduledSessions.mockResolvedValue([]);
+    repo.listScheduledSessionsOfCancelledPurchases.mockResolvedValue([staffRow(961), staffRow(962), staffRow(963), staffRow(964)]);
+    sessions.listSessionsByIds.mockResolvedValue([
+      { id: 961, status: 'CANCELLED', slotDate: '2026-12-08', startTime: '09:00:00', timezone: 'Asia/Jakarta' },
+      { id: 962, status: 'CHECK_OUT', slotDate: '2026-12-09', startTime: '07:00:00', timezone: 'Asia/Jakarta' },
+      { id: 963, status: 'BOOKED', slotDate: '2026-12-09', startTime: '07:30:00', timezone: 'Asia/Jakarta' },
+      { id: 964, status: 'BOOKED', slotDate: '2026-12-12', startTime: '10:00:00', timezone: 'Asia/Jakarta' },
+    ]);
+    hooks.settlePackageSession.mockResolvedValue('consumed');
+    const r = await reconcilePackageSessions(NOW);
+    expect(hooks.settlePackageSession).toHaveBeenCalledWith(961, 'cancelled', NOW);
+    expect(hooks.settlePackageSession).toHaveBeenCalledWith(962, 'checked_out', NOW);
+    expect(hooks.settlePackageSession).toHaveBeenCalledTimes(2);
+    expect(appts.cancelPackageAppointment).toHaveBeenCalledTimes(1);
+    expect(appts.cancelPackageAppointment).toHaveBeenCalledWith(964, null, NOW);
+    expect(r).toMatchObject({ consumed: 2, returned: 1, cancelledSwept: 1, failed: 0 });
+  });
+
+  it('di-check-out sebelum jam mulainya: tetap consumed, tidak tertahan di jendela sapuan', async () => {
+    repo.listScheduledSessions.mockResolvedValue([]);
+    repo.listScheduledSessionsOfCancelledPurchases.mockResolvedValue([staffRow(965)]);
+    sessions.listSessionsByIds.mockResolvedValue([
+      { id: 965, status: 'CHECK_OUT', slotDate: '2026-12-09', startTime: '08:10:00', timezone: 'Asia/Jakarta' },
+    ]);
+    hooks.settlePackageSession.mockResolvedValue('consumed');
+    const r = await reconcilePackageSessions(NOW);
+    expect(hooks.settlePackageSession).toHaveBeenCalledWith(965, 'checked_out', NOW);
+    expect(r).toMatchObject({ consumed: 1, returned: 0, cancelledSwept: 0 });
+  });
+});

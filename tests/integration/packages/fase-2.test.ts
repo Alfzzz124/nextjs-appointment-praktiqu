@@ -112,7 +112,21 @@ describe('listScheduledSessionsOfCancelledPurchases', () => {
     await resolveSession(b.session.id, 'returned', new Date());
     expect(await cancelPendingPurchase(p.id, 'unpaid', new Date())).toBe(true);
     const rows = (await listScheduledSessionsOfCancelledPurchases(1000)).filter((r) => r.purchaseId === p.id);
-    expect(rows).toEqual([{ appointmentId: BigInt(BASE + 71), purchaseItemId: p.items[0].id, purchaseId: p.id }]);
+    expect(rows).toEqual([
+      { appointmentId: BigInt(BASE + 71), purchaseItemId: p.items[0].id, purchaseId: p.id, cancelReason: 'unpaid', cancelledAt: expect.any(Date) },
+    ]);
+  });
+
+  it('janji CHECK_OUT hanya ikut untuk pembelian yang dibatalkan staf', async () => {
+    const seen = async (appt: number, reason: string) => {
+      const p = await purchaseWith([{ quantity: 1, allocatedAmount: '1500000', allocatedLast: '1500000' }]);
+      await appointment(appt, 3);
+      await recordSession({ purchaseItemId: p.items[0].id, appointmentId: appt, origin: 'checkout', openStatuses: ['pending_payment'] });
+      await cancelPendingPurchase(p.id, reason, new Date());
+      return (await listScheduledSessionsOfCancelledPurchases(1000)).filter((r) => r.purchaseId === p.id).map((r) => Number(r.appointmentId));
+    };
+    expect(await seen(BASE + 73, 'staff')).toEqual([BASE + 73]);
+    expect(await seen(BASE + 74, 'unpaid')).toEqual([]);
   });
 });
 

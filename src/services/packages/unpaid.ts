@@ -29,7 +29,8 @@ export const PACKAGE_UNPAID_CANCEL_HOOK = 'praktiqu_package_unpaid_cancel' as co
 /** Event webhook yang dikirim Jobs::handle_package_unpaid_cancel(). */
 export const PACKAGE_UNPAID_CANCEL_EVENT = 'package.unpaid_cancel' as const;
 
-export type PurchaseCancelReason = 'unpaid' | 'payment_failed' | 'checkout_failed';
+/** 'staff': admin membatalkan pembelian yang masih pending_payment (spec 2026-12-18 §2). */
+export type PurchaseCancelReason = 'unpaid' | 'payment_failed' | 'checkout_failed' | 'staff';
 
 const PURCHASE_ID_RE = /^[a-z0-9]{10,40}$/;
 

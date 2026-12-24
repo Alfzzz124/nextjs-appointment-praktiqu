@@ -183,3 +183,19 @@ describe('deliverPackageConfirmation (fase 3: juga dipakai kirim ulang tautan)',
     expect(repo.markConfirmationSent).not.toHaveBeenCalled();
   });
 });
+
+describe('pembelian yang dibatalkan staf (fase 3)', () => {
+  it('dibatalkan setelah lunas: replay webhook/polling tidak menandai refund penuh', async () => {
+    repo.findPurchase.mockResolvedValue({ ...purchase('cancelled'), cancelReason: 'staff', purchasedAt: NOW });
+    await applyPaidSideEffectsPackage(ORDER, { justPaid: false }, NOW);
+    expect(repo.markRefundOwed).not.toHaveBeenCalled();
+  });
+
+  it('dibatalkan staf saat masih pending_payment, lalu dibayar: tetap dibayar-setelah-batal (harga penuh)', async () => {
+    repo.findPurchase.mockResolvedValue({ ...purchase('cancelled'), cancelReason: 'staff', purchasedAt: null });
+    repo.markRefundOwed.mockResolvedValue(true);
+    pac.refundRecipient.mockResolvedValue(null);
+    await applyPaidSideEffectsPackage(ORDER, { justPaid: true }, NOW);
+    expect(repo.markRefundOwed).toHaveBeenCalledWith(PUR, new Prisma.Decimal(1_500_000));
+  });
+});

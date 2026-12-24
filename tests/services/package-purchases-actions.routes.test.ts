@@ -13,9 +13,12 @@ vi.mock('@/services/service-catalog/scope', async (orig) => ({
 }));
 const svc = vi.hoisted(() => ({ resendPurchaseLink: vi.fn(), markPurchaseRefunded: vi.fn(), packageQuotaForClient: vi.fn() }));
 vi.mock('@/services/packages/staff.service', () => svc);
+const cancelSvc = vi.hoisted(() => ({ cancelPurchaseByStaff: vi.fn() }));
+vi.mock('@/services/packages/staff-cancel.service', () => cancelSvc);
 
 import { scopeForRequest } from '@/services/service-catalog/scope';
 import * as resend from '@/app/api/v1/package-purchases/[id]/resend-link/route';
+import * as cancel from '@/app/api/v1/package-purchases/[id]/cancel/route';
 
 const PUR = 'clpembelian000000000000001';
 const SCOPE: ServiceScope = { clinicId: 4n, doctorId: null, empty: false };
@@ -65,5 +68,43 @@ describe('POST …/resend-link', () => {
     const res = await actionCall(resend.POST, 'CLINIC_ADMIN', { action: 'resend-link', id: 'BUKAN' });
     expect(res.status).toBe(400);
     expect(res.json.code).toBe('invalid_purchase_id');
+  });
+});
+
+describe('POST …/cancel', () => {
+  it.each<Role>(['PROFESSIONAL', 'RECEPTIONIST', 'CLIENT'])('%s: 403, service tidak dipanggil', async (role) => {
+    const res = await actionCall(cancel.POST, role, { action: 'cancel', body: { reason: 'Klien pindah kota' } });
+    expect(res.status).toBe(403);
+    expect(res.json.code).toBe('forbidden');
+    expect(cancelSvc.cancelPurchaseByStaff).not.toHaveBeenCalled();
+  });
+
+  it.each<Role>(['CLINIC_ADMIN', 'SUPER_ADMIN'])('%s: 200 { data, meta.failedAppointmentIds }', async (role) => {
+    cancelSvc.cancelPurchaseByStaff.mockResolvedValue({ purchase: { id: PUR, status: 'cancelled' }, failedAppointmentIds: [903] });
+    const res = await actionCall(cancel.POST, role, { action: 'cancel', body: { reason: '  Klien pindah kota  ' } });
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ data: { id: PUR, status: 'cancelled' }, meta: { failedAppointmentIds: [903] } });
+    expect(cancelSvc.cancelPurchaseByStaff).toHaveBeenCalledWith(PUR, SCOPE, expect.objectContaining({ role }), 'Klien pindah kota');
+  });
+
+  it.each([[{}], [{ reason: 'ab' }], [{ reason: 'x'.repeat(501) }], [{ reason: 'cukup panjang', extra: 1 }]])('badan %j: 422 validation_failed', async (body) => {
+    const res = await actionCall(cancel.POST, 'CLINIC_ADMIN', { action: 'cancel', body });
+    expect(res.status).toBe(422);
+    expect(res.json.code).toBe('validation_failed');
+  });
+
+  it('bukan JSON: 400 invalid_json', async () => {
+    const res = await actionCall(cancel.POST, 'CLINIC_ADMIN', { action: 'cancel', body: 'bukan json' });
+    expect(res.status).toBe(400);
+    expect(res.json.code).toBe('invalid_json');
+  });
+
+  it('admin klinik lain: 404; sudah tidak bisa dibatalkan: 409', async () => {
+    cancelSvc.cancelPurchaseByStaff.mockRejectedValueOnce({ _tag: 'not_found', code: 'purchase_not_found', message: 'x' });
+    expect((await actionCall(cancel.POST, 'CLINIC_ADMIN', { action: 'cancel', body: { reason: 'alasan uji' } })).status).toBe(404);
+    cancelSvc.cancelPurchaseByStaff.mockRejectedValueOnce({ _tag: 'conflict', code: 'purchase_not_cancellable', message: 'x' });
+    const res = await actionCall(cancel.POST, 'CLINIC_ADMIN', { action: 'cancel', body: { reason: 'alasan uji' } });
+    expect(res.status).toBe(409);
+    expect(res.json.code).toBe('purchase_not_cancellable');
   });
 });

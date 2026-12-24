@@ -10,7 +10,8 @@
  *   - Sesi scheduled milik pembelian cancelled (pembatalan janjinya gagal saat pelepasan):
  *     janji PENDING/BOOKED dibatalkan lalu sesi → returned; janji yang sudah batal → returned;
  *     janji yang ditahan untuk persetujuan psikolog dibiarkan (kuota tidak pernah dikembalikan
- *     untuk janji yang masih hidup).
+ *     untuk janji yang masih hidup). Pengecualian batal staf: sesi yang sudah mulai saat dibatalkan
+ *     tidak dilepas, tapi diselesaikan dengan aturan biasa (spec 2026-12-18 §2 butir 5).
  *   - Pembelian pending_payment yang lewat TTL + 15 menit → dilepas (cadangan job tak-dibayar).
  */
 import type { PaymentOrder } from '@prisma/client';
@@ -18,6 +19,7 @@ import { logging } from '@/lib/logging';
 import {
   PURCHASE_STATUS,
   SESSION_QUOTA_STATUS,
+  STAFF_CANCEL_REASON,
   acquireReconcileLease,
   listActivePurchasesNeedingConfirmation,
   releaseReconcileLease,
@@ -35,6 +37,7 @@ import { unpaidBookingTtlMinutes } from '@/services/public/unpaid-booking';
 import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
 import { settlePackageSession } from './session-hooks';
 import { applyPaidSideEffectsPackage } from './paid.service';
+import { sessionStarted } from './refund';
 import { cancelPurchaseIfUnpaid } from './unpaid';
 
 export type ReconcileResult = {
@@ -77,6 +80,20 @@ async function sweepCancelledPurchases(now: Date, result: ReconcileResult): Prom
           resourceId: String(id),
           metadata: { purchaseId: s.purchaseId },
         });
+        continue;
+      }
+      if (
+        s.cancelReason === STAFF_CANCEL_REASON &&
+        (row.status === SESSION_STATUS.CHECK_OUT || (s.cancelledAt && sessionStarted(row, s.cancelledAt)))
+      ) {
+        // Batal staf saat sesi ini sudah mulai (spec 2026-12-18 §2 butir 5): refundnya sudah tidak
+        // menghitung sesi ini, jadi ia diselesaikan dengan aturan biasa, bukan dikembalikan ke kuota.
+        // Batal (setelah batas waktu) atau check-out → consumed; BOOKED/CHECK_IN dibiarkan menunggu.
+        // Check-out selalu consumed, juga bila mendahului jam mulai: sesinya nyata terjadi.
+        if (row.status === SESSION_STATUS.CANCELLED || row.status === SESSION_STATUS.CHECK_OUT) {
+          const settled = await settlePackageSession(id, row.status === SESSION_STATUS.CHECK_OUT ? 'checked_out' : 'cancelled', now);
+          if (settled) result[settled] += 1;
+        }
         continue;
       }
       if (row.status === SESSION_STATUS.PENDING || row.status === SESSION_STATUS.BOOKED) {

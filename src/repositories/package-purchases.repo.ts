@@ -36,6 +36,9 @@ export type SessionOrigin = 'checkout' | 'link' | 'staff';
 export const PURCHASE_REFUND_STATUS = { NONE: 'NONE', NEEDED: 'NEEDED', DONE: 'DONE' } as const;
 export type PurchaseRefundStatus = (typeof PURCHASE_REFUND_STATUS)[keyof typeof PURCHASE_REFUND_STATUS];
 
+/** cancelReason pembatalan oleh admin klinik / super admin (spec 2026-12-18 §2). */
+export const STAFF_CANCEL_REASON = 'staff' as const;
+
 export type PurchaseItemRow = PackagePurchaseItem & { sessions: PackagePurchaseSession[] };
 export type PurchaseRow = PackagePurchase & { items: PurchaseItemRow[] };
 export type SessionLinkRow = PackagePurchaseSession & { purchaseItem: PackagePurchaseItem & { purchase: PackagePurchase } };
@@ -269,17 +272,25 @@ export async function countScheduledSessionsWithoutAppointment(limit = 1000): Pr
   return rows.length;
 }
 
+export type CancelledPurchaseSessionRow = {
+  appointmentId: bigint;
+  purchaseItemId: string;
+  purchaseId: string;
+  cancelReason: string | null;
+  cancelledAt: Date | null;
+};
+
 /**
  * Sesi yang masih scheduled padahal pembeliannya sudah cancelled: pembatalan janji PENDING-nya
- * gagal saat pelepasan. Dipakai rekonsiliasi per jam untuk mencoba lagi. Janji yang sapuan pasti
- * lewati (CHECK_IN/CHECK_OUT, atau PENDING yang ditahan untuk persetujuan, atau hilang di
- * KiviCare) disaring di SQL supaya tidak memegang jendela `limit`.
+ * gagal saat pelepasan, atau — untuk batal staf — sesinya sudah mulai saat dibatalkan. Dipakai
+ * rekonsiliasi per jam. Janji yang sapuan pasti lewati (CHECK_IN, CHECK_OUT pembelian non-staf,
+ * PENDING yang ditahan untuk persetujuan, atau hilang di KiviCare) disaring di SQL supaya tidak
+ * memegang jendela `limit`. CHECK_OUT pembelian batal staf ikut: sapuan menyelesaikannya consumed.
  */
-export async function listScheduledSessionsOfCancelledPurchases(
-  limit = 100,
-): Promise<Array<{ appointmentId: bigint; purchaseItemId: string; purchaseId: string }>> {
-  const rows = await prisma.$queryRaw<Array<{ appointmentId: bigint; purchaseItemId: string; purchaseId: string }>>`
-    SELECT s.appointmentId AS appointmentId, s.purchaseItemId AS purchaseItemId, i.purchaseId AS purchaseId
+export async function listScheduledSessionsOfCancelledPurchases(limit = 100): Promise<CancelledPurchaseSessionRow[]> {
+  const rows = await prisma.$queryRaw<Array<CancelledPurchaseSessionRow>>`
+    SELECT s.appointmentId AS appointmentId, s.purchaseItemId AS purchaseItemId, i.purchaseId AS purchaseId,
+           p.cancelReason AS cancelReason, p.cancelledAt AS cancelledAt
       FROM package_purchase_sessions s
       JOIN package_purchase_items i ON i.id = s.purchaseItemId
       JOIN package_purchases p ON p.id = i.purchaseId
@@ -287,7 +298,10 @@ export async function listScheduledSessionsOfCancelledPurchases(
       LEFT JOIN session_approvals sa ON sa.appointmentId = s.appointmentId
      WHERE s.status = ${SESSION_QUOTA_STATUS.SCHEDULED}
        AND p.status = ${PURCHASE_STATUS.CANCELLED}
-       AND a.status IN (${APPOINTMENT_STATUS.CANCELLED}, ${APPOINTMENT_STATUS.BOOKED}, ${APPOINTMENT_STATUS.PENDING})
+       AND (
+         a.status IN (${APPOINTMENT_STATUS.CANCELLED}, ${APPOINTMENT_STATUS.BOOKED}, ${APPOINTMENT_STATUS.PENDING})
+         OR (p.cancelReason = ${STAFF_CANCEL_REASON} AND a.status = ${APPOINTMENT_STATUS.CHECK_OUT})
+       )
        AND NOT (a.status = ${APPOINTMENT_STATUS.PENDING} AND COALESCE(sa.state, '') IN ('AWAITING', 'APPROVED'))
      ORDER BY s.createdAt ASC
      LIMIT ${limit}`;
@@ -295,6 +309,8 @@ export async function listScheduledSessionsOfCancelledPurchases(
     appointmentId: BigInt(r.appointmentId),
     purchaseItemId: r.purchaseItemId,
     purchaseId: r.purchaseId,
+    cancelReason: r.cancelReason,
+    cancelledAt: r.cancelledAt,
   }));
 }
 
@@ -312,6 +328,48 @@ export async function cancelPendingPurchase(id: string, reason: string, at: Date
     data: { status: PURCHASE_STATUS.CANCELLED, cancelledAt: at, cancelReason: reason },
   });
   return count === 1;
+}
+
+export type StaffCancelResult =
+  | { ok: true; purchase: PurchaseRow; refundAmount: Prisma.Decimal }
+  | { ok: false; status: string | null };
+
+/**
+ * Batal staf untuk pembelian active (spec 2026-12-18 §2) dalam urutan aman: baris pembelian dikunci
+ * FOR UPDATE, refund dihitung (`refundFor`, MURNI — janji WP dibaca pemanggil SEBELUM transaksi) dari
+ * sesi yang terbaca di bawah kunci, lalu status, alasan, dan refund ditulis bersama. Penjadwalan yang
+ * bersamaan (recordSession mengunci baris yang sama) entah sudah tercatat dan ikut terbaca, entah
+ * menunggu lalu melihat status cancelled (purchase_not_open). refundAmount selalu diisi, juga 0,
+ * supaya markRefundOwed (syarat refundAmount IS NULL) tidak pernah menimpanya.
+ */
+export async function cancelActivePurchaseLocked(
+  id: string,
+  at: Date,
+  refundFor: (locked: PurchaseRow) => Prisma.Decimal,
+): Promise<StaffCancelResult> {
+  return prisma.$transaction(
+    async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ status: string }>>`
+        SELECT status FROM package_purchases WHERE id = ${id} FOR UPDATE`;
+      if (locked.length === 0) return { ok: false, status: null } as const;
+      if (locked[0].status !== PURCHASE_STATUS.ACTIVE) return { ok: false, status: locked[0].status } as const;
+      const current = (await tx.packagePurchase.findUniqueOrThrow({ where: { id }, include: INCLUDE })) as PurchaseRow;
+      const refundAmount = refundFor(current);
+      const purchase = (await tx.packagePurchase.update({
+        where: { id },
+        data: {
+          status: PURCHASE_STATUS.CANCELLED,
+          cancelledAt: at,
+          cancelReason: STAFF_CANCEL_REASON,
+          refundAmount,
+          refundStatus: refundAmount.gt(0) ? PURCHASE_REFUND_STATUS.NEEDED : PURCHASE_REFUND_STATUS.NONE,
+        },
+        include: INCLUDE,
+      })) as PurchaseRow;
+      return { ok: true, purchase, refundAmount } as const;
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 15_000 },
+  );
 }
 
 /**

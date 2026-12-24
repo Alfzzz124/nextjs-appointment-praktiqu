@@ -23,3 +23,8 @@ export const staffPurchaseListQuerySchema = z.object({
   perPage: z.coerce.number().int().min(1).max(STAFF_PAGE_MAX).default(STAFF_PAGE_MAX),
 });
 export type StaffPurchaseListQuery = z.infer<typeof staffPurchaseListQuerySchema>;
+
+/** POST …/cancel. Alasan hanya masuk audit log; kolom cancelReason berisi 'staff'. */
+export const cancelPurchaseBodySchema = z
+  .object({ reason: z.string().trim().min(3, 'Alasan minimal 3 karakter').max(500, 'Alasan paling panjang 500 karakter') })
+  .strict();

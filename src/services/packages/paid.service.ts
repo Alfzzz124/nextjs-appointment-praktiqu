@@ -23,6 +23,7 @@ import { DEFAULT_TIMEZONE, buildUtcDateTime } from '@/lib/time';
 import {
   PURCHASE_STATUS,
   SESSION_QUOTA_STATUS,
+  STAFF_CANCEL_REASON,
   activatePurchase,
   findPurchase,
   markConfirmationSent,
@@ -190,9 +191,11 @@ export async function applyPaidSideEffectsPackage(
   if (!purchase) return;
 
   if (purchase.status === PURCHASE_STATUS.CANCELLED) {
-    // Di fase 2 satu-satunya jalur batal adalah cancelPendingPurchase, jadi pembelian batal dengan
-    // order lunas selalu pembayaran-setelah-batal. Tanpa gerbang justPaid: bila proses mati setelah
-    // markPaid, polling/rekonsiliasi berikutnya tetap mencatatnya (markRefundOwed idempoten).
+    // Dibatalkan staf SETELAH lunas (fase 3): uangnya sudah diperhitungkan di refund pembatalan itu,
+    // jadi replay webhook/polling bukan pembayaran-setelah-batal.
+    if (purchase.cancelReason === STAFF_CANCEL_REASON && purchase.purchasedAt) return;
+    // Selain itu pembelian batal dengan order lunas = pembayaran-setelah-batal. Tanpa gerbang justPaid:
+    // bila proses mati setelah markPaid, polling/rekonsiliasi berikutnya tetap mencatatnya (markRefundOwed idempoten).
     await recordPurchasePaidAfterCancel(purchase, order, now);
     return;
   }

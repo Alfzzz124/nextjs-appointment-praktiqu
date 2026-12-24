@@ -16,6 +16,7 @@ import { assertTestDb } from '../../billing/fixtures';
 import { idBlock } from '../../helpers/id-blocks';
 import {
   activatePurchase,
+  cancelActivePurchaseLocked,
   claimPackagePayment,
   insertPurchase,
   markRefundOwed,
@@ -339,5 +340,66 @@ describe('daftar staf: filter dan cakupan di MySQL (spec 2026-12-18 §7)', () =>
     expect(ours(await list({ q: `bima${P2}@uji` }, all))).toEqual([b.id, c.id].sort());
     const row = (await list({ q: 'Sekar' }, all)).data.find((r) => r.id === a.id)!;
     expect(row.buyer).toEqual({ patientId: P1, name: 'Sekar Wangi', email: `sekar${P1}@uji.test`, mobile: null });
+  });
+});
+
+describe('batal staf berbarengan dengan penjadwalan (spec 2026-12-18 §6)', () => {
+  it('kunci baris: yang menang konsisten — sesi tercatat ikut terbaca, atau penjadwalan mendapat purchase_not_open', async () => {
+    for (let k = 0; k < 6; k++) {
+      const p = await purchase();
+      expect(await activatePurchase(p.id, new Date(), null)).toBe(true);
+      const appt = BASE + 600 + k;
+      const [cancelled, rec] = await Promise.all([
+        cancelActivePurchaseLocked(p.id, new Date(), () => new Prisma.Decimal(0)),
+        recordSession({ purchaseItemId: p.items[0].id, appointmentId: appt, origin: 'link', openStatuses: ['active'] }),
+      ]);
+      expect(cancelled.ok).toBe(true);
+      if (!cancelled.ok) continue;
+      const seen = cancelled.purchase.items.flatMap((i) => i.sessions.map((s) => Number(s.appointmentId)));
+      if (rec.ok) {
+        expect(seen).toContain(appt);
+      } else {
+        expect(rec).toEqual({ ok: false, reason: 'purchase_not_open' });
+        expect(await prisma.packagePurchaseSession.count({ where: { appointmentId: BigInt(appt) } })).toBe(0);
+      }
+    }
+  });
+
+  it('refund dihitung SETELAH menunggu kunci: sesi yang baru dicatat pemegang kunci ikut terbaca', async () => {
+    const p = await purchase();
+    await activatePurchase(p.id, new Date(), null);
+    const appt = BASE + 620;
+    let seen: number[] = [];
+    let cancelling: ReturnType<typeof cancelActivePurchaseLocked>;
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM package_purchases WHERE id = ${p.id} FOR UPDATE`;
+      cancelling = cancelActivePurchaseLocked(p.id, new Date(), (locked) => {
+        seen = locked.items.flatMap((i) => i.sessions.map((s) => Number(s.appointmentId)));
+        return new Prisma.Decimal(0);
+      });
+      await new Promise((r) => setTimeout(r, 300));
+      await tx.packagePurchaseSession.create({
+        data: { purchaseItemId: p.items[0].id, appointmentId: BigInt(appt), status: 'scheduled', amount: new Prisma.Decimal(750000), origin: 'link' },
+      });
+    });
+    expect((await cancelling!).ok).toBe(true);
+    expect(seen).toEqual([appt]);
+  });
+
+  it('status, alasan, dan refund ditulis bersama; refund 0 tetap tercatat dan menutup jalur dibayar-setelah-batal', async () => {
+    const p = await purchase();
+    await activatePurchase(p.id, new Date(), null);
+    const r = await cancelActivePurchaseLocked(p.id, new Date(), () => new Prisma.Decimal(750000));
+    expect(r.ok && [r.purchase.status, r.purchase.cancelReason, r.purchase.refundStatus, r.purchase.refundAmount?.toFixed(0)]).toEqual([
+      'cancelled', 'staff', 'NEEDED', '750000',
+    ]);
+    expect(await cancelActivePurchaseLocked(p.id, new Date(), () => new Prisma.Decimal(1))).toEqual({ ok: false, status: 'cancelled' });
+    expect(await markRefundOwed(p.id, new Prisma.Decimal(1500000))).toBe(false);
+
+    const q = await purchase();
+    await activatePurchase(q.id, new Date(), null);
+    const zero = await cancelActivePurchaseLocked(q.id, new Date(), () => new Prisma.Decimal(0));
+    expect(zero.ok && [zero.purchase.refundStatus, zero.purchase.refundAmount?.toFixed(0)]).toEqual(['NONE', '0']);
+    expect(await markRefundOwed(q.id, new Prisma.Decimal(1500000))).toBe(false);
   });
 });
