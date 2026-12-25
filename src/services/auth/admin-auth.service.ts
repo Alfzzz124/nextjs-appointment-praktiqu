@@ -12,6 +12,7 @@
 import { UserRole } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { AuthError } from '@/services/auth/service';
+import { forgetDevices } from '@/services/push/store';
 
 // ─── Register (admin-provisioned user) ───────────────────────────────────
 
@@ -67,4 +68,5 @@ export async function softDeleteUser(userId: string): Promise<void> {
     where: { id: userId },
     data: { status: 0 },
   });
+  await forgetDevices(user.wpUserId);
 }

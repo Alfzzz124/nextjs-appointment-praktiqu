@@ -77,7 +77,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         // side effects need that to tell a payment after cancellation from a replay.
         if (current.source === 'public') await applyPaidSideEffectsPublic(current, { justPaid: claimed !== null });
         else if (current.source === 'package') await applyPaidSideEffectsPackage(current, { justPaid: claimed !== null });
-        else await applyPaidSideEffectsSession(current);
+        else await applyPaidSideEffectsSession(current, { justPaid: claimed !== null });
       }
     } else if (event === 'payment.failed') {
       const updated = await markFailed(wcOrderId, parsed.data);

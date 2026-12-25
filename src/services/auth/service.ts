@@ -31,6 +31,7 @@ import { WP_ROLES } from '@/lib/auth/role-mapping';
 import { createPatient } from '@/repositories/wp/patients.write';
 import { WpEndpointError } from '@/lib/wp-endpoint';
 import { audit, type LoginFailureMeta } from '@/services/audit';
+import { forgetDevices } from '@/services/push/store';
 import { createRateLimiter, DEFAULT_RATE_LIMIT_CONFIG, SUBJECT_RATE_LIMIT_CONFIG, subjectKey, tupleKey, worstVerdict, type RateLimiter, type RateLimitVerdict } from '@/lib/rate-limit';
 
 // ─── Errors ──────────────────────────────────────────────────────────────
@@ -654,6 +655,7 @@ export async function changePassword(input: ChangePasswordInput): Promise<Issued
     where: { userId: user.id, status: RefreshTokenStatus.ACTIVE },
     data: { status: RefreshTokenStatus.REVOKED, revokedAt: new Date() },
   });
+  await forgetDevices(user.wpUserId);
   await audit.passwordChange({
     userId: user.id,
     timestamp: new Date().toISOString(),
@@ -737,11 +739,12 @@ export async function resetPassword(input: ResetPasswordInput): Promise<void> {
     data: { usedAt: new Date() },
   });
 
-  // A reset exists to evict whoever else is in the account.
+  // A reset exists to evict whoever else is in the account, from its notifications too.
   await prisma.refreshToken.updateMany({
     where: { userId: user.id, status: RefreshTokenStatus.ACTIVE },
     data: { status: RefreshTokenStatus.REVOKED, revokedAt: new Date() },
   });
+  await forgetDevices(user.wpUserId);
 
   await audit.passwordResetComplete({
     userId: user.id,

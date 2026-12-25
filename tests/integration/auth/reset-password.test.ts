@@ -65,6 +65,9 @@ vi.mock('@/lib/auth/jwt', () => ({
   verifyAccessToken: vi.fn(),
 }));
 
+const devices = vi.hoisted(() => ({ forgetDevices: vi.fn() }));
+vi.mock('@/services/push/store', () => devices);
+
 // ─── Imports (after mocks) ────────────────────────────────────────────────
 
 const { POST } = await import('@/app/api/v1/auth/reset-password/route');
@@ -164,6 +167,12 @@ describe('POST /api/v1/auth/reset-password', () => {
     );
   });
 
+  it('stops notifications on every device of the account, once WordPress has accepted the password', async () => {
+    await POST(makeReq({ token: RAW_TOKEN, password: NEW_PASSWORD }));
+
+    expect(devices.forgetDevices.mock.calls).toEqual([[924n]]);
+  });
+
   it('rejects an unknown token without calling WordPress', async () => {
     mockPrisma.passwordResetToken.findUnique.mockResolvedValue(null);
 
@@ -230,6 +239,7 @@ describe('POST /api/v1/auth/reset-password', () => {
     // link that no longer works.
     expect(mockPrisma.passwordResetToken.update).not.toHaveBeenCalled();
     expect(mockPrisma.refreshToken.updateMany).not.toHaveBeenCalled();
+    expect(devices.forgetDevices).not.toHaveBeenCalled();
   });
 
   it('treats a user with no WordPress account as service_unavailable', async () => {

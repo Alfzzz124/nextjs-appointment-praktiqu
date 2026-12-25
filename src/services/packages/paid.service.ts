@@ -12,6 +12,8 @@
  *     package_purchases.confirmationSentAt masih NULL, dan hanya ditandai setelah terkirim.
  *   - Uang masuk untuk pembelian yang sudah cancelled → refund ditandai dan admin klinik disurati
  *     (idempoten lewat refundAmount IS NULL, jadi aman diulang).
+ *   - Notifikasi hanya dari panggilan yang mengaktifkan pembelian (sesudah semua sesi awalnya
+ *     dikonfirmasi) atau yang menandai refundnya.
  */
 import { Prisma, type PaymentOrder } from '@prisma/client';
 import { sendEmail } from '@/lib/email';
@@ -37,6 +39,7 @@ import { SESSION_STATUS, listSessionsByIds } from '@/repositories/wp/sessions.re
 import { findWpUserContact } from '@/services/approval/store';
 import { toMinutes } from '@/services/booking/slot-math';
 import { refundRecipient } from '@/services/payments/paid-after-cancel';
+import { pushPackageActivated, pushPackagePaidAfterCancel } from '@/services/push/events';
 import { formatWaktu } from '@/services/session/reminder-email';
 import { confirmPackageAppointment } from './appointments';
 import { buildPackageConfirmationEmail, buildPurchasePaidAfterCancelEmail } from './emails';
@@ -160,6 +163,7 @@ export async function recordPurchasePaidAfterCancel(purchase: PurchaseRow, order
     action: 'package_purchase.paid_after_cancel',
     metadata: { wcOrderId: order.wcOrderId, paymentOrderId: order.id, refundAmount: amount.toFixed(2), at: now.toISOString() },
   });
+  void pushPackagePaidAfterCancel(purchase);
 
   const to = await refundRecipient(Number(purchase.clinicId));
   if (!to) {
@@ -214,9 +218,10 @@ export async function applyPaidSideEffectsPackage(
     return;
   }
 
+  let activated = false;
   if (purchase.status === PURCHASE_STATUS.PENDING_PAYMENT) {
     const doctor = await findDoctorById(purchase.doctorId);
-    const activated = await activatePurchase(
+    activated = await activatePurchase(
       purchase.id,
       now,
       expiresAtFor(now, purchase.validityDays, doctor?.timezone || DEFAULT_TIMEZONE),
@@ -234,6 +239,7 @@ export async function applyPaidSideEffectsPackage(
 
   await jobs.cancel({ hook: 'praktiqu_payment_auto_cancel', args: { wcOrderId: order.wcOrderId } });
   await confirmScheduledSessions(purchase, order, now);
+  if (activated) void pushPackageActivated(purchase, Number(order.expectedAmount) === 0);
   // Pembelian aktif yang konfirmasinya belum terkirim (termasuk karena proses sebelumnya terhenti).
   const current = purchase.status === PURCHASE_STATUS.ACTIVE ? purchase : await findPurchase(purchase.id);
   if (current && !current.confirmationSentAt) await sendPackageConfirmation(purchase.id, now);

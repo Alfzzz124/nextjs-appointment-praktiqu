@@ -35,6 +35,9 @@ vi.mock('@/lib/logging', () => log);
 const view = vi.hoisted(() => ({ purchaseView: vi.fn() }));
 vi.mock('@/services/packages/view', () => view);
 
+const push = vi.hoisted(() => ({ pushCancelled: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 import { cancelFromLink, linkView, scheduleFromLink } from '@/services/packages/link.service';
 
 const PUR = 'clpembelian000000000000001';
@@ -227,6 +230,42 @@ describe('cancelFromLink', () => {
       await expect(cancelFromLink(TOKEN, 950, NOW)).rejects.toMatchObject({ _tag: 'not_found', code: 'session_not_found' });
     }
     expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
+  });
+});
+
+describe('cancelFromLink — kabar notifikasi', () => {
+  const at = (status: string) => ({ id: 950, status, slotDate: '2026-12-11', startTime: '10:00:00', timezone: 'Asia/Jakarta' });
+  beforeEach(() => {
+    push.pushCancelled.mockReturnValue(new Promise(() => {}));
+    repo.findPurchaseByTokenHash.mockResolvedValue(purchase({}, [{ id: 's1', appointmentId: 950n, status: 'scheduled' }]));
+  });
+
+  it.each([
+    ['sudah terjadwal', SESSION_STATUS.BOOKED, null],
+    ['menunggu persetujuan', SESSION_STATUS.PENDING, { state: 'AWAITING' }],
+  ])('sesi yang %s: dikabarkan tanpa refund, karena uangnya milik paketnya', async (_nama, status, approval) => {
+    sessions.findSessionById.mockResolvedValue(at(status));
+    store.findApproval.mockResolvedValue(approval);
+    await cancelFromLink(TOKEN, 950, NOW);
+    expect(push.pushCancelled.mock.calls).toEqual([[[{ row: at(status), refundOwed: false }], { role: 'CLIENT' }]]);
+  });
+
+  it('sesi yang konfirmasinya belum sampai: diam, psikolognya belum pernah mendengarnya', async () => {
+    sessions.findSessionById.mockResolvedValue(at(SESSION_STATUS.PENDING));
+    await cancelFromLink(TOKEN, 950, NOW);
+    expect(appts.cancelPackageAppointment).toHaveBeenCalled();
+    expect(push.pushCancelled).not.toHaveBeenCalled();
+  });
+
+  it('plugin menolak: diam; kuotanya gagal dicatat: tetap dikabarkan karena janjinya sudah batal', async () => {
+    sessions.findSessionById.mockResolvedValue(at(SESSION_STATUS.BOOKED));
+    appts.cancelPackageAppointment.mockRejectedValueOnce(new Error('plugin mati'));
+    await expect(cancelFromLink(TOKEN, 950, NOW)).rejects.toThrow('plugin mati');
+    expect(push.pushCancelled).not.toHaveBeenCalled();
+
+    hooks.settlePackageSession.mockRejectedValueOnce(new Error('db sibuk'));
+    await expect(cancelFromLink(TOKEN, 950, NOW)).rejects.toThrow('db sibuk');
+    expect(push.pushCancelled).toHaveBeenCalledTimes(1);
   });
 });
 

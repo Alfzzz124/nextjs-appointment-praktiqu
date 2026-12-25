@@ -8,6 +8,10 @@
  * sama dengan booking lunas: ditahan untuk psikolog ber-approval, atau BOOKED dengan data
  * pembayaran order paket supaya KiviCare mengirim email booking-nya. Sesi yang dijadwalkan staf
  * (origin 'staff') tidak pernah ditahan (spec 2026-12-18 keputusan 4).
+ *
+ * Notifikasi psikolog untuk sesi yang terkonfirmasi juga berangkat dari sini, karena hanya di sini
+ * diketahui panggilan mana yang benar-benar memindahkan statusnya: 'booked' dan 'held' dijawab juga
+ * kepada panggilan yang kalah.
  */
 import type { PaymentOrder } from '@prisma/client';
 import type { SessionOrigin } from '@/repositories/package-purchases.repo';
@@ -16,6 +20,7 @@ import { cancelAppointment, isStatusConflict, setAppointmentStatus } from '@/rep
 import { SESSION_STATUS, findSessionById, type SessionRow } from '@/repositories/wp/sessions.repo';
 import { closeOnCancel, completeApproval, holdForApproval, shouldHoldForApproval } from '@/services/approval/service';
 import { APPROVAL_STATE, findApproval } from '@/services/approval/store';
+import { pushApprovalRequested, pushNewSession, type PushActor } from '@/services/push/events';
 import { syncSessionReminders } from '@/services/session/reminder-schedule';
 import { sessionStarted } from './refund';
 
@@ -34,14 +39,17 @@ export async function cancelPackageAppointment(
 /**
  * BOOKED dengan data pembayaran order paket, lalu pengingat. Hanya ditulis di atas PENDING
  * (`expectStatus`): janji yang dibatalkan di antara baca dan tulis (mis. admin membatalkan pembeliannya)
- * tidak boleh hidup lagi. Itu dijawab 'skipped'.
+ * tidak boleh hidup lagi. Itu dijawab 'skipped'. `announce`: dipanggil hanya bila panggilan ini yang
+ * memindahkan statusnya.
  */
 async function bookPending(
   appointmentId: number,
   order: Pick<PaymentOrder, 'gateway' | 'wcOrderId' | 'transactionId'>,
+  announce: (booked: SessionRow) => void,
 ): Promise<'booked' | 'skipped'> {
+  let res: Awaited<ReturnType<typeof setAppointmentStatus>>;
   try {
-    await setAppointmentStatus(
+    res = await setAppointmentStatus(
       appointmentId,
       APPOINTMENT_STATUS.BOOKED,
       { gateway: order.gateway, wcOrderId: order.wcOrderId, transactionId: order.transactionId },
@@ -52,7 +60,10 @@ async function bookPending(
     throw err;
   }
   const booked = await findSessionById(appointmentId);
-  if (booked) await syncSessionReminders(booked);
+  if (booked) {
+    await syncSessionReminders(booked);
+    if (res?.claimed !== false) announce(booked);
+  }
   return 'booked';
 }
 
@@ -62,7 +73,8 @@ async function bookPending(
  * pengulangan konfirmasi): tanpa penjaga ini psikolog ber-approval terlewati dan KiviCare menyurati
  * booking untuk sesi yang sudah lewat. Rekonsiliasi per jam yang membereskannya.
  * `origin` sesi 'staff' melewati persetujuan: ia sampai di sini hanya kalau BOOKED-nya gagal ditulis
- * saat staf menjadwalkan.
+ * saat staf menjadwalkan. Sesi 'checkout' tidak dikabarkan dari sini: satu notifikasi untuk semua sesi
+ * awal paket dikirim bersama aktivasinya (applyPaidSideEffectsPackage).
  */
 export async function confirmPackageAppointment(
   row: SessionRow,
@@ -79,11 +91,15 @@ export async function confirmPackageAppointment(
     return 'skipped';
   }
   if (origin !== 'staff' && (await shouldHoldForApproval(row, now))) {
-    await holdForApproval({ row, paymentOrderId: order.id, now, paket: true });
+    const held = await holdForApproval({ row, paymentOrderId: order.id, now, paket: true });
+    if (held && origin === 'link') void pushApprovalRequested(row);
     return 'held';
   }
 
-  return bookPending(row.id, order);
+  return bookPending(row.id, order, (booked) => {
+    if (origin === 'link') void pushNewSession(booked, 'client');
+    else if (origin === 'staff') void pushNewSession(booked, 'staff', null);
+  });
 }
 
 /**
@@ -94,6 +110,7 @@ export async function confirmPackageAppointment(
 export async function bookStaffPackageAppointment(
   appointmentId: number,
   order: Pick<PaymentOrder, 'gateway' | 'wcOrderId' | 'transactionId'>,
+  by: PushActor | null = null,
 ): Promise<'booked' | 'skipped'> {
-  return bookPending(appointmentId, order);
+  return bookPending(appointmentId, order, (booked) => void pushNewSession(booked, 'staff', by));
 }

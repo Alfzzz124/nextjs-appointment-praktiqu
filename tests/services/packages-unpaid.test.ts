@@ -20,6 +20,9 @@ vi.mock('@/lib/jobs/client', () => jobsClient);
 const log = vi.hoisted(() => ({ logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
 
+const push = vi.hoisted(() => ({ pushCancelled: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 import {
   PACKAGE_UNPAID_CANCEL_HOOK,
   cancelPurchaseIfUnpaid,
@@ -159,6 +162,62 @@ describe('cancelPurchaseIfUnpaid: kegagalan dan janji ditahan', () => {
     expect(await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW)).toBe(false);
     expect(appts.cancelPackageAppointment).not.toHaveBeenCalled();
     expect(repo.resolveSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('kabar notifikasi pembelian yang dilepas', () => {
+  const STAFF = { role: 'CLINIC_ADMIN', userId: 'u-admin' };
+  const rowsOf = (...statuses: string[]) => statuses.map((status, i) => ({ id: 901 + i, status }));
+  beforeEach(() => {
+    push.pushCancelled.mockReturnValue(new Promise(() => {}));
+    appts.cancelPackageAppointment.mockReset().mockResolvedValue(undefined);
+    repo.findPurchase.mockResolvedValue({
+      id: PUR, status: 'pending_payment',
+      items: [{ id: 'it1', sessions: [901n, 902n, 903n].map((appointmentId) => ({ id: `s${appointmentId}`, appointmentId, status: 'scheduled' })) }],
+    });
+  });
+
+  it('janji yang belum pernah dikabarkan batal diam-diam', async () => {
+    sessions.listSessionsByIds.mockResolvedValue(rowsOf('PENDING', 'PENDING', 'CANCELLED'));
+    await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW);
+    expect(appts.cancelPackageAppointment).toHaveBeenCalledTimes(2);
+    expect(push.pushCancelled).not.toHaveBeenCalled();
+  });
+
+  it('otomatis: yang sudah ditandai lunas dikabarkan sekali untuk semuanya, dengan sebabnya', async () => {
+    const all = rowsOf('BOOKED', 'PENDING', 'BOOKED');
+    sessions.listSessionsByIds.mockResolvedValue(all);
+    await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW);
+    expect(push.pushCancelled.mock.calls).toEqual([
+      [[{ row: all[0], refundOwed: false }, { row: all[2], refundOwed: false }], { role: 'SYSTEM' }, 'unpaid'],
+    ]);
+  });
+
+  it('oleh staf: yang menunggu persetujuan ikut dikabarkan, atas nama stafnya', async () => {
+    const all = rowsOf('PENDING', 'BOOKED', 'PENDING');
+    sessions.listSessionsByIds.mockResolvedValue(all);
+    store.findApprovals.mockResolvedValue(new Map([[901, { state: 'AWAITING' }]]));
+    await cancelPurchaseIfUnpaid(PUR, 'staff', NOW, STAFF);
+    expect(push.pushCancelled.mock.calls).toEqual([
+      [[{ row: all[0], refundOwed: false }, { row: all[1], refundOwed: false }], STAFF, undefined],
+    ]);
+  });
+
+  it('yang gagal dibatalkan tetap dikabarkan: rekonsiliasi menyelesaikannya tanpa kabar lagi', async () => {
+    const all = rowsOf('BOOKED', 'BOOKED', 'CANCELLED');
+    sessions.listSessionsByIds.mockResolvedValue(all);
+    appts.cancelPackageAppointment.mockRejectedValueOnce(new Error('plugin 500'));
+    await expect(cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW)).rejects.toThrow(/901/);
+    expect(push.pushCancelled.mock.calls[0][0].map((i: { row: { id: number } }) => i.row.id)).toEqual([901, 902]);
+  });
+
+  it('pembayaran sedang berjalan, atau janjinya dibiarkan hidup: diam', async () => {
+    repo.cancelPurchaseIfNoPayment.mockResolvedValueOnce(false);
+    sessions.listSessionsByIds.mockResolvedValue(rowsOf('BOOKED', 'BOOKED', 'CHECK_IN'));
+    store.findApprovals.mockResolvedValue(new Map([[901, { state: 'APPROVED' }], [902, { state: 'APPROVED' }]]));
+    await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW);
+    await cancelPurchaseIfUnpaid(PUR, 'unpaid', NOW);
+    expect(push.pushCancelled).not.toHaveBeenCalled();
   });
 });
 

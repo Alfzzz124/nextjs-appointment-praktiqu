@@ -20,9 +20,10 @@ import {
   resolveSession,
   type PurchaseRow,
 } from '@/repositories/package-purchases.repo';
-import { SESSION_STATUS, listSessionsByIds } from '@/repositories/wp/sessions.repo';
+import { SESSION_STATUS, listSessionsByIds, type SessionRow } from '@/repositories/wp/sessions.repo';
 import { APPROVAL_STATE, findApprovals } from '@/services/approval/store';
 import { unpaidBookingTtlMinutes } from '@/services/public/unpaid-booking';
+import { pushCancelled, type PushActor } from '@/services/push/events';
 import { cancelPackageAppointment } from './appointments';
 
 /** Hook Action Scheduler. Harus cocok dengan allow-list di Jobs::enqueue() plugin 1.10.0. */
@@ -56,8 +57,17 @@ export async function schedulePackageUnpaidCancel(purchaseId: string, now: Date 
  * Janji yang ditahan atau sudah CHECK_IN/CHECK_OUT dibiarkan scheduled (janji hidup tidak
  * boleh kehilangan kuotanya). `releaseAwaiting` (batal staf): janji yang masih menunggu persetujuan
  * ikut dibatalkan, karena pembeliannya tidak pernah lunas dan sudah diputuskan batal.
+ *
+ * Yang dikabarkan hanya janji yang sudah pernah didengar psikolognya: yang ditandai lunas atau yang
+ * menunggu persetujuannya. Yang gagal dibatalkan ikut dikabarkan, karena rekonsiliasi per jam
+ * menyelesaikannya tanpa kabar lagi. `by`: staf yang membatalkan, atau null bila otomatis.
  */
-export async function releaseSessions(purchase: PurchaseRow, now: Date, releaseAwaiting = false): Promise<void> {
+export async function releaseSessions(
+  purchase: PurchaseRow,
+  now: Date,
+  releaseAwaiting = false,
+  by: PushActor | null = null,
+): Promise<void> {
   const scheduled = purchase.items.flatMap((i) => i.sessions.filter((s) => s.status === SESSION_QUOTA_STATUS.SCHEDULED));
   if (scheduled.length === 0) return;
   const ids = scheduled.map((s) => Number(s.appointmentId));
@@ -66,6 +76,7 @@ export async function releaseSessions(purchase: PurchaseRow, now: Date, releaseA
   // pemeriksaan ini tetap dijaga, sama seperti unpaid-booking.ts.
   const approvals = await findApprovals(ids);
   const failed: number[] = [];
+  const news: { row: SessionRow; refundOwed: boolean }[] = [];
   for (const s of scheduled) {
     const id = Number(s.appointmentId);
     const row = rows.get(id);
@@ -79,6 +90,7 @@ export async function releaseSessions(purchase: PurchaseRow, now: Date, releaseA
         });
         continue;
       }
+      if (row.status === SESSION_STATUS.BOOKED || approval) news.push({ row, refundOwed: false });
       try {
         await cancelPackageAppointment(id, null, now);
       } catch (err) {
@@ -101,6 +113,7 @@ export async function releaseSessions(purchase: PurchaseRow, now: Date, releaseA
     }
     await resolveSession(s.id, SESSION_QUOTA_STATUS.RETURNED, now);
   }
+  if (news.length > 0) void pushCancelled(news, by ?? { role: 'SYSTEM' }, by ? undefined : 'unpaid');
   if (failed.length > 0) {
     throw new Error(`package: pembatalan janji gagal untuk appointment ${failed.join(', ')}`);
   }
@@ -110,13 +123,14 @@ export async function cancelPurchaseIfUnpaid(
   purchaseId: string,
   reason: PurchaseCancelReason,
   now: Date = new Date(),
+  by: PushActor | null = null,
 ): Promise<boolean> {
   const purchase = await findPurchase(purchaseId);
   if (!purchase || purchase.status !== PURCHASE_STATUS.PENDING_PAYMENT) return false;
 
   // Ditolak karena checkout sedang dibuka: rekonsiliasi per jam mencobanya lagi.
   if (!(await cancelPurchaseIfNoPayment(purchaseId, reason, now))) return false;
-  await releaseSessions(purchase, now, reason === STAFF_CANCEL_REASON);
+  await releaseSessions(purchase, now, reason === STAFF_CANCEL_REASON, by);
   await logging.audit('package_purchase.cancelled', {
     userId: null,
     resource: 'package_purchase',

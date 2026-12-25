@@ -311,7 +311,17 @@ describe('POST /sessions/payment-webhook', () => {
     (svc.markPaid as any).mockResolvedValue(null); // e.g. a prior crash already flipped this row to 'paid'
     const res = await webhook(webhookReq(JSON.stringify({ event: 'payment.completed', wcOrderId: 42, amountPaid: 100000, transactionId: 'tx' }), 'ok'));
     expect(res.status).toBe(200);
-    expect(svc.applyPaidSideEffectsSession).toHaveBeenCalled();
+    expect(svc.applyPaidSideEffectsSession).toHaveBeenCalledWith({ wcOrderId: 42, source: 'session', status: 'paid' }, { justPaid: false });
+  });
+
+  it('the delivery that turned a session bill paid says so', async () => {
+    const order = { wcOrderId: 42, source: 'session', status: 'paid' };
+    (svc.verifyPaymentWebhookSignature as any).mockReturnValue(true);
+    (svc.getPaymentOrderByWcOrderId as any).mockResolvedValue(order);
+    (svc.markPaid as any).mockResolvedValue(order);
+    const res = await webhook(webhookReq(JSON.stringify({ event: 'payment.completed', wcOrderId: 42, amountPaid: 100000, transactionId: 'tx' }), 'ok'));
+    expect(res.status).toBe(200);
+    expect(svc.applyPaidSideEffectsSession).toHaveBeenCalledWith(order, { justPaid: true });
   });
 
   it('409 on amount mismatch', async () => {

@@ -26,6 +26,9 @@ vi.mock('@/services/packages/staff-view', async (orig) => ({ ...(await orig<type
 const log = vi.hoisted(() => ({ audit: vi.fn(), logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
 
+const push = vi.hoisted(() => ({ pushPackageCancelled: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 import { PurchaseViewFailedError } from '@/services/packages/errors';
 import { cancelPurchaseByStaff } from '@/services/packages/staff-cancel.service';
 
@@ -59,6 +62,55 @@ beforeEach(() => {
     const locked = purchase();
     const refundAmount = refundFor(locked);
     return { ok: true, purchase: { ...locked, status: 'cancelled', cancelReason: 'staff', refundAmount, refundStatus: 'NEEDED' }, refundAmount };
+  });
+});
+
+describe('kabar notifikasi pembatalan pembelian', () => {
+  const cancel = () => cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW);
+  const announced = () => push.pushPackageCancelled.mock.calls.map(([p, released, refundOwed, by]) => ({
+    purchase: p.id, released: released.map((r: { id: number }) => r.id), refundOwed, by,
+  }));
+  const BY = { role: 'CLINIC_ADMIN', userId: 'u-admin' };
+
+  // Dengan kurung kurawal: fungsi yang dikembalikan beforeEach dijalankan vitest sebagai pembersih.
+  beforeEach(() => {
+    push.pushPackageCancelled.mockReturnValue(new Promise(() => {}));
+  });
+
+  it('sekali, dengan janji yang dilepas (bukan yang sudah mulai) dan apakah uangnya harus kembali', async () => {
+    await cancel();
+    expect(announced()).toEqual([{ purchase: PUR, released: [903], refundOwed: true, by: BY }]);
+  });
+
+  it('tidak ada uang yang harus kembali', async () => {
+    repo.cancelActivePurchaseLocked.mockResolvedValue({
+      ok: true, purchase: { ...purchase(), status: 'cancelled' }, refundAmount: new Prisma.Decimal(0),
+    });
+    await cancel();
+    expect(announced()[0].refundOwed).toBe(false);
+  });
+
+  it('janji yang gagal dibatalkan tetap dikabarkan: sapuan per jam menyelesaikannya tanpa kabar lagi', async () => {
+    appts.cancelPackageAppointment.mockRejectedValue(new Error('plugin 503'));
+    await cancel();
+    expect(announced()[0].released).toEqual([903]);
+
+    push.pushPackageCancelled.mockClear();
+    sessions.listSessionsByIds.mockResolvedValueOnce(rows).mockRejectedValueOnce(new Error('db sibuk'));
+    await cancel();
+    expect(announced()[0].released).toEqual([903]);
+  });
+
+  it('janji yang sudah batal sebelumnya tidak dikabarkan lagi', async () => {
+    sessions.listSessionsByIds.mockResolvedValue([rows[0], { ...rows[1], status: 'CANCELLED' }]);
+    await cancel();
+    expect(announced()[0].released).toEqual([]);
+  });
+
+  it('kalah balapan: diam', async () => {
+    repo.cancelActivePurchaseLocked.mockResolvedValue({ ok: false, status: 'cancelled' });
+    await expect(cancel()).rejects.toMatchObject({ code: 'purchase_not_cancellable' });
+    expect(push.pushPackageCancelled).not.toHaveBeenCalled();
   });
 });
 
@@ -202,7 +254,8 @@ describe('pending_payment', () => {
     unpaid.cancelPurchaseIfUnpaid.mockResolvedValue(true);
     repo.findPurchase.mockResolvedValueOnce(purchase({ status: 'pending_payment' })).mockResolvedValue(purchase({ status: 'cancelled' }));
     const out = await cancelPurchaseByStaff(PUR, SCOPE, ACTOR, 'alasan uji', NOW);
-    expect(unpaid.cancelPurchaseIfUnpaid).toHaveBeenCalledWith(PUR, 'staff', NOW);
+    // Pelakunya diteruskan: ia tidak dikabari pembatalannya sendiri.
+    expect(unpaid.cancelPurchaseIfUnpaid).toHaveBeenCalledWith(PUR, 'staff', NOW, { role: 'CLINIC_ADMIN', userId: 'u-admin' });
     expect(repo.cancelActivePurchaseLocked).not.toHaveBeenCalled();
     expect(log.logging.audit).toHaveBeenCalledWith('package_purchase.staff_cancelled', expect.objectContaining({ metadata: expect.objectContaining({ from: 'pending_payment', refundAmount: null }) }));
     expect(out.purchase).toEqual({ id: PUR, status: 'cancelled' });

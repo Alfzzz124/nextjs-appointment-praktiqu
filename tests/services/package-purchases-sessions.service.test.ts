@@ -75,7 +75,7 @@ describe('scheduleByStaff', () => {
       clinicId: 4, doctorId: 34, patientId: 522, startDate: '2026-12-22', startTime: '10:00:00', endDate: '2026-12-22', endTime: '11:00:00', serviceIds: [3002],
     });
     expect(repo.recordSession).toHaveBeenCalledWith({ purchaseItemId: ITEM, appointmentId: 950, origin: 'staff', openStatuses: ['active'] });
-    expect(appts.bookStaffPackageAppointment).toHaveBeenCalledWith(950, ORDER);
+    expect(appts.bookStaffPackageAppointment).toHaveBeenCalledWith(950, ORDER, { role: 'RECEPTIONIST', userId: 'u-resepsionis' });
     const order = [writes.createAppointment, repo.recordSession, appts.bookStaffPackageAppointment].map((f) => f.mock.invocationCallOrder[0]);
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(log.logging.audit).toHaveBeenCalledWith(

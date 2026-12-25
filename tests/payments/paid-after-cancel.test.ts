@@ -68,6 +68,9 @@ vi.mock('@/services/session/reminder-schedule', async (orig) => ({
   syncSessionReminders: vi.fn(),
 }));
 
+const push = vi.hoisted(() => ({ pushPaidAfterCancel: vi.fn(), pushPaidBooking: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 import { applyPaidSideEffectsPublic } from '@/services/payments/payment.service';
 import { SESSION_STATUS } from '@/repositories/wp/sessions.repo';
 
@@ -114,6 +117,28 @@ beforeEach(() => {
   settings.requiresApproval.mockResolvedValue(false);
   email.sendEmail.mockResolvedValue({ ok: true });
   sessions.findSessionById.mockResolvedValue(appointment(SESSION_STATUS.CANCELLED));
+  // Tidak pernah selesai: tes di berkas ini macet bila ada yang menunggunya. Notifikasi tidak boleh menahan jawaban.
+  for (const f of Object.values(push)) f.mockReturnValue(new Promise(() => {}));
+});
+
+describe('kabar notifikasi "perlu refund" untuk uang yang masuk setelah batal', () => {
+  it('sekali, oleh panggilan yang mencatat refundnya; ulangannya diam', async () => {
+    await applyPaidSideEffectsPublic(order, { justPaid: true });
+    expect(push.pushPaidAfterCancel.mock.calls).toEqual([[appointment(SESSION_STATUS.CANCELLED)]]);
+    expect(push.pushPaidBooking).not.toHaveBeenCalled();
+
+    push.pushPaidAfterCancel.mockClear();
+    store.recordRefundNeeded.mockResolvedValue(false);
+    await applyPaidSideEffectsPublic(order, { justPaid: true });
+    expect(push.pushPaidAfterCancel).not.toHaveBeenCalled();
+  });
+
+  it('juga bila klinik tidak punya alamat email untuk disurati', async () => {
+    clinics.findClinicById.mockResolvedValue({ id: 3n, name: 'Klinik Uji', email: '', clinicAdminId: 0n });
+    await applyPaidSideEffectsPublic(order, { justPaid: true });
+    expect(email.sendEmail).not.toHaveBeenCalled();
+    expect(push.pushPaidAfterCancel).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('applyPaidSideEffectsPublic — paid after the booking was cancelled', () => {

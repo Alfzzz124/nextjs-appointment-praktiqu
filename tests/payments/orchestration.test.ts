@@ -100,9 +100,12 @@ vi.mock('@/services/approval/service', async (orig) => ({
   publicApprovalFor: (...a: unknown[]) => approval.publicApprovalFor(...a),
 }));
 
+const push = vi.hoisted(() => ({ pushPaidBooking: vi.fn(), pushPaidAfterCancel: vi.fn(), pushBillPaid: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 import {
-  initiatePublicPayment, checkPublicPaymentStatus, ensureSessionPayment,
-  applyPaidSideEffectsPublic,
+  initiatePublicPayment, checkPublicPaymentStatus, checkSessionPaymentStatus, ensureSessionPayment,
+  applyPaidSideEffectsPublic, applyPaidSideEffectsSession,
   cancelIfStillPending,
   AppointmentNotFoundError, AppointmentNotPendingError, PaymentAlreadyInitiatedError,
 } from '@/services/payments/payment.service';
@@ -161,6 +164,8 @@ beforeEach(() => {
   approval.holdForApproval.mockResolvedValue(true);
   approval.completeApproval.mockResolvedValue(undefined);
   approval.publicApprovalFor.mockResolvedValue(null);
+  // Tidak pernah selesai: tes di berkas ini macet bila ada yang menunggunya. Notifikasi tidak boleh menahan jawaban.
+  for (const f of Object.values(push)) f.mockReturnValue(new Promise(() => {}));
   packages.isPackageAppointment.mockResolvedValue(false);
   // No option rows: every clinic is not international unless a test says otherwise.
   db.kcOption.findMany.mockResolvedValue([]);
@@ -1123,6 +1128,100 @@ describe('applyPaidSideEffectsPublic — psychologist approval', () => {
       gateway: 'xendit',
       wcOrderId: 42,
       transactionId: 'tx-1',
+    });
+  });
+});
+
+describe('kabar notifikasi dari pembayaran', () => {
+  const PAID = {
+    id: 'po_1', source: 'public', status: 'paid', appointmentId: String(APPOINTMENT), wcOrderId: 42,
+    gateway: 'xendit', transactionId: 'tx-1', expectedAmount: 350000,
+  };
+  const ahead = (status: string) => ({ ...appointmentRow(status), slotDate: '2099-07-15' });
+
+  it('booking online lunas: sekali, dengan baris hasil baca ulang, oleh panggilan yang memindahkan statusnya', async () => {
+    sessions.findSessionById.mockResolvedValueOnce(ahead('PENDING')).mockResolvedValue(ahead('BOOKED'));
+    appointments.setAppointmentStatus.mockResolvedValue({ id: APPOINTMENT, status: 1, cancelled: false, payment_confirmed: true });
+
+    await applyPaidSideEffectsPublic(PAID as never, { justPaid: true });
+
+    expect(push.pushPaidBooking.mock.calls).toEqual([[ahead('BOOKED'), { awaitingApproval: false, free: false }]]);
+  });
+
+  it('webhook dan polling bersamaan: yang kalah klaim di plugin diam', async () => {
+    sessions.findSessionById.mockResolvedValueOnce(ahead('PENDING')).mockResolvedValue(ahead('BOOKED'));
+    appointments.setAppointmentStatus.mockResolvedValue({ id: APPOINTMENT, status: 1, cancelled: false, payment_confirmed: false });
+
+    await applyPaidSideEffectsPublic(PAID as never, { justPaid: true });
+
+    expect(push.pushPaidBooking).not.toHaveBeenCalled();
+  });
+
+  it('plugin menolak: diam, supaya percobaan berikutnya yang mengabarkan', async () => {
+    sessions.findSessionById.mockResolvedValue(ahead('PENDING'));
+    appointments.setAppointmentStatus.mockRejectedValueOnce(new Error('plugin down'));
+
+    await expect(applyPaidSideEffectsPublic(PAID as never, { justPaid: true })).rejects.toThrow('plugin down');
+
+    expect(push.pushPaidBooking).not.toHaveBeenCalled();
+  });
+
+  it('menunggu persetujuan: hanya panggilan yang memasukkannya ke antrean', async () => {
+    sessions.findSessionById.mockResolvedValue(ahead('PENDING'));
+    approval.requiresApproval.mockResolvedValue(true);
+
+    await applyPaidSideEffectsPublic(PAID as never, { justPaid: true });
+    expect(push.pushPaidBooking.mock.calls).toEqual([[ahead('PENDING'), { awaitingApproval: true, free: false }]]);
+
+    push.pushPaidBooking.mockClear();
+    approval.holdForApproval.mockResolvedValue(false);
+    await applyPaidSideEffectsPublic(PAID as never);
+    expect(push.pushPaidBooking).not.toHaveBeenCalled();
+  });
+
+  it('layanan gratis: ditandai, supaya klinik tidak membaca "Pembayaran masuk"', async () => {
+    sessions.findSessionById.mockResolvedValueOnce(ahead('PENDING')).mockResolvedValue(ahead('BOOKED'));
+    appointments.setAppointmentStatus.mockResolvedValue({ id: APPOINTMENT, status: 1, cancelled: false, payment_confirmed: true });
+
+    await applyPaidSideEffectsPublic({ ...PAID, expectedAmount: 0 } as never, { justPaid: true });
+
+    expect(push.pushPaidBooking).toHaveBeenCalledWith(ahead('BOOKED'), { awaitingApproval: false, free: true });
+  });
+
+  describe('tagihan sesi', () => {
+    const order = { id: 'po_2', source: 'session', status: 'paid', billId: '77', encounterId: null, wcOrderId: 43, expectedAmount: 350000 };
+    const settled = (paymentStatus: string, encounter: number) => {
+      db.kcBill.findUnique.mockResolvedValue({ id: 77n, paymentStatus, encounterId: 91n, appointmentId: null });
+      db.kcPatientEncounter.findUnique.mockResolvedValue({ status: encounter });
+    };
+
+    it('baru lunas: dikabarkan sekali, juga bila staf sudah menandai tagihannya lunas', async () => {
+      settled('unpaid', 1);
+      await applyPaidSideEffectsSession(order as never, { justPaid: true });
+      expect(push.pushBillPaid.mock.calls).toEqual([[77]]);
+
+      push.pushBillPaid.mockClear();
+      settled('paid', 0);
+      await applyPaidSideEffectsSession(order as never, { justPaid: true });
+      expect(push.pushBillPaid.mock.calls).toEqual([[77]]);
+    });
+
+    it('polling order yang sudah lama lunas: diam', async () => {
+      settled('unpaid', 1);
+      db.paymentOrder.findFirst.mockResolvedValue({ ...order, createdAt: new Date() });
+      await checkSessionPaymentStatus('77');
+      expect(db.kcBill.update).toHaveBeenCalled();
+      expect(push.pushBillPaid).not.toHaveBeenCalled();
+    });
+
+    it('polling yang menemukan pembayarannya lebih dulu dari webhook: dikabarkan', async () => {
+      settled('unpaid', 1);
+      db.paymentOrder.findFirst.mockResolvedValue({ ...order, status: 'pending', createdAt: new Date(Date.now() - 3 * 60_000) });
+      wpEndpoint.getWcOrderStatus.mockResolvedValue({ orderId: 43, status: 'processing', isPaid: true, transactionId: 'tx-2', amount: 350000 });
+      db.paymentOrder.updateMany.mockResolvedValue({ count: 1 });
+      db.paymentOrder.findUnique.mockResolvedValue(order);
+      await checkSessionPaymentStatus('77');
+      expect(push.pushBillPaid.mock.calls).toEqual([[77]]);
     });
   });
 });

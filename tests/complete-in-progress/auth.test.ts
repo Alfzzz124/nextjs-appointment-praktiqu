@@ -78,6 +78,9 @@ vi.mock('@/lib/auth/jwt', () => ({
   verifyAccessToken: vi.fn(),
 }));
 
+const devices = vi.hoisted(() => ({ forgetDevices: vi.fn() }));
+vi.mock('@/services/push/store', () => devices);
+
 // ─── Helpers ──────────────────────────────────────────────────────────────
 
 const JWT_SECRET = new TextEncoder().encode(
@@ -224,6 +227,8 @@ describe('POST /api/v1/auth/change-password', () => {
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json).toHaveProperty('data');
+    // The old password's sessions end here, and so do the notifications on their devices.
+    expect(devices.forgetDevices.mock.calls).toEqual([[42n]]);
   });
 
   it('returns 400 when currentPassword is wrong', async () => {
@@ -252,6 +257,7 @@ describe('POST /api/v1/auth/change-password', () => {
     expect(res.status).toBe(400);
     const json = await res.json();
     expect(json.code).toBe('invalid_credentials');
+    expect(devices.forgetDevices).not.toHaveBeenCalled();
   });
 });
 
@@ -263,7 +269,7 @@ describe('POST /api/v1/auth/change-password', () => {
 describe('DELETE /api/v1/auth/delete-account', () => {
   it('returns 200 when user deletes themselves', async () => {
     const jwt = await makeToken('CLIENT', 'self-user-id');
-    mockPrisma.user.findUnique.mockResolvedValue({ id: 'self-user-id', status: 1 });
+    mockPrisma.user.findUnique.mockResolvedValue({ id: 'self-user-id', status: 1, wpUserId: 522n });
     mockPrisma.user.update.mockResolvedValue({ id: 'self-user-id', status: 0 });
 
     const res = await deleteAccountDelete(
@@ -278,6 +284,7 @@ describe('DELETE /api/v1/auth/delete-account', () => {
     const json = await res.json();
     expect(json.data.deleted).toBe(true);
     expect(json.data.userId).toBe('self-user-id');
+    expect(devices.forgetDevices.mock.calls).toEqual([[522n]]);
   });
 
   it('returns 200 when SUPER_ADMIN deletes another user', async () => {

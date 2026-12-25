@@ -27,6 +27,7 @@ import {
 } from '@/repositories/package-purchases.repo';
 import { SESSION_STATUS, listSessionsByIds, type SessionRow } from '@/repositories/wp/sessions.repo';
 import { findApprovals } from '@/services/approval/store';
+import { pushPackageCancelled } from '@/services/push/events';
 import type { ServiceScope } from '@/services/service-catalog/scope';
 import { cancelPackageAppointment } from './appointments';
 import { PurchaseViewFailedError, type PackageError } from './errors';
@@ -60,6 +61,9 @@ async function appointmentRows(p: PurchaseRow): Promise<Map<number, SessionRow>>
   return new Map((ids.length > 0 ? await listSessionsByIds(ids) : []).map((r) => [r.id, r] as const));
 }
 
+const isAlive = (row: SessionRow | undefined): boolean =>
+  row?.status === SESSION_STATUS.PENDING || row?.status === SESSION_STATUS.BOOKED;
+
 /** Keadaan janji saat refund dihitung. Refund dan pembatalan janji memutuskan dari data yang sama ini. */
 type QuotaContext = { rows: Map<number, SessionRow>; awaiting: Set<number> };
 
@@ -70,15 +74,16 @@ async function quotaContext(p: PurchaseRow, now: Date): Promise<QuotaContext> {
 
 /**
  * Sesi scheduled yang tidak memakai kuota (sessionUsesQuota): janji dibatalkan lewat plugin, lalu sesi
- * → returned. Mengembalikan janji yang gagal. Tidak pernah melempar: pembatalan dan refundnya sudah
- * tertulis, jadi galat di sini hanya dilaporkan dan diulang sapuan per jam. `before` = keadaan yang dipakai menghitung refundnya.
+ * → returned. Tidak pernah melempar: pembatalan dan refundnya sudah tertulis, jadi galat di sini hanya
+ * dilaporkan (`failed`) dan diulang sapuan per jam. `before` = keadaan yang dipakai menghitung refundnya.
+ * `released` = janji hidup yang dilepas, termasuk yang gagal: sapuan menyelesaikannya tanpa kabar lagi.
  */
 async function releaseUnusedSessions(
   p: PurchaseRow,
   before: QuotaContext,
   actorId: string,
   now: Date,
-): Promise<number[]> {
+): Promise<{ failed: number[]; released: SessionRow[] }> {
   const release = scheduledOf(p).filter((s) => {
     const id = Number(s.appointmentId);
     return !sessionUsesQuota(s.status, before.rows.get(id), before.awaiting.has(id), now);
@@ -91,13 +96,16 @@ async function releaseUnusedSessions(
       resource: 'package_purchase',
       resourceId: p.id,
     });
-    return release.map((s) => Number(s.appointmentId));
+    const failed = release.map((s) => Number(s.appointmentId));
+    return { failed, released: failed.map((id) => before.rows.get(id)).filter(isAlive) };
   }
   const failed: number[] = [];
+  const released: SessionRow[] = [];
   for (const s of release) {
     const id = Number(s.appointmentId);
     const row = rows.get(id);
-    if (row && (row.status === SESSION_STATUS.PENDING || row.status === SESSION_STATUS.BOOKED)) {
+    if (isAlive(row)) {
+      released.push(row);
       try {
         await cancelPackageAppointment(id, actorId, now);
       } catch (err) {
@@ -129,7 +137,7 @@ async function releaseUnusedSessions(
       failed.push(id);
     }
   }
-  return failed;
+  return { failed, released };
 }
 
 /** Pembelian terbaru untuk jawaban; `fallback` bila gagal dibaca. Dipanggil setelah pembatalan tertulis, jadi tidak melempar. */
@@ -189,7 +197,8 @@ async function cancelActive(p: PurchaseRow, actor: Actor, reason: string, now: D
     currency: res.purchase.currency,
     refundStatus: res.purchase.refundStatus,
   });
-  const failed = await releaseUnusedSessions(res.purchase, before, actor.id, now);
+  const { failed, released } = await releaseUnusedSessions(res.purchase, before, actor.id, now);
+  void pushPackageCancelled(res.purchase, released, res.refundAmount.gt(0), { role: actor.role, userId: actor.id });
   if (failed.length > 0) await audit(actor, p.id, { failedAppointmentIds: failed }, STAFF_CANCEL_INCOMPLETE_ACTION);
   return outcome(await reread(res.purchase), failed, now);
 }
@@ -215,7 +224,7 @@ async function cancelPending(p: PurchaseRow, actor: Actor, reason: string, now: 
   // Dipakai bila pembacaan ulang gagal: pelepasan yang selesai tanpa galat berarti sesinya sudah returned.
   let known = releasedView(p, now);
   try {
-    cancelled = await cancelPurchaseIfUnpaid(p.id, STAFF_CANCEL_REASON, now);
+    cancelled = await cancelPurchaseIfUnpaid(p.id, STAFF_CANCEL_REASON, now, { role: actor.role, userId: actor.id });
   } catch (err) {
     // releaseSessions melempar SETELAH status cancelled tertulis: pembatalannya tetap terjadi.
     const after = await findPurchase(p.id).catch(() => null);

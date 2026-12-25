@@ -30,6 +30,7 @@ import { SESSION_STATUS, findSessionById } from '@/repositories/wp/sessions.repo
 import { isBeingConfirmed } from '@/services/approval/service';
 import { findApproval, findWpUserContact } from '@/services/approval/store';
 import type { PublicDaySlots } from '@/services/public/public-catalog.service';
+import { pushCancelled } from '@/services/push/events';
 import { cancelPackageAppointment, confirmPackageAppointment } from './appointments';
 import type { PackageError } from './errors';
 import { PACKAGE_CANCEL_CUTOFF_MINUTES, isBeforeCancelCutoff, lastSchedulableDate, purchaseLastValidDate } from './policy';
@@ -340,14 +341,16 @@ export async function cancelFromLink(token: string, appointmentId: number, now: 
   }
   const row = await findSessionById(appointmentId);
   if (!row || (row.status !== SESSION_STATUS.PENDING && row.status !== SESSION_STATUS.BOOKED)) throw NOT_CANCELLABLE;
-  if (row.status === SESSION_STATUS.PENDING && isBeingConfirmed(row.status, await findApproval(appointmentId))) {
-    throw NOT_CANCELLABLE;
-  }
+  const approval = row.status === SESSION_STATUS.PENDING ? await findApproval(appointmentId) : null;
+  if (isBeingConfirmed(row.status, approval)) throw NOT_CANCELLABLE;
   if (!row.slotDate || !row.startTime || !isBeforeCancelCutoff(row.slotDate, row.startTime, now, row.timezone || DEFAULT_TIMEZONE)) {
     throw PAST_CUTOFF;
   }
 
   await cancelPackageAppointment(appointmentId, null, now);
+  // Tanpa refund: uangnya melekat pada pembeliannya. Sesi yang konfirmasinya belum pernah sampai batal
+  // diam-diam, karena psikolog dan kliniknya belum mendengarnya.
+  if (row.status === SESSION_STATUS.BOOKED || approval) void pushCancelled([{ row, refundOwed: false }], { role: 'CLIENT' });
   await settlePackageSession(appointmentId, 'cancelled', now);
   return freshView(p, now);
 }

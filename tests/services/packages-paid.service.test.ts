@@ -35,6 +35,9 @@ vi.mock('@/services/payments/paid-after-cancel', () => pac);
 const log = vi.hoisted(() => ({ logging: { audit: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/logging', () => log);
 
+const push = vi.hoisted(() => ({ pushPackageActivated: vi.fn(), pushPackagePaidAfterCancel: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 import { applyPaidSideEffectsPackage, deliverPackageConfirmation } from '@/services/packages/paid.service';
 
 const PUR = 'clpembelian000000000000001';
@@ -64,6 +67,44 @@ beforeEach(() => {
     packageName: 'Paket Terapi 4 Sesi', professionalName: 'Dianda',
     sessions: [{ status: 'scheduled', date: '2026-12-10', startTime: '09:00', serviceName: 'Tes Psikologi' }],
     items: [{ remaining: 3 }],
+  });
+  // Tidak pernah selesai: tes di berkas ini macet bila ada yang menunggunya. Notifikasi tidak boleh menahan jawaban.
+  for (const f of Object.values(push)) f.mockReturnValue(new Promise(() => {}));
+});
+
+describe('kabar notifikasi paket', () => {
+  const paidFor = (expectedAmount: number) => ({ ...(ORDER as object), expectedAmount }) as never;
+
+  it('baru lunas: sekali, sesudah sesi awalnya dikonfirmasi, supaya kabarnya sudah memuat statusnya', async () => {
+    repo.findPurchase.mockResolvedValue(purchase('pending_payment'));
+    await applyPaidSideEffectsPackage(paidFor(1_500_000), { justPaid: true }, NOW);
+    expect(push.pushPackageActivated.mock.calls).toEqual([[purchase('pending_payment'), false]]);
+    expect(push.pushPackageActivated.mock.invocationCallOrder[0]).toBeGreaterThan(appts.confirmPackageAppointment.mock.invocationCallOrder[0]);
+  });
+
+  it('paket gratis ditandai, supaya klinik tidak membaca "Pembayaran masuk"', async () => {
+    repo.findPurchase.mockResolvedValue(purchase('pending_payment'));
+    await applyPaidSideEffectsPackage(paidFor(0), { justPaid: true }, NOW);
+    expect(push.pushPackageActivated.mock.calls[0][1]).toBe(true);
+  });
+
+  it('diaktifkan panggilan lain, atau sudah lama aktif: diam', async () => {
+    repo.findPurchase.mockResolvedValueOnce(purchase('pending_payment')).mockResolvedValue(purchase('active'));
+    repo.activatePurchase.mockResolvedValue(false);
+    await applyPaidSideEffectsPackage(paidFor(1_500_000), { justPaid: true }, NOW);
+    await applyPaidSideEffectsPackage(paidFor(1_500_000), {}, NOW);
+    expect(appts.confirmPackageAppointment).toHaveBeenCalled();
+    expect(push.pushPackageActivated).not.toHaveBeenCalled();
+  });
+
+  it('dibayar setelah batal: sekali, oleh panggilan yang mencatat refundnya, juga tanpa alamat email klinik', async () => {
+    repo.findPurchase.mockResolvedValue(purchase('cancelled'));
+    pac.refundRecipient.mockResolvedValue(null);
+    repo.markRefundOwed.mockResolvedValueOnce(true).mockResolvedValue(false);
+    await applyPaidSideEffectsPackage(paidFor(1_500_000), { justPaid: true }, NOW);
+    await applyPaidSideEffectsPackage(paidFor(1_500_000), {}, NOW);
+    expect(push.pushPackagePaidAfterCancel.mock.calls).toEqual([[purchase('cancelled')]]);
+    expect(push.pushPackageActivated).not.toHaveBeenCalled();
   });
 });
 

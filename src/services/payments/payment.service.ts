@@ -306,6 +306,7 @@ import {
 } from '@/services/approval/service';
 import { resolveClinicPayment } from '@/services/payments/clinic-payment.service';
 import { recordPaidAfterCancel } from '@/services/payments/paid-after-cancel';
+import { pushBillPaid, pushPaidBooking } from '@/services/push/events';
 import { scheduleTokenFor, signPackagePaymentToken } from '@/lib/public/package-token';
 import { claimPackagePayment, findPaidOrderForPurchase, findPurchase, releasePackagePaymentClaim } from '@/repositories/package-purchases.repo';
 import { formatUsd } from '@/repositories/wp/usd-price-marker';
@@ -588,6 +589,7 @@ export interface PaidSideEffectOptions {
    * True only for the call whose markPaid turned the order paid. The status poll and the
    * crash self-heal re-apply side effects to any paid order, including one paid normally
    * whose booking staff cancelled afterwards — that is not a payment after cancellation.
+   * A session bill is announced on this too: nothing else tells its payment from a replay.
    */
   justPaid?: boolean;
 }
@@ -627,13 +629,15 @@ export async function applyPaidSideEffectsPublic(
     if (approval.state === APPROVAL_STATE.APPROVED) await completeApproval(approval);
     return;
   }
+  const free = Number(order.expectedAmount) === 0;
   if (await shouldHoldForApproval(appt)) {
     await jobs.cancel({ hook: 'praktiqu_payment_auto_cancel', args: { wcOrderId: order.wcOrderId } });
-    await holdForApproval({ row: appt, paymentOrderId: order.id });
+    const held = await holdForApproval({ row: appt, paymentOrderId: order.id });
+    if (held) void pushPaidBooking(appt, { awaitingApproval: true, free });
     return;
   }
 
-  await setAppointmentStatus(Number(order.appointmentId), APPOINTMENT_STATUS.BOOKED, {
+  const res = await setAppointmentStatus(Number(order.appointmentId), APPOINTMENT_STATUS.BOOKED, {
     gateway: order.gateway,
     wcOrderId: order.wcOrderId,
     transactionId: order.transactionId,
@@ -644,6 +648,8 @@ export async function applyPaidSideEffectsPublic(
   // point that would ever schedule reminders for a publicly-booked session.
   const booked = await findSessionById(Number(order.appointmentId));
   if (booked) await syncSessionReminders(booked);
+  // Of a webhook and a poll arriving together, only the one whose write moved the booking.
+  if (res?.payment_confirmed) void pushPaidBooking(booked ?? appt, { awaitingApproval: false, free });
 }
 
 /** KiviCare encounter status: 1 = open, 0 = closed. */
@@ -707,9 +713,11 @@ async function markBillPaid(billId: string, encounterId: string | null): Promise
   return true;
 }
 
-export async function applyPaidSideEffectsSession(order: PaymentOrder): Promise<void> {
+export async function applyPaidSideEffectsSession(order: PaymentOrder, opts: PaidSideEffectOptions = {}): Promise<void> {
   if (!order.billId) return;
   const applied = await markBillPaid(order.billId, order.encounterId);
+  // Also when staff had already settled the bill by hand: the money did just come in.
+  if (opts.justPaid) void pushBillPaid(Number(order.billId));
   if (!applied) return; // already applied — nothing left to do
   await jobs.cancel({ hook: 'praktiqu_payment_auto_cancel', args: { wcOrderId: order.wcOrderId } });
 }
@@ -797,7 +805,7 @@ async function verifyOrder(
     if (!updated) return { order, money: 'in' };
     if (updated.source === 'public') await applyPaidSideEffectsPublic(updated, { justPaid: true });
     else if (updated.source === 'package') await applyPaidSideEffectsPackage(updated, { justPaid: true });
-    else await applyPaidSideEffectsSession(updated);
+    else await applyPaidSideEffectsSession(updated, { justPaid: true });
     return { order: updated, money: 'in' };
   }
   if (wcStatus.status === 'cancelled' || wcStatus.status === 'failed') {

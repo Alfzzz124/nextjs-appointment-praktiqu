@@ -6,7 +6,7 @@
  * When the money comes in anyway the booking stays cancelled — its slot may already be
  * someone else's — and the payment has to go back. This puts it on the refund list the
  * clinic already works from (the Refund tab of the Persetujuan page), writes an audit row
- * and tells the clinic admin.
+ * and tells the clinic admin, by mail and by push.
  *
  * Only the call that creates the debt does the last two, so a replayed webhook or a
  * status poll for the same order adds nothing.
@@ -18,6 +18,7 @@ import { getPublicAppUrl } from '@/lib/public-url';
 import { findClinicById } from '@/repositories/wp/clinics.repo';
 import type { SessionRow } from '@/repositories/wp/sessions.repo';
 import { findWpUserContact, recordRefundNeeded } from '@/services/approval/store';
+import { pushPaidAfterCancel } from '@/services/push/events';
 import { escapeHtml } from '@/services/session/reminder-email';
 
 export async function recordPaidAfterCancel(
@@ -48,6 +49,7 @@ export async function recordPaidAfterCancel(
       gateway: order.gateway,
     },
   });
+  void pushPaidAfterCancel(appt);
 
   const to = await refundRecipient(appt.clinicId);
   if (!to) {

@@ -28,6 +28,9 @@ vi.mock('@/services/session/reminder-schedule', async (orig) => ({
   syncSessionReminders: (...a: unknown[]) => reminders.syncSessionReminders(...a),
 }));
 
+const push = vi.hoisted(() => ({ pushNewSession: vi.fn(), pushApprovalRequested: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 import { bookStaffPackageAppointment, cancelPackageAppointment, confirmPackageAppointment } from '@/services/packages/appointments';
 import { APPOINTMENT_STATUS } from '@/repositories/wp/appointments.repo';
 
@@ -43,8 +46,64 @@ const row = (over: Partial<SessionRow> = {}): SessionRow => ({
 beforeEach(() => {
   vi.clearAllMocks();
   store.findApproval.mockResolvedValue(null);
+  writes.setAppointmentStatus.mockReset().mockResolvedValue({ id: 901, status: 1, cancelled: false, payment_confirmed: true, claimed: true });
   approval.shouldHoldForApproval.mockResolvedValue(false);
   sessions.findSessionById.mockResolvedValue(row({ status: SESSION_STATUS.BOOKED }));
+  approval.holdForApproval.mockResolvedValue(true);
+  // Tidak pernah selesai: tes di berkas ini macet bila ada yang menunggunya. Notifikasi tidak boleh menahan jawaban.
+  for (const f of Object.values(push)) f.mockReturnValue(new Promise(() => {}));
+});
+
+describe('kabar notifikasi untuk psikolog', () => {
+  const BOOKED = row({ status: SESSION_STATUS.BOOKED });
+  const silent = () => push.pushNewSession.mock.calls.length + push.pushApprovalRequested.mock.calls.length === 0;
+
+  it('klien menjadwalkan dari tautan paketnya: booking baru, dengan baris hasil baca ulang', async () => {
+    await confirmPackageAppointment(row(), ORDER, NOW);
+    expect(push.pushNewSession.mock.calls).toEqual([[BOOKED, 'client']]);
+  });
+
+  it('psikolog ber-approval: permintaan persetujuan, oleh panggilan yang memasukkannya ke antrean', async () => {
+    approval.shouldHoldForApproval.mockResolvedValue(true);
+    await confirmPackageAppointment(row(), ORDER, NOW);
+    expect(push.pushApprovalRequested.mock.calls).toEqual([[row()]]);
+
+    push.pushApprovalRequested.mockClear();
+    approval.holdForApproval.mockResolvedValue(false); // rekonsiliasi lebih dulu
+    expect(await confirmPackageAppointment(row(), ORDER, NOW)).toBe('held');
+    expect(silent()).toBe(true);
+  });
+
+  it('sudah di-BOOKED panggilan lain (plugin: claimed false): tetap "booked", tetapi diam', async () => {
+    writes.setAppointmentStatus.mockResolvedValue({ id: 901, status: 1, claimed: false });
+    expect(await confirmPackageAppointment(row(), ORDER, NOW)).toBe('booked');
+    expect(await bookStaffPackageAppointment(901, ORDER, { role: 'RECEPTIONIST', userId: 'u_res' })).toBe('booked');
+    expect(silent()).toBe(true);
+  });
+
+  it('sesi awal paket (checkout): diam, karena kabarnya digabung dengan paketnya', async () => {
+    await confirmPackageAppointment(row(), ORDER, NOW, 'checkout');
+    approval.shouldHoldForApproval.mockResolvedValue(true);
+    await confirmPackageAppointment(row(), ORDER, NOW, 'checkout');
+    expect(silent()).toBe(true);
+  });
+
+  it('Janji Manual dari kuota: dibuat klinik, atas nama stafnya; disusul rekonsiliasi pun begitu', async () => {
+    await bookStaffPackageAppointment(901, ORDER, { role: 'RECEPTIONIST', userId: 'u_res' });
+    expect(push.pushNewSession.mock.calls).toEqual([[BOOKED, 'staff', { role: 'RECEPTIONIST', userId: 'u_res' }]]);
+
+    push.pushNewSession.mockClear();
+    await confirmPackageAppointment(row(), ORDER, NOW, 'staff');
+    expect(push.pushNewSession.mock.calls).toEqual([[BOOKED, 'staff', null]]);
+  });
+
+  it('keburu dibatalkan, atau plugin gagal: diam', async () => {
+    writes.setAppointmentStatus.mockRejectedValueOnce({ code: 'praktiqu_status_conflict' });
+    await confirmPackageAppointment(row(), ORDER, NOW);
+    writes.setAppointmentStatus.mockRejectedValueOnce(new Error('plugin mati'));
+    await expect(bookStaffPackageAppointment(901, ORDER)).rejects.toThrow('plugin mati');
+    expect(silent()).toBe(true);
+  });
 });
 
 describe('cancelPackageAppointment', () => {

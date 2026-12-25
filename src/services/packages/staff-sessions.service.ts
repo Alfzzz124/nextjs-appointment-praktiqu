@@ -205,7 +205,7 @@ export async function scheduleByStaff(
   // ulang). Janji PENDING yang tertinggal pada pembelian active di-BOOKED rekonsiliasi per jam.
   let outcome: 'booked' | 'skipped' | 'failed' = 'failed';
   try {
-    outcome = await bookStaffPackageAppointment(created.id, order);
+    outcome = await bookStaffPackageAppointment(created.id, order, { role: actor.role, userId: actor.id });
   } catch (err) {
     await logging.error('package: Janji Manual dari kuota tercatat tetapi gagal di-BOOKED; menunggu rekonsiliasi', err, {
       resource: 'package_purchase',
