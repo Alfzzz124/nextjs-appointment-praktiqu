@@ -26,12 +26,12 @@ import { findPatientIdsMatching } from '@/repositories/wp/patients.repo';
 import type { ServiceScope } from '@/services/service-catalog/scope';
 import { ConfirmationEmailFailedError, PurchaseViewFailedError, ResendRateLimitedError, type PackageError } from './errors';
 import { inScope } from './service';
+import { professionalNameOf } from '@/lib/professional-name';
 import { DEFAULT_TIMEZONE } from '@/lib/time';
 import { findDoctorById, type WpDoctor } from '@/repositories/wp/doctors.repo';
 import { findMappingsByIds } from '@/repositories/wp/services.repo';
 import { localDate } from '@/services/booking/booking-policy';
 import { lastSchedulableDate, purchaseLastValidDate } from './policy';
-import { professionalNameOf } from './view';
 import { mappingUsable, staffDetail, staffRows, type StaffPurchaseDetail, type StaffPurchaseRow } from './staff-view';
 import type { StaffPurchaseListQuery } from './staff-validation';
 

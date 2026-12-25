@@ -4,6 +4,7 @@
  * klinik, sisa kuota per item, refund, dan — di rincian — sesi-sesinya. Pembacaan WP dibatch per
  * halaman dan berurutan (max_user_connections kecil di produksi). Bentuknya kontrak FE.
  */
+import { professionalNameOf } from '@/lib/professional-name';
 import { DEFAULT_TIMEZONE } from '@/lib/time';
 import {
   PURCHASE_STATUS,
@@ -23,7 +24,6 @@ import { formatUsd } from '@/repositories/wp/usd-price-marker';
 import { findApprovals, findWpUserContact } from '@/services/approval/store';
 import { lastSchedulableDate, purchaseLastValidDate } from './policy';
 import { awaitingApprovalIds, keptAmounts, moneyString, purchaseCurrency, refundAmountFor } from './refund';
-import { professionalNameOf } from './view';
 
 export type StaffPurchaseItem = {
   id: string;

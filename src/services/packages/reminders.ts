@@ -6,6 +6,7 @@
  */
 import { sendEmail } from '@/lib/email';
 import { logging } from '@/lib/logging';
+import { professionalNameOf } from '@/lib/professional-name';
 import { scheduleTokenFor } from '@/lib/public/package-token';
 import { getPublicAppUrl } from '@/lib/public-url';
 import { DEFAULT_TIMEZONE } from '@/lib/time';
@@ -16,7 +17,6 @@ import { findWpUserContact } from '@/services/approval/store';
 import { formatWaktu } from '@/services/session/reminder-email';
 import { buildPackageReminderEmail } from './emails';
 import { remainingSessions } from './policy';
-import { professionalNameOf } from './view';
 
 export type ReminderDelivery = 'sent' | 'no_email' | 'failed';
 

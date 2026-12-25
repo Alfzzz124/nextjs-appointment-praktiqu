@@ -3,6 +3,7 @@
  * Tampilan satu pembelian untuk klien: dipakai jawaban checkout, status pembayaran, email
  * lunas, dan halaman tautan /paket/<token> (spec 2026-12-08 §3, §4).
  */
+import { professionalNameOf } from '@/lib/professional-name';
 import { DEFAULT_TIMEZONE } from '@/lib/time';
 import {
   PURCHASE_STATUS,
@@ -61,13 +62,6 @@ export type PurchaseView = {
   items: PurchaseItemView[];
   sessions: PurchaseSessionView[];
 };
-
-export function professionalNameOf(
-  d: { firstName: string | null; lastName: string | null; displayName: string } | null,
-): string {
-  if (!d) return '';
-  return [d.firstName, d.lastName].filter(Boolean).join(' ').trim() || d.displayName;
-}
 
 export async function purchaseView(purchase: PurchaseRow, now: Date = new Date()): Promise<PurchaseView> {
   const doctor = await findDoctorById(purchase.doctorId);
