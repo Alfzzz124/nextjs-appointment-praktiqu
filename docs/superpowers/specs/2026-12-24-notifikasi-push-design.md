@@ -56,6 +56,12 @@ meninjau.
 7. **Email yang ada sekarang tetap jalan.** Push menambah, tidak menggantikan.
 8. **Tidak ada pilihan per jenis kabar.** Notifikasi nyala atau mati untuk satu perangkat.
 9. **Super admin dan klien tidak menerima apa pun.**
+10. **"Persetujuan belum dijawab" tidak dikirim bila permintaannya baru berumur kurang dari satu
+    jam.** Untuk sesi yang kurang dari sehari lagi, pekerjaan pengingat berjalan satu menit
+    setelah pembayaran. Kabar "Pembayaran masuk" sudah menulis "menunggu persetujuan psikolog",
+    jadi kabar kedua semenit kemudian hanya mengulang. Email ke admin tetap seperti sekarang.
+11. **"Perlu refund" mengikuti daftar refund yang sudah ada**, sama dengan email dan tab Refund,
+    supaya notifikasi dan halaman yang dibukanya tidak pernah berbeda.
 
 ## 4. Di luar cakupan
 
@@ -69,7 +75,7 @@ pembatalan otomatis oleh KiviCare. Aplikasi ini tidak ikut memproses perubahan i
 ## 5. Pendekatan
 
 **Dipilih: dikirim dari backend Next.js, dipanggil di fungsi yang memproses tiap kejadian,
-memakai pustaka `web-push`.** Di titik itu backend tahu siapa pelakunya, apakah janjinya lunas,
+memakai pustaka `web-push`.** Di titik itu backend tahu siapa pelakunya, apakah uangnya masuk,
 perlu persetujuan atau tidak, dan siapa yang berhak. Email yang ada sekarang dikirim dari
 titik-titik yang sama.
 
@@ -87,9 +93,9 @@ build Next.
 
 ## 6. Kejadian dan penerimanya
 
-"Pelaku" tidak pernah menerima kabarnya sendiri (§3.1). Kolom terakhir adalah tempat memanggil
-dan tanda bahwa **hanya satu** pemanggil yang menang saat webhook, polling, dan pekerjaan
-terjadwal berebut.
+"Pelaku" tidak pernah menerima kabarnya sendiri (§3.1). Kolom terakhir adalah tempat memanggil.
+Bila di sana tertulis sebuah tanda, hanya pemanggil yang mendapat tanda itu yang mengabarkan,
+karena webhook, polling, dan pekerjaan terjadwal bisa memproses kejadian yang sama bersamaan.
 
 | # | Kejadian | Psikolog | Admin | Resepsionis | Dipanggil dari |
 |---|---|---|---|---|---|
@@ -106,13 +112,13 @@ terjadwal berebut.
 | 11 | Janji lunas dibatalkan | Janji dibatalkan | Perlu refund | Janji dibatalkan | sama dengan 10, bila `flagRefundOnCancel` menjawab `true` |
 | 12 | Uang masuk setelah janji batal | – | Perlu refund | – | `recordPaidAfterCancel`, sesudah `recordRefundNeeded` menang |
 | 13 | Jadwal dipindah | Jadwal dipindah | Jadwal dipindah | Jadwal dipindah | `rescheduleSession`, sesudah plugin menerima |
-| 14 | Persetujuan belum dijawab | – | Persetujuan belum dijawab | – | `handleApprovalReminder`, di cabang `plan.escalate` |
+| 14 | Persetujuan belum dijawab | – | Persetujuan belum dijawab | – | `handleApprovalReminder`, di cabang `plan.escalate`, bila permintaannya sudah berumur satu jam (§3.10) |
 | 15 | Paket sesi lunas | – | Pembayaran masuk | Pembayaran masuk | `applyPaidSideEffectsPackage`, bila `activatePurchase` menjawab `true` |
-| 16 | Sesi awal paket ikut terkonfirmasi | satu kabar gabungan | – | – | `confirmScheduledSessions`, sesudah perulangan |
+| 16 | Sesi awal paket ikut terkonfirmasi | satu kabar gabungan | – | – | `applyPaidSideEffectsPackage`, sesudah `confirmScheduledSessions`, hanya oleh pemenang `activatePurchase` |
 | 17 | Klien menjadwalkan sesi dari paketnya | Booking baru / Perlu persetujuan | – | – | `scheduleFromLink`, sesudah `confirmPackageAppointment` |
 | 18 | Staf membatalkan pembelian paket yang aktif | Janji dibatalkan (gabungan) | Perlu refund bila ada, selain itu Janji dibatalkan | Janji dibatalkan (gabungan) | `cancelActive` di `staff-cancel.service.ts`, sesudah `cancelActivePurchaseLocked` menang |
 | 19 | Uang masuk setelah pembelian paket batal | – | Perlu refund | – | `recordPurchasePaidAfterCancel`, sesudah `markRefundOwed` menang |
-| 20 | Tagihan sesi dibayar online | – | Pembayaran masuk | Pembayaran masuk | `applyPaidSideEffectsSession`, bila `markBillPaid` menjawab `true` |
+| 20 | Tagihan sesi dibayar online | – | Pembayaran masuk | Pembayaran masuk | `applyPaidSideEffectsSession`, bila `justPaid` (diteruskan dari `markPaid`, seperti dua jalur lain) |
 
 Rincian:
 
@@ -121,20 +127,31 @@ Rincian:
 - **Membatalkan pembelian paket (18)** melepas beberapa janji sekaligus. Yang dikabarkan adalah
   janji yang dilepas (`releaseUnusedSessions`), termasuk yang gagal dibatalkan saat itu, karena
   sapuan per jam menyelesaikannya tanpa kabar lagi. Pembelian tanpa janji terjadwal hanya
-  menghasilkan "Perlu refund" untuk admin. Pembelian yang belum lunas: diam.
+  menghasilkan "Perlu refund" untuk admin.
+- **Pembelian paket yang belum lunas dilepas** (`releaseSessions`, otomatis atau oleh staf):
+  diam, kecuali untuk janji yang sudah pernah dikabarkan. Itu janji yang ditandai lunas manual
+  (BOOKED) atau yang menunggu persetujuan. Pembatalannya dikabarkan seperti 10.
+- **Sesi awal paket (16):** webhook dan polling bisa mengonfirmasi sesi yang sama berselang-
+  seling, jadi hitungan "yang dikonfirmasi panggilan ini" bisa separuh. Pemenang
+  `activatePurchase` mengabarkan semua janji terjadwal pembelian itu, sekali.
 - **Klien membatalkan booking yang belum dibayar (10): diam.** Psikolog dan klinik belum pernah
   mendengar booking itu. Tandanya: status sebelumnya PENDING dan tidak ada catatan persetujuan.
   Staf yang membatalkan janji PENDING tetap dikabarkan, karena bisa jadi itu Janji Manual yang
   sudah diumumkan.
 - **`cancelPublicAppointment` hari ini tidak punya tombol di frontend**; klien hanya bisa
   membatalkan sesi paket (`cancelFromLink`). Tetap disambungkan, karena endpoint-nya terbuka.
+  Janji Manual yang belum lunas dan dibatalkan lewat sana ikut diam: tidak ada catatan bahwa
+  janji itu dibuat staf.
 - **Diam juga:** booking online yang baru dibuat; pelepasan otomatis booking yang tidak dibayar
   (`handleUnpaidBookingCancel`, `cancelIfStillPending`, `packages/unpaid.ts`); hari libur baru
   (`invalidatePendingForOffDay`, hanya menyentuh yang belum dibayar); jalur pemulihan
   (`completeApproval`, `finishRejection`, `settleExternal`); dan sapuan pembatalan di
   rekonsiliasi paket.
-- **Rekonsiliasi paket yang mengonfirmasi sesi** (`handlePending`) tetap mengabarkan psikolog
-  seperti 7 atau 17. Itu berarti konfirmasi pertamanya gagal dan belum pernah dikabarkan.
+- **Rekonsiliasi paket yang mengonfirmasi sesi** (`handlePending`) mengabarkan psikolog seperti
+  7 atau 17 bila asal sesinya `link` atau `staff`. Itu berarti konfirmasi pertamanya gagal dan
+  belum pernah dikabarkan. Sesi `checkout` sudah terhitung di 16.
+- **Tagihan online (20):** endpoint-nya ada, tetapi belum ada layar yang memulainya. Kabarnya
+  baru muncul bila layar itu dibuat.
 - **Layanan gratis (1, 2)** lewat jalur pembayaran yang sama dengan order Rp 0. Klinik menerima
   judul "Booking baru", bukan "Pembayaran masuk". Paket seharga 0 menerima "Paket baru".
 - **Sesi yang jam mulainya sudah lewat tidak dikabarkan**, kecuali pembayaran dan refund.
@@ -160,7 +177,10 @@ Penerima dibaca **saat mengirim**, dengan aturan akses yang sama dengan endpoint
   Calonnya `clinic_admin_id` klinik itu ditambah pemetaan dokternya, karena `listAdminClinicIds`
   jatuh ke pemetaan dokter untuk admin yang tidak memegang klinik mana pun.
 - **Resepsionis:** langganan berperan RECEPTIONIST yang `resolveClinicId()`-nya klinik itu.
-- Semua: akun WordPress-nya masih aktif (`findWpAccountStatus`), dan ia bukan pelakunya.
+- Semua: ia bukan pelakunya, dan akunnya masih aktif. Pemeriksaannya sama dengan tautan
+  persetujuan di email (`linkActor`): `findWpAccountStatus` menjawab `active`, dan untuk
+  psikolog juga status profesinya bukan INACTIVE. Menonaktifkan psikolog dari dashboard hanya
+  mengubah yang kedua.
 
 Peran yang disimpan di langganan hanya penyaring pertama. Orang yang dilepas dari klinik berhenti
 menerima kabar klinik itu saat itu juga, tanpa perlu masuk ulang.
@@ -179,9 +199,10 @@ notifikasi bisa dibaca belakangan.
 |---|---|
 | Perlu persetujuan Anda | `{waktu}` |
 | Booking baru | `{waktu}` |
-| Booking baru | `{waktu} · dibuat klinik, belum lunas` |
+| Booking baru | `{waktu} · dibuat klinik, belum lunas` (Janji Manual) |
+| Booking baru | `{waktu} · dibuat klinik` (dari kuota paket, atau sesi yang langsung terjadwal) |
 | Janji terjadwal | `{waktu} · sudah lunas` atau `{waktu} · disetujui klinik` |
-| Janji dibatalkan | `{waktu} · dibatalkan klien` atau `· dibatalkan klinik` atau `· ditolak klinik` |
+| Janji dibatalkan | `{waktu} · dibatalkan klien`, `· dibatalkan klinik`, `· ditolak klinik`, atau `· paketnya tidak dibayar` |
 | Jadwal dipindah | `{waktu lama} → {waktu baru}` |
 | 3 sesi baru | `Paling dekat {waktu}`, ditambah ` · 2 perlu persetujuan Anda` bila ada |
 | 5 janji dibatalkan | `Dibatalkan klinik. Paling dekat {waktu}` |
@@ -197,7 +218,7 @@ notifikasi bisa dibaca belakangan.
 | Perlu refund | `{waktu} · {psikolog} · dibayar setelah dibatalkan` |
 | Perlu refund | `Paket sesi · {psikolog} · dibatalkan klinik` atau `· dibayar setelah dibatalkan` |
 | Persetujuan belum dijawab | `{waktu} · {psikolog}` |
-| Janji dibatalkan | `{waktu} · {psikolog} · dibatalkan klien` (atau `psikolog`, `klinik`) |
+| Janji dibatalkan | `{waktu} · {psikolog} · dibatalkan klien` (atau `psikolog`, `klinik`), atau `· paketnya tidak dibayar` |
 | Jadwal dipindah | `{waktu lama} → {waktu baru} · {psikolog}` |
 | 5 janji dibatalkan | `{psikolog}` atau `Beberapa psikolog`; untuk admin ditambah ` · 2 perlu refund` |
 
@@ -291,9 +312,14 @@ tetap tercatat sebagai psikolog.
 - `TTL`: sampai sesi dimulai, paling lama 3 hari, paling sedikit 60 detik. Kabar pembayaran dan
   refund: 3 hari. HP yang mati lebih lama dari itu tidak menerima kabar basi.
 - `Urgency: high`, supaya sampai saat HP tidur.
-- `Topic` dan `tag` sama: `sesi-{id}`, `paket-{id}`, `tagihan-{id}`, atau `massal-{waktu}`
-  (paling banyak 32 karakter base64url). Kabar terbaru tentang janji yang sama menggantikan
-  yang lama, dan HP tetap berbunyi (`renotify`).
+- `tag` per janji (`sesi-{id}`), per pembelian paket (`paket-{id}`), per tagihan
+  (`tagihan-{id}`), atau per kejadian gabungan (`massal-{waktu}`). Kabar terbaru tentang janji
+  yang sama menggantikan yang lama, dan HP tetap berbunyi (`renotify`).
+- "Perlu refund" memakai tag sendiri (`refund-…`), supaya tidak pernah tertimpa kabar lain
+  tentang janji yang sama sebelum sempat dibaca.
+- `Topic` diturunkan dari `tag`, sehingga kabar lama yang belum terkirim juga digantikan di
+  layanan push. Batasnya 32 karakter base64url, jadi dipendekkan bila perlu (id paket 25
+  karakter).
 - Tanda tangan VAPID dipakai ulang per layanan push selama 6 jam (berlaku 12 jam). Apple meminta
   tidak dibuat ulang lebih sering dari sekali per jam.
 - **404 dan 410:** barisnya dihapus. **Lainnya** (403, 413, 429, 5xx, timeout): dicatat, barisnya
@@ -436,7 +462,8 @@ Fitur ini mati sampai env dipasang, jadi env dipasang paling akhir. Rinciannya d
 `docs/deploy/notifikasi-push-runbook.md`; tidak satu pun dijalankan sebelum pengguna setuju.
 
 1. Jalankan SQL di basis data produksi.
-2. Merge PR backend, lalu pastikan build-nya benar-benar jalan.
+2. Merge PR backend, lalu pastikan build-nya benar-benar jalan. Dari SSH, pastikan server bisa
+   menjangkau layanan push Google, Apple, dan Mozilla (belum sempat dites saat merancang).
 3. Merge PR frontend (langsung tayang).
 4. Buat kunci di komputer sendiri dengan `npx web-push generate-vapid-keys`, pasang di hPanel,
    lalu jalankan ulang aplikasinya. Kunci privat tidak pernah masuk repo atau obrolan.
@@ -447,6 +474,13 @@ alasan: semua langganan lama mati sampai pemiliknya membuka dashboard lagi.
 
 ## 15. Batas yang diketahui
 
+- Janji yang ditandai lunas manual, untuk psikolog yang tidak memakai persetujuan, tidak
+  tercatat sebagai lunas di mana pun. Bila dibatalkan, admin menerima "Janji dibatalkan", bukan
+  "Perlu refund". Email dan tab Refund hari ini berperilaku sama.
+- Booking gratis yang dibatalkan masuk daftar refund dengan nominal Rp 0, jadi notifikasinya
+  ikut berbunyi "Perlu refund". Ini kekeliruan lama di daftar refund, diperbaiki terpisah.
+- Dua orang yang membatalkan janji yang sama di detik yang sama bisa menghasilkan dua kabar.
+  Penulisan status batal tidak punya tanda pemenang, dan rancangan ini tidak mengubahnya.
 - Satu akun yang dipakai beberapa orang dihitung satu orang. Kalau salah satunya membatalkan
   janji, perangkat yang lain tidak dikabari.
 - Push tidak dijamin sampai. HP yang mati, hemat daya, atau tanpa internet bisa melewatkannya.
