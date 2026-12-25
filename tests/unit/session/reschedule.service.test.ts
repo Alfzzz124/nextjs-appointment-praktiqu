@@ -77,6 +77,9 @@ vi.mock('@/repositories/package-purchases.repo', async (orig) => ({ ...(await (o
 const doctors = vi.hoisted(() => ({ findDoctorById: vi.fn() }));
 vi.mock('@/repositories/wp/doctors.repo', async (orig) => ({ ...(await (orig as () => Promise<Record<string, unknown>>)()), ...doctors }));
 
+const push = vi.hoisted(() => ({ pushMoved: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 import { rescheduleSession } from '@/services/session/reschedule.service';
 
 // Sekarang: Selasa 20 Okt 2026 08:00 WIB. Sesi: Rabu 21 Okt 09:00–10:00 WIB.
@@ -135,6 +138,21 @@ beforeEach(() => {
     endTime: '11:00:00',
     syncOk: true,
     meetingUrl: null,
+  });
+  // Tidak pernah selesai: tes di berkas ini macet bila ada yang menunggunya. Notifikasi tidak boleh menahan jawaban.
+  push.pushMoved.mockReturnValue(new Promise(() => {}));
+});
+
+describe('rescheduleSession — kabar notifikasi', () => {
+  it('jadwal lama dan barunya dikabarkan sekali, atas nama yang memindah', async () => {
+    await move();
+    expect(push.pushMoved.mock.calls).toEqual([[MOVED, new Date('2026-10-21T02:00:00.000Z'), { role: 'CLINIC_ADMIN', wpUserId: 24 }]]);
+  });
+
+  it('plugin menolak: diam', async () => {
+    writes.rescheduleAppointment.mockRejectedValue(new WpEndpointError('taken', 409, 'praktiqu_schedule_conflict'));
+    await expect(move()).rejects.toMatchObject({ code: 'slot_taken' });
+    expect(push.pushMoved).not.toHaveBeenCalled();
   });
 });
 

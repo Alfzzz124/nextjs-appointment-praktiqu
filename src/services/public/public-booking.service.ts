@@ -51,6 +51,7 @@ import { meetingUrlsFor } from '@/services/session/meeting-url';
 
 import { PATIENT_LANGUAGES } from '@/lib/patient-language';
 import { settlePackageSessionSafe } from '@/services/packages/session-hooks';
+import { pushCancelled } from '@/services/push/events';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** The booking widget posts `HH:MM`; `HH:MM:SS` is accepted for API callers. */
@@ -681,9 +682,8 @@ export async function cancelPublicAppointment(id: number): Promise<PublicAppoint
   // Approved by the psychologist and on its way to BOOKED: a cancel now would drop the
   // payment with no refund flag. Not cancellable for the moment — the existing answer,
   // because a public endpoint never answers a new 409.
-  if (current.status === SESSION_STATUS.PENDING && isBeingConfirmed(current.status, await findApproval(id))) {
-    throw new NotCancellableError();
-  }
+  const approval = current.status === SESSION_STATUS.PENDING ? await findApproval(id) : null;
+  if (isBeingConfirmed(current.status, approval)) throw new NotCancellableError();
 
   // Through the plugin: cancelling drives the cancellation email, telemed teardown and
   // Pro's followup cancellation. It also writes status 0 — CANCELLED, not 1.
@@ -692,9 +692,11 @@ export async function cancelPublicAppointment(id: number): Promise<PublicAppoint
   // A paid booking — waiting for its psychologist or already booked: the client withdrew
   // and the money is in, so it joins the refund list for the clinic to settle (decided
   // 2026-12-07: the clinic admin decides per case, closing it with a note if not refunded).
-  await flagRefundOnCancel(id, CLIENT_CANCELLER);
+  const refundOwed = await flagRefundOnCancel(id, CLIENT_CANCELLER);
   // An unpaid booking: its payment link must stop working, or the client can still pay it.
   await closeOpenOrdersOnCancel(id);
+  // An unpaid booking nobody was told of is dropped in silence.
+  if (current.status === SESSION_STATUS.BOOKED || approval) void pushCancelled([{ row: current, refundOwed }], CLIENT_CANCELLER);
 
   const updated = await toView(id);
   if (!updated) throw new AppointmentNotFoundError();

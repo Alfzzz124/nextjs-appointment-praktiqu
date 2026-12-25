@@ -53,6 +53,8 @@ import { closeOpenOrdersOnCancel } from '@/services/payments/close-orders-on-can
 import { flagRefundOnCancel, type Canceller } from '@/services/payments/refund-on-cancel';
 import { findSessionByAppointment } from '@/repositories/package-purchases.repo';
 import { settlePackageSessionSafe } from '@/services/packages/session-hooks';
+import { pushApprovalRequested, pushCancelled, pushConfirmed, pushNewSession } from '@/services/push/events';
+import { pushConfig } from '@/services/push/vapid';
 import {
   approveAwaiting,
   completeApproval,
@@ -407,6 +409,9 @@ export async function createSession(args: CreateArgs): Promise<SessionWithRelati
   // Staf membuat sesi langsung BOOKED; klien membuatnya PENDING. syncSessionReminders
   // memutuskan dari row.status, jadi kail ini tidak perlu tahu bedanya.
   await syncSessionReminders(row);
+  if (row.status === SESSION_STATUS.BOOKED) {
+    void pushNewSession(row, isStaff ? 'staff' : 'client', { role: actor.role, wpUserId: Number(kc.wpUserId) });
+  }
 
   return toSession(row);
 }
@@ -537,6 +542,7 @@ export async function transitionSession(args: TransitionArgs): Promise<SessionWi
   const { actor, sessionId, target, reason, intent } = args;
   const kc = await resolveKcActor(actor);
   const row = await loadForActor(kc, sessionId);
+  const by = { role: actor.role, wpUserId: Number(kc.wpUserId) };
 
   const isOwningProfessional =
     actor.role === 'PROFESSIONAL' && row.professionalId === Number(kc.wpUserId);
@@ -620,7 +626,8 @@ export async function transitionSession(args: TransitionArgs): Promise<SessionWi
     // "Mark as paid" for a psychologist who approves their own bookings: the payment is
     // now known, so the booking joins their queue instead of skipping it — unless the
     // session has already started, in which case it is booked as before.
-    await holdForApproval({ row, paymentOrderId: null, actorId: actor.id });
+    const held = await holdForApproval({ row, paymentOrderId: null, actorId: actor.id });
+    if (held) void pushApprovalRequested(row, by);
     await logging.audit('session.marked_paid', {
       userId: actor.id,
       resource: 'session',
@@ -659,10 +666,15 @@ export async function transitionSession(args: TransitionArgs): Promise<SessionWi
   // A paid booking cancelled — waiting for its psychologist, approved, or never needing
   // approval: the money is in, so it joins the refund list and the clinic admin is told.
   if (target === SESSION_STATUS.CANCELLED) {
-    await flagRefundOnCancel(sessionId, { userId: actor.id, wpUserId: Number(kc.wpUserId), role: actor.role });
+    const refundOwed = await flagRefundOnCancel(sessionId, { userId: actor.id, ...by });
+    // An unpaid booking: its payment link must stop working, or the client can still pay it.
+    await closeOpenOrdersOnCancel(sessionId);
+    // A client dropping their own unpaid booking is no news: nobody was told of it. One that
+    // staff drop may be a manual booking its psychologist was told of.
+    const unheardOf = actor.role === 'CLIENT' && row.status === SESSION_STATUS.PENDING && approval === null;
+    if (!unheardOf) void pushCancelled([{ row: updated, refundOwed }], by);
   }
-  // An unpaid booking: its payment link must stop working, or the client can still pay it.
-  if (target === SESSION_STATUS.CANCELLED) await closeOpenOrdersOnCancel(sessionId);
+  if (row.status === SESSION_STATUS.PENDING && target === SESSION_STATUS.BOOKED) void pushConfirmed(updated, by, 'paid');
 
   const [session] = forActor(actor, await withApprovals([toSession(updated)]));
   return session;
@@ -826,8 +838,28 @@ async function idsBeingConfirmed(ids: number[]): Promise<Set<number>> {
   return new Set(rows.filter((r) => isBeingConfirmed(r.status, approvals.get(r.id))).map((r) => r.id));
 }
 
+/**
+ * Of `ids`, the bookings that are still PENDING or BOOKED: the ones whose cancellation is news.
+ * Read before the batch, because afterwards every one reads CANCELLED, including those that
+ * already were. Only the notification needs it, so it costs nothing while that is off and a
+ * failed read never stops the cancelling.
+ */
+async function activeBeforeCancel(ids: number[]): Promise<Map<number, SessionRow>> {
+  if (!pushConfig()) return new Map();
+  try {
+    const rows = await listSessionsByIds(ids);
+    return new Map(rows.filter((r) => canTransition(r.status, SESSION_STATUS.CANCELLED)).map((r) => [r.id, r]));
+  } catch (err) {
+    await logging.error('bulk cancel: the bookings could not be read, so nobody is notified', err, { resource: 'session' });
+    return new Map();
+  }
+}
+
 export async function bulkCancelSessions(ids: number[], by: Canceller | null = null): Promise<number> {
+  const canceller = by ?? { userId: null, wpUserId: null, role: 'SYSTEM' };
   const confirming = await idsBeingConfirmed(ids);
+  const active = await activeBeforeCancel(ids);
+  const news: { row: SessionRow; refundOwed: boolean }[] = [];
   let cancelled = 0;
   for (const id of ids) {
     // Skipped, and so not counted: the same answer as a cancel that failed.
@@ -842,14 +874,19 @@ export async function bulkCancelSessions(ids: number[], by: Canceller | null = n
     await settlePackageSessionSafe(id, 'cancelled');
     // A paid booking now has money to return. A failure here is logged, not thrown: the
     // cancellation itself already happened.
-    await flagRefundOnCancel(id, by ?? { userId: null, wpUserId: null, role: 'SYSTEM' }).catch((err) =>
-      logging.error('bulk cancel: flagging the refund failed', err, {
+    const refundOwed = await flagRefundOnCancel(id, canceller).catch(async (err) => {
+      await logging.error('bulk cancel: flagging the refund failed', err, {
         resource: 'session',
         resourceId: String(id),
-      }),
-    );
+      });
+      return false;
+    });
     await closeOpenOrdersOnCancel(id);
+    const row = active.get(id);
+    if (row) news.push({ row, refundOwed });
+    active.delete(id); // the same id twice in one request is still one booking
   }
+  if (news.length > 0) void pushCancelled(news, canceller);
   return cancelled;
 }
 

@@ -48,6 +48,9 @@ const log = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/logging', () => log);
 
+const push = vi.hoisted(() => ({ pushApprovalUnanswered: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 import { handleApprovalReminder } from '@/services/approval/reminder-handler';
 
 const HOUR = 3_600_000;
@@ -112,6 +115,35 @@ beforeEach(() => {
   decisions.notifyFinishedRejection.mockResolvedValue(undefined);
   email.sendEmail.mockResolvedValue({ ok: true });
   jobsClient.jobs.enqueue.mockResolvedValue(true);
+  // Tidak pernah selesai: tes di berkas ini macet bila ada yang menunggunya. Notifikasi tidak boleh menahan jawaban.
+  push.pushApprovalUnanswered.mockReturnValue(new Promise(() => {}));
+});
+
+describe('kabar notifikasi "persetujuan belum dijawab"', () => {
+  it('dikirim sekali, bersama email eskalasinya, juga bila adminnya tidak punya email', async () => {
+    decisions.clinicAdminContact.mockResolvedValue(null);
+    await handleApprovalReminder({ appointmentId: 7 }, at(24));
+    expect(push.pushApprovalUnanswered.mock.calls).toEqual([[row()]]);
+
+    push.pushApprovalUnanswered.mockClear();
+    store.findApproval.mockResolvedValue(record({ lastReminderAt: at(24), escalatedAt: at(24) }));
+    await handleApprovalReminder({ appointmentId: 7 }, at(48));
+    expect(push.pushApprovalUnanswered).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['semenit', 1, 0],
+    ['59 menit', 59, 0],
+    ['satu jam', 60, 1],
+  ])('sesi kurang dari sehari lagi, diminta %s yang lalu', async (_nama, minutes, times) => {
+    // Pekerjaan pertamanya berjalan semenit sesudah lunas; "Pembayaran masuk" sudah berkata "menunggu persetujuan".
+    const now = at(60);
+    store.findApproval.mockResolvedValue(record({ requestedAt: new Date(now.getTime() - minutes * 60_000) }));
+    await handleApprovalReminder({ appointmentId: 7 }, now);
+    expect(store.markEscalated).toHaveBeenCalledTimes(1);
+    expect(recipients()).toContain('admin@klinik.test');
+    expect(push.pushApprovalUnanswered).toHaveBeenCalledTimes(times);
+  });
 });
 
 describe('handleApprovalReminder', () => {

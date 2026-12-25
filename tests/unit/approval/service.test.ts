@@ -89,6 +89,9 @@ vi.mock('@/services/approval/settings', async (orig) => ({
   requiresApproval: (...a: unknown[]) => settings.requiresApproval(...a),
 }));
 
+const push = vi.hoisted(() => ({ pushConfirmed: vi.fn(), pushRejected: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 import {
   approvalViews,
   approveAwaiting,
@@ -198,6 +201,8 @@ beforeEach(() => {
   schedule.syncSessionReminders.mockResolvedValue(undefined);
   kc.resolveKcActor.mockResolvedValue({ actor: ADMIN, wpUserId: 24n, clinicId: 4n });
   settings.requiresApproval.mockResolvedValue(true);
+  // Tidak pernah selesai: tes di berkas ini macet bila ada yang menunggunya. Notifikasi tidak boleh menahan jawaban.
+  for (const f of Object.values(push)) f.mockReturnValue(new Promise(() => {}));
 });
 
 describe('holdForApproval', () => {
@@ -466,6 +471,65 @@ describe('approveAwaiting', () => {
     ).rejects.toMatchObject({ code: 'upstream_failed', status: 502 });
 
     expect(store.revertDecision).toHaveBeenCalledWith(7, 'APPROVED', 'u_psi');
+  });
+});
+
+describe('kabar notifikasi keputusan', () => {
+  const byAdmin = { actor: ADMIN as never, actorWpUserId: 24, row: row(), now: NOW };
+  const conflict = () => new WpEndpointError('no longer PENDING', 409, 'praktiqu_status_conflict');
+
+  it('disetujui: dikabarkan sekali, sesudah WordPress menerimanya', async () => {
+    await approveAwaiting({ ...byAdmin, approval: record() });
+
+    expect(push.pushConfirmed.mock.calls).toEqual([[row(), { role: 'CLINIC_ADMIN', wpUserId: 24 }, 'approved']]);
+    expect(push.pushConfirmed.mock.invocationCallOrder[0]).toBeGreaterThan(writes.setAppointmentStatus.mock.invocationCallOrder[0]);
+    expect(push.pushRejected).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['kalah klaim', () => store.claimDecision.mockResolvedValue(false)],
+    ['WordPress gagal', () => {
+      writes.setAppointmentStatus.mockRejectedValue(new Error('plugin down'));
+      sessions.findSessionById.mockResolvedValue(row({ status: SESSION_STATUS.PENDING }));
+    }],
+    ['keburu dibatalkan', () => {
+      writes.setAppointmentStatus.mockRejectedValue(conflict());
+      sessions.findSessionById.mockResolvedValue(row({ status: SESSION_STATUS.CANCELLED }));
+    }],
+  ])('tidak jadi disetujui (%s): diam', async (_nama, arrange) => {
+    arrange();
+    await expect(approveAwaiting({ ...byAdmin, approval: record() })).rejects.toThrow();
+    expect(push.pushConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('ditolak: dikabarkan sekali, sesudah statusnya tertulis, dengan uang yang harus kembali', async () => {
+    await rejectAwaiting({ actor: PSIKOLOG as never, actorWpUserId: 34, row: row(), reason: 'x', now: NOW });
+
+    expect(push.pushRejected.mock.calls).toEqual([[row(), { role: 'PROFESSIONAL', wpUserId: 34 }, true]]);
+    expect(push.pushRejected.mock.invocationCallOrder[0]).toBeGreaterThan(sessions.setSessionStatusDirect.mock.invocationCallOrder[0]);
+  });
+
+  it('sesi paket yang ditolak: tidak ada uang yang harus kembali', async () => {
+    paketHooks.isPackageAppointmentSafe.mockResolvedValueOnce(true);
+    await rejectAwaiting({ ...byAdmin, reason: 'x' });
+    expect(push.pushRejected).toHaveBeenCalledWith(row(), { role: 'CLINIC_ADMIN', wpUserId: 24 }, false);
+  });
+
+  it.each([
+    ['kalah klaim', () => store.claimDecision.mockResolvedValue(false)],
+    ['status gagal ditulis', () => sessions.setSessionStatusDirect.mockRejectedValue(new Error('db down'))],
+  ])('tidak jadi ditolak (%s): diam', async (_nama, arrange) => {
+    arrange();
+    await expect(rejectAwaiting({ ...byAdmin, reason: 'x' })).rejects.toThrow();
+    expect(push.pushRejected).not.toHaveBeenCalled();
+  });
+
+  it('jalur pemulihan diam: keputusannya sudah lama diambil', async () => {
+    await completeApproval(record({ state: 'APPROVED', decidedBy: 'u_psi' }), NOW);
+    await finishRejection(record({ state: 'REJECTED', decidedBy: 'u_psi', refundStatus: 'NEEDED' }));
+    await settleExternal(7, SESSION_STATUS.CANCELLED, NOW);
+    expect(push.pushConfirmed).not.toHaveBeenCalled();
+    expect(push.pushRejected).not.toHaveBeenCalled();
   });
 });
 

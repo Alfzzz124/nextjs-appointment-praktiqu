@@ -52,9 +52,12 @@ vi.mock('@/services/approval/store', async (orig) => ({
 }));
 
 import { SESSION_STATUS, type SessionStatus } from '@/repositories/wp/sessions.repo';
+import { SignJWT } from 'jose';
+import { NextRequest } from 'next/server';
 import {
   handleUnpaidBookingCancel,
   scheduleUnpaidBookingCancel,
+  staffActorOf,
   unpaidBookingTtlMinutes,
   UNPAID_CANCEL_HOOK,
 } from '@/services/public/unpaid-booking';
@@ -216,6 +219,28 @@ describe('scheduleUnpaidBookingCancel', () => {
 
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
+  });
+});
+
+describe('staffActorOf', () => {
+  async function bearer(role: string, expiresAt: number, secret = process.env.AUTH_SECRET ?? 'dev-secret-change-me') {
+    const jwt = await new SignJWT({ role }).setProtectedHeader({ alg: 'HS256' }).setSubject('u_1').setExpirationTime(expiresAt).sign(new TextEncoder().encode(secret));
+    return new NextRequest('http://x/api/v1/public/appointments', { headers: { authorization: `Bearer ${jwt}` } });
+  }
+  const minutes = (n: number) => Math.floor(Date.now() / 1000) + n * 60;
+
+  it.each(['SUPER_ADMIN', 'CLINIC_ADMIN', 'RECEPTIONIST', 'PROFESSIONAL'])('%s: siapa orangnya', async (role) => {
+    expect(await staffActorOf(await bearer(role, minutes(10)))).toMatchObject({ id: 'u_1', role });
+  });
+
+  it('token yang baru kedaluwarsa tetap dikenali: formulirnya bisa lama diisi', async () => {
+    expect(await staffActorOf(await bearer('RECEPTIONIST', minutes(-30)))).toMatchObject({ id: 'u_1' });
+  });
+
+  it('klien, tamu, dan token palsu: bukan staf', async () => {
+    expect(await staffActorOf(await bearer('CLIENT', minutes(10)))).toBeNull();
+    expect(await staffActorOf(new NextRequest('http://x/api/v1/public/appointments'))).toBeNull();
+    expect(await staffActorOf(await bearer('CLINIC_ADMIN', minutes(10), 'kunci-orang-lain'))).toBeNull();
   });
 });
 

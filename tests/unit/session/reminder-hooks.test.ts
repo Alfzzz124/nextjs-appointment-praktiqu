@@ -119,12 +119,16 @@ function row(over: Partial<SessionRow> = {}): SessionRow {
   };
 }
 
+const push = vi.hoisted(() => ({ pushNewSession: vi.fn(), pushConfirmed: vi.fn(), pushCancelled: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 // SUPER_ADMIN lolos assertCanRead tanpa pemeriksaan cakupan, dan lolos gerbang
 // "Not authorized to approve" — jadi test ini menguji kailnya, bukan RBAC-nya.
 const ACTOR = { id: 'wpu_1', role: 'SUPER_ADMIN', practiceId: null };
 
 beforeEach(() => {
   schedule.syncSessionReminders.mockClear();
+  for (const f of Object.values(push)) f.mockReset();
   repo.findSessionById.mockReset();
   writes.setAppointmentStatus.mockClear();
   writes.createAppointment.mockReset();
@@ -183,6 +187,27 @@ describe('kail di createSession', () => {
   // createAppointment, logging.audit, lalu findSessionById untuk baca ulang pasca-insert.
   // Aktor staf (SUPER_ADMIN) supaya sesinya keluar BOOKED, bukan PENDING — lihat
   // `status = args.forceBooked || isStaff ? BOOKED : PENDING` di session.service.ts.
+  it.each([
+    ['staf: langsung terjadwal, psikolognya dikabari', ACTOR, 1n, SESSION_STATUS.BOOKED, 1],
+    ['klien: masih menunggu, belum dikabarkan', { id: 'wpu_522', role: 'CLIENT', practiceId: null }, 522n, SESSION_STATUS.PENDING, 0],
+  ])('kabar notifikasi — %s', async (_nama, actor, wpUserId, status, times) => {
+    kcActor.resolveKcActor.mockResolvedValue({ actor, wpUserId, clinicId: 1n });
+    patients.findPatientById.mockResolvedValue({ id: 522n, status: CLIENT_STATUS.ACTIVE });
+    doctors.findDoctorById.mockResolvedValue({ id: 119n, status: PROFESSIONAL_STATUS.ACTIVE });
+    services.listServicesForDoctor.mockResolvedValue([{ serviceId: 3n, durationMinutes: 60, isActive: true }]);
+    writes.createAppointment.mockResolvedValue({ id: 42 });
+    repo.findSessionById.mockResolvedValue(row({ id: 42, status }));
+
+    const { createSession } = await import('@/services/session/session.service');
+    await createSession({
+      actor: actor as never,
+      input: { clientId: 522, professionalId: 119, serviceId: 3, clinicId: 1, slotDate: '2026-09-10', startTime: '09:30:00' },
+    });
+
+    expect(push.pushNewSession).toHaveBeenCalledTimes(times);
+    if (times) expect(push.pushNewSession).toHaveBeenCalledWith(row({ id: 42 }), 'staff', { role: 'SUPER_ADMIN', wpUserId: 1 });
+  });
+
   it('menyerahkan baris hasil baca ulang pasca-insert, dipanggil tepat sekali', async () => {
     patients.findPatientById.mockResolvedValueOnce({
       id: 522n,

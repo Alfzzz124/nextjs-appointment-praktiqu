@@ -41,9 +41,12 @@ vi.mock('@/services/public/booking-written-lookup', () => ({
 }));
 
 vi.mock('@/services/public/unpaid-booking', () => ({
-  isStaffRequest: vi.fn(async () => false),
+  staffActorOf: vi.fn(async () => null),
   scheduleUnpaidBookingCancel: vi.fn(async () => {}),
 }));
+
+const push = vi.hoisted(() => ({ pushManualBooking: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
 
 import { POST } from '@/app/api/v1/public/appointments/route';
 import * as booking from '@/services/public/public-booking.service';
@@ -77,7 +80,34 @@ beforeEach(() => {
   vi.clearAllMocks();
   (booking.createPublicAppointment as any).mockResolvedValue(APPT);
   (idem.claimIdempotencyKey as any).mockResolvedValue({ kind: 'claimed' });
-  (unpaid.isStaffRequest as any).mockResolvedValue(false);
+  (unpaid.staffActorOf as any).mockResolvedValue(null);
+});
+
+describe('sesudah booking tertulis', () => {
+  it('booking tamu: pelepasan otomatisnya dijadwalkan, psikolog belum dikabari', async () => {
+    expect((await POST(req())).status).toBe(201);
+    await settle();
+    expect(unpaid.scheduleUnpaidBookingCancel).toHaveBeenCalledWith(99);
+    expect(push.pushManualBooking).not.toHaveBeenCalled();
+  });
+
+  it('Janji Manual: psikolognya dikabari, tidak ada pelepasan otomatis', async () => {
+    (unpaid.staffActorOf as any).mockResolvedValue({ id: 'u_resepsionis', role: 'RECEPTIONIST', practiceId: null });
+    expect((await POST(req())).status).toBe(201);
+    await settle();
+    expect(push.pushManualBooking.mock.calls).toEqual([[99, { role: 'RECEPTIONIST', userId: 'u_resepsionis' }]]);
+    expect(unpaid.scheduleUnpaidBookingCancel).not.toHaveBeenCalled();
+  });
+
+  it('booking yang gagal ditulis tidak dikabarkan', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    (unpaid.staffActorOf as any).mockResolvedValue({ id: 'u_resepsionis', role: 'RECEPTIONIST', practiceId: null });
+    (booking.createPublicAppointment as any).mockRejectedValue(new Error('plugin down'));
+    expect((await POST(req())).status).toBe(500);
+    await settle();
+    expect(push.pushManualBooking).not.toHaveBeenCalled();
+    logged.mockRestore();
+  });
 });
 
 describe('a failure after the appointment was written', () => {

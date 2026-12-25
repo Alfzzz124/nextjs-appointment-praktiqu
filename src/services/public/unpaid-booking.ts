@@ -87,7 +87,7 @@ export function unpaidCancelArgs(appointmentId: number): { appointmentId: number
 }
 
 /**
- * Was this booking made by a member of staff, rather than by the guest themself?
+ * The member of staff who made this booking, or null when the guest made it themself.
  *
  * The Laravel FE's "Appointment Manual" (ManualAppointmentController::store) books
  * through this same public endpoint: staff help a client who cannot book alone, and
@@ -113,9 +113,9 @@ export function unpaidCancelArgs(appointmentId: number): { appointmentId: number
  * account. The most a stolen token buys here is a booking that holds its slot until
  * someone cancels it, which is how every booking behaved before this job existed.
  */
-export async function isStaffRequest(req: NextRequest): Promise<boolean> {
+export async function staffActorOf(req: NextRequest): Promise<Actor | null> {
   const actor = await optionalActor(req, { expiredGraceSeconds: JWT_CONFIG.refreshTtlSeconds });
-  return actor !== null && STAFF_ROLES.includes(actor.role);
+  return actor !== null && STAFF_ROLES.includes(actor.role) ? actor : null;
 }
 
 /**

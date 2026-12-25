@@ -21,6 +21,7 @@ import { SESSION_STATUS, findSessionById, toKcStatus, type SessionRow } from '@/
 import { resolveKcActor } from '@/services/billing/kc-actor';
 import { mail, mailFacts } from '@/services/approval/service';
 import { packageLastValidDate } from '@/services/packages/session-hooks';
+import { pushMoved } from '@/services/push/events';
 import { formatWaktu } from './reminder-email';
 import { sessionStartsAtUtc, syncSessionReminders } from './reminder-schedule';
 import { buildClientRescheduledEmail, buildProfessionalRescheduledEmail } from './reschedule-email';
@@ -142,6 +143,7 @@ export async function rescheduleSession(args: RescheduleArgs): Promise<SessionWi
     throw new SessionServiceError('readback_failed', 'Session was moved but could not be read back', 502);
   }
   await syncSessionReminders(fresh);
+  void pushMoved(fresh, previousStartsAtUtc, { role: actor.role, wpUserId: Number(kc.wpUserId) });
   await notifyMoved(fresh, previousStartsAtUtc, reason, moved.meetingUrl);
 
   await logging.audit('session.rescheduled', {

@@ -33,6 +33,7 @@ import {
 } from '@/repositories/wp/sessions.repo';
 import { resolveKcActor } from '@/services/billing/kc-actor';
 import { isPackageAppointmentSafe, settlePackageSessionSafe } from '@/services/packages/session-hooks';
+import { pushConfirmed, pushRejected } from '@/services/push/events';
 import type { BuiltEmail } from '@/services/session/reminder-email';
 import { findPatientLanguage } from '@/repositories/wp/patient-language.repo';
 import { sessionStartsAtUtc, syncSessionReminders } from '@/services/session/reminder-schedule';
@@ -570,6 +571,7 @@ export async function approveAwaiting(input: DecideInput & { approval: store.App
   }
   if (outcome === 'booked') await afterBooked(row.id);
   await auditDecision(input, 'APPROVED', null);
+  if (outcome === 'booked') void pushConfirmed(row, { role: actor.role, wpUserId: input.actorWpUserId }, 'approved');
 }
 
 /**
@@ -609,6 +611,7 @@ export async function rejectAwaiting(input: DecideInput & { reason: string }): P
   await jobs.cancel({ hook: APPROVAL_REMINDER_HOOK, args: approvalReminderArgs(row.id) });
   if (paket) await settlePackageSessionSafe(row.id, 'rejected', now);
   await auditDecision(input, 'REJECTED', reason);
+  void pushRejected(row, { role: actor.role, wpUserId: input.actorWpUserId }, !paket);
   await mailRejection(row, paket);
 }
 

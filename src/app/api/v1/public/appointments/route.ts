@@ -32,7 +32,8 @@ import {
 import { findWrittenPublicAppointment } from '@/services/public/booking-written-lookup';
 import { isTransientBackendFailure, TRANSIENT_RETRY_AFTER_SECONDS } from '@/lib/transient-failure';
 import { withRetry } from '@/lib/retry';
-import { isStaffRequest, scheduleUnpaidBookingCancel } from '@/services/public/unpaid-booking';
+import { scheduleUnpaidBookingCancel, staffActorOf } from '@/services/public/unpaid-booking';
+import { pushManualBooking } from '@/services/push/events';
 
 export const dynamic = 'force-dynamic';
 
@@ -291,8 +292,11 @@ export async function POST(req: NextRequest) {
   // it. The app runs as a long-lived Node server, so the promise completes after the
   // response; both calls catch and log their own failures.
   void (async () => {
-    if (!(await isStaffRequest(req))) await scheduleUnpaidBookingCancel(appointment.id);
-  })().catch((err) => console.error('[public/appointments] unpaid-release scheduling failed', err));
+    const staff = await staffActorOf(req);
+    // The psychologist hears of a staff booking now; of a guest's once it is paid.
+    if (staff) await pushManualBooking(appointment.id, { role: staff.role, userId: staff.id });
+    else await scheduleUnpaidBookingCancel(appointment.id);
+  })().catch((err) => console.error('[public/appointments] follow-up after the booking failed', err));
   return NextResponse.json({ data: appointment }, { status: 201 });
 }
 

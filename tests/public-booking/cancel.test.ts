@@ -58,6 +58,9 @@ vi.mock('@/services/approval/service', async (orig) => ({
   publicApprovalView: (...a: unknown[]) => approval.publicApprovalView(...a),
 }));
 
+const push = vi.hoisted(() => ({ pushCancelled: vi.fn() }));
+vi.mock('@/services/push/events', () => push);
+
 import { findSessionById, SESSION_STATUS } from '@/repositories/wp/sessions.repo';
 import { findServiceById, listServicesForDoctor } from '@/repositories/wp/services.repo';
 import { cancelAppointment } from '@/repositories/wp/appointments.write';
@@ -77,6 +80,8 @@ beforeEach(() => {
   refund.flagRefundOnCancel.mockReset().mockResolvedValue(false);
   approval.publicApprovalView.mockReset().mockResolvedValue(null);
   approval.findApproval.mockReset().mockResolvedValue(null);
+  // Tidak pernah selesai: tes di berkas ini macet bila ada yang menunggunya. Notifikasi tidak boleh menahan jawaban.
+  push.pushCancelled.mockReset().mockReturnValue(new Promise(() => {}));
 });
 
 const APPOINTMENT = 5150;
@@ -265,6 +270,38 @@ describe('cancelPublicAppointment', () => {
       .mockResolvedValueOnce(row(SESSION_STATUS.CANCELLED));
 
     expect((await cancelPublicAppointment(APPOINTMENT)).status).toBe('CANCELLED');
+  });
+});
+
+describe('kabar notifikasi pembatalan oleh klien', () => {
+  const cancelFrom = async (status: string) => {
+    vi.mocked(findSessionById).mockResolvedValueOnce(row(status)).mockResolvedValue(row(SESSION_STATUS.CANCELLED));
+    await cancelPublicAppointment(APPOINTMENT);
+  };
+  const CLIENT = expect.objectContaining({ role: 'CLIENT' });
+
+  it('booking yang belum dibayar: diam, belum ada yang pernah mendengarnya', async () => {
+    await cancelFrom(SESSION_STATUS.PENDING);
+    expect(push.pushCancelled).not.toHaveBeenCalled();
+  });
+
+  it('booking yang sudah terjadwal: dikabarkan, dengan jawaban apakah uangnya harus kembali', async () => {
+    refund.flagRefundOnCancel.mockResolvedValue(true);
+    await cancelFrom(SESSION_STATUS.BOOKED);
+    expect(push.pushCancelled.mock.calls).toEqual([[[{ row: row(SESSION_STATUS.BOOKED), refundOwed: true }], CLIENT]]);
+  });
+
+  it('booking yang menunggu persetujuan: dikabarkan', async () => {
+    approval.findApproval.mockResolvedValue({ appointmentId: APPOINTMENT, state: 'AWAITING' });
+    await cancelFrom(SESSION_STATUS.PENDING);
+    expect(push.pushCancelled.mock.calls).toEqual([[[{ row: row(SESSION_STATUS.PENDING), refundOwed: false }], CLIENT]]);
+  });
+
+  it('WordPress menolak: diam', async () => {
+    vi.mocked(cancelAppointment).mockRejectedValueOnce(new Error('plugin down'));
+    vi.mocked(findSessionById).mockResolvedValue(row(SESSION_STATUS.BOOKED));
+    await expect(cancelPublicAppointment(APPOINTMENT)).rejects.toThrow('plugin down');
+    expect(push.pushCancelled).not.toHaveBeenCalled();
   });
 });
 

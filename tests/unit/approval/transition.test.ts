@@ -85,6 +85,13 @@ vi.mock('@/services/approval/service', async (orig) => ({
   withApprovals: (...a: unknown[]) => views.withApprovals(...a),
 }));
 
+const push = vi.hoisted(() => ({
+  pushApprovalRequested: vi.fn(), pushConfirmed: vi.fn(), pushCancelled: vi.fn(), pushNewSession: vi.fn(),
+}));
+vi.mock('@/services/push/events', () => push);
+const vapid = vi.hoisted(() => ({ pushConfig: vi.fn() }));
+vi.mock('@/services/push/vapid', () => vapid);
+
 import {
   bulkCancelSessions,
   getSession,
@@ -141,6 +148,7 @@ const PSIKOLOG = { id: 'u_psi', role: 'PROFESSIONAL', practiceId: null };
 const ADMIN = { id: 'u_admin', role: 'CLINIC_ADMIN', practiceId: null };
 const RESEPSIONIS = { id: 'u_resepsionis', role: 'RECEPTIONIST', practiceId: null };
 const KLIEN = { id: 'u_klien', role: 'CLIENT', practiceId: null };
+const BY_ADMIN = { userId: 'u_admin', wpUserId: 24, role: 'CLINIC_ADMIN' };
 
 function actAs(actor: { id: string; role: string }, wpUserId: bigint) {
   kcActor.resolveKcActor.mockResolvedValue({ actor, wpUserId, clinicId: 1n });
@@ -169,6 +177,152 @@ beforeEach(() => {
     rows.map((r) => ({ ...r, approval: null })),
   );
   actAs(PSIKOLOG, 119n);
+  vapid.pushConfig.mockReturnValue({ publicKey: 'pub', privateKey: 'priv', subject: 'https://contoh.test' });
+  // Tidak pernah selesai: tes di berkas ini macet bila ada yang menunggunya. Notifikasi tidak boleh menahan jawaban.
+  for (const f of Object.values(push)) f.mockReturnValue(new Promise(() => {}));
+});
+
+describe('kabar notifikasi dari perubahan status', () => {
+  const go = (actor: { id: string; role: string }, wpUserId: bigint, target: string) => {
+    actAs(actor, wpUserId);
+    return transitionSession({ actor: actor as never, sessionId: 7, target: target as never });
+  };
+  /** Baris sebelum ditulis, lalu baris hasil baca ulang. */
+  const goesFrom = (from: string, to: string) => {
+    repo.findSessionById.mockReset().mockResolvedValueOnce(row({ status: from as never })).mockResolvedValue(row({ status: to as never }));
+  };
+  const silent = () => Object.values(push).every((f) => f.mock.calls.length === 0);
+
+  it('ditandai lunas: psikolognya dikabari janjinya terjadwal', async () => {
+    goesFrom(SESSION_STATUS.PENDING, SESSION_STATUS.BOOKED);
+    await go(ADMIN, 24n, SESSION_STATUS.BOOKED);
+    expect(push.pushConfirmed.mock.calls).toEqual([
+      [row({ status: SESSION_STATUS.BOOKED }), { role: 'CLINIC_ADMIN', wpUserId: 24 }, 'paid'],
+    ]);
+    expect(push.pushCancelled).not.toHaveBeenCalled();
+  });
+
+  it('ditandai lunas untuk psikolog yang memakai persetujuan: kabarnya permintaan persetujuan, sekali', async () => {
+    settings.requiresApproval.mockResolvedValue(true);
+    await go(ADMIN, 24n, SESSION_STATUS.BOOKED);
+    expect(push.pushApprovalRequested.mock.calls).toEqual([[row(), { role: 'CLINIC_ADMIN', wpUserId: 24 }]]);
+    expect(push.pushConfirmed).not.toHaveBeenCalled();
+
+    push.pushApprovalRequested.mockClear();
+    approval.holdForApproval.mockResolvedValue(false); // permintaan lain lebih dulu memasukkannya ke antrean
+    await go(ADMIN, 24n, SESSION_STATUS.BOOKED);
+    expect(silent()).toBe(true);
+  });
+
+  it('dibatalkan: dikabarkan dengan jawaban apakah uangnya harus kembali', async () => {
+    goesFrom(SESSION_STATUS.BOOKED, SESSION_STATUS.CANCELLED);
+    await go(PSIKOLOG, 119n, SESSION_STATUS.CANCELLED);
+    expect(push.pushCancelled.mock.calls).toEqual([
+      [[{ row: row({ status: SESSION_STATUS.CANCELLED }), refundOwed: true }], { role: 'PROFESSIONAL', wpUserId: 119 }],
+    ]);
+
+    push.pushCancelled.mockClear();
+    refund.flagRefundOnCancel.mockResolvedValue(false);
+    goesFrom(SESSION_STATUS.PENDING, SESSION_STATUS.CANCELLED); // staf membatalkan yang belum lunas: bisa jadi Janji Manual
+    await go(RESEPSIONIS, 21n, SESSION_STATUS.CANCELLED);
+    expect(push.pushCancelled.mock.calls).toEqual([
+      [[{ row: row({ status: SESSION_STATUS.CANCELLED }), refundOwed: false }], { role: 'RECEPTIONIST', wpUserId: 21 }],
+    ]);
+  });
+
+  it('klien membatalkan booking yang belum dibayar: diam, karena belum ada yang mendengarnya', async () => {
+    refund.flagRefundOnCancel.mockResolvedValue(false);
+    goesFrom(SESSION_STATUS.PENDING, SESSION_STATUS.CANCELLED);
+    await go(KLIEN, 522n, SESSION_STATUS.CANCELLED);
+    expect(silent()).toBe(true);
+  });
+
+  it.each([
+    ['yang sudah terjadwal', SESSION_STATUS.BOOKED, null],
+    ['yang menunggu persetujuan', SESSION_STATUS.PENDING, record()],
+  ])('klien membatalkan booking %s: dikabarkan', async (_nama, from, held) => {
+    approvalStore.findApproval.mockResolvedValue(held);
+    goesFrom(from, SESSION_STATUS.CANCELLED);
+    await go(KLIEN, 522n, SESSION_STATUS.CANCELLED);
+    expect(push.pushCancelled).toHaveBeenCalledTimes(1);
+    expect(push.pushCancelled.mock.calls[0][1]).toEqual({ role: 'CLIENT', wpUserId: 522 });
+  });
+
+  it('klien datang (check-in): diam', async () => {
+    goesFrom(SESSION_STATUS.BOOKED, SESSION_STATUS.CHECK_IN);
+    await go(PSIKOLOG, 119n, SESSION_STATUS.CHECK_IN);
+    expect(silent()).toBe(true);
+  });
+
+  it('WordPress menolak perubahannya: diam', async () => {
+    goesFrom(SESSION_STATUS.BOOKED, SESSION_STATUS.CANCELLED);
+    writes.setAppointmentStatus.mockRejectedValueOnce(new Error('plugin down'));
+    await expect(go(PSIKOLOG, 119n, SESSION_STATUS.CANCELLED)).rejects.toThrow('plugin down');
+    expect(silent()).toBe(true);
+  });
+
+  it('hari libur baru membatalkan booking yang belum dibayar: diam', async () => {
+    repo.listSessions.mockResolvedValue({ items: [row({ id: 8 })], total: 1 });
+    await invalidatePendingForOffDay(119, '2099-09-10');
+    expect(silent()).toBe(true);
+  });
+});
+
+describe('kabar notifikasi dari pembatalan massal', () => {
+  it('satu kabar untuk semuanya, hanya janji yang tadinya aktif dan benar-benar batal', async () => {
+    repo.listSessionsByIds.mockResolvedValue([
+      row({ id: 7, status: SESSION_STATUS.BOOKED }),
+      row({ id: 8, status: SESSION_STATUS.PENDING }),
+      row({ id: 9, status: SESSION_STATUS.BOOKED }), // gagal dibatalkan
+      row({ id: 10, status: SESSION_STATUS.CANCELLED }), // sudah batal sebelumnya
+      row({ id: 11, status: SESSION_STATUS.CHECK_OUT }), // sudah selesai
+    ]);
+    writes.cancelAppointment.mockImplementation(async (id: number) => {
+      if (id === 9) throw new Error('plugin');
+      return {};
+    });
+    refund.flagRefundOnCancel.mockImplementation(async (id: number) => id === 7);
+
+    // Id yang sama dua kali tetap satu janji.
+    expect(await bulkCancelSessions([7, 8, 9, 10, 11, 8], BY_ADMIN)).toBe(5);
+
+    expect(push.pushCancelled.mock.calls).toEqual([
+      [
+        [
+          { row: row({ id: 7, status: SESSION_STATUS.BOOKED }), refundOwed: true },
+          { row: row({ id: 8, status: SESSION_STATUS.PENDING }), refundOwed: false },
+        ],
+        BY_ADMIN,
+      ],
+    ]);
+  });
+
+  it('dibaca sebelum dibatalkan; sesudahnya semua sama-sama CANCELLED', async () => {
+    repo.listSessionsByIds.mockResolvedValue([row({ id: 7, status: SESSION_STATUS.BOOKED })]);
+    await bulkCancelSessions([7], BY_ADMIN);
+    expect(repo.listSessionsByIds.mock.invocationCallOrder[0]).toBeLessThan(writes.cancelAppointment.mock.invocationCallOrder[0]);
+  });
+
+  it('menandai refund gagal: janjinya tetap dikabarkan batal', async () => {
+    repo.listSessionsByIds.mockResolvedValue([row({ id: 7, status: SESSION_STATUS.BOOKED })]);
+    refund.flagRefundOnCancel.mockRejectedValue(new Error('db'));
+    await bulkCancelSessions([7], BY_ADMIN);
+    expect(push.pushCancelled.mock.calls[0][0]).toEqual([{ row: row({ id: 7, status: SESSION_STATUS.BOOKED }), refundOwed: false }]);
+  });
+
+  it('barisnya gagal dibaca: tetap dibatalkan, tanpa kabar, dan dicatat', async () => {
+    repo.listSessionsByIds.mockRejectedValue(new Error('basis data sibuk'));
+    expect(await bulkCancelSessions([7], BY_ADMIN)).toBe(1);
+    expect(push.pushCancelled).not.toHaveBeenCalled();
+    expect(log.logging.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifikasi belum dipasang: tidak ada bacaan tambahan', async () => {
+    vapid.pushConfig.mockReturnValue(null);
+    expect(await bulkCancelSessions([7], BY_ADMIN)).toBe(1);
+    expect(repo.listSessionsByIds).not.toHaveBeenCalled();
+    expect(push.pushCancelled).not.toHaveBeenCalled();
+  });
 });
 
 describe('an AWAITING booking', () => {
@@ -438,8 +592,6 @@ describe('cancelling closes the open payment orders', () => {
     expect(closeOrders.closeOpenOrdersOnCancel.mock.calls).toEqual([[7], [9]]);
   });
 });
-
-const BY_ADMIN = { userId: 'u_admin', wpUserId: 24, role: 'CLINIC_ADMIN' };
 
 describe('bulkCancelSessions', () => {
   it('skips a booking that is approved and still being confirmed, and counts it as not cancelled', async () => {
