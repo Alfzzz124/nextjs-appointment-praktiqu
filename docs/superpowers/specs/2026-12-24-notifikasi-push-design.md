@@ -317,9 +317,10 @@ tetap tercatat sebagai psikolog.
   yang sama menggantikan yang lama, dan HP tetap berbunyi (`renotify`).
 - "Perlu refund" memakai tag sendiri (`refund-…`), supaya tidak pernah tertimpa kabar lain
   tentang janji yang sama sebelum sempat dibaca.
-- `Topic` diturunkan dari `tag`, sehingga kabar lama yang belum terkirim juga digantikan di
-  layanan push. Batasnya 32 karakter base64url, jadi dipendekkan bila perlu (id paket 25
-  karakter).
+- Header `Topic` **tidak** dipakai. Google hanya menyimpan empat kabar ber-`Topic` untuk perangkat
+  yang sedang offline dan membuang sisanya tanpa aturan ([dokumentasi FCM][fcm-topic]), jadi HP
+  yang mati semalaman bisa kehilangan kabar. Akibatnya HP yang baru menyala bisa berbunyi dua kali
+  untuk janji yang sama; di layarnya tetap satu, karena `tag`-nya sama.
 - Tanda tangan VAPID dipakai ulang per layanan push selama 6 jam (berlaku 12 jam). Apple meminta
   tidak dibuat ulang lebih sering dari sekali per jam.
 - **404 dan 410:** barisnya dihapus. **Lainnya** (403, 413, 429, 5xx, timeout): dicatat, barisnya
@@ -327,6 +328,8 @@ tetap tercatat sebagai psikolog.
 - Catatan: satu baris `logging.activity('push.sent')` per kejadian yang punya penerima, berisi
   jenis kejadian dan jumlah terkirim/kedaluwarsa/gagal. Kegagalan `logging.warn` dengan host dan
   status, tanpa endpoint lengkap.
+
+[fcm-topic]: https://firebase.google.com/docs/cloud-messaging/customize-messages/collapsible-message-types
 
 **Env:** `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, dan `VAPID_SUBJECT` (opsional; bawaannya
 `getPublicAppUrl()`, harus `https:` atau `mailto:`). Kunci yang tidak sah dicatat sekali lalu
@@ -439,7 +442,7 @@ terpasang tidak punya bilah alamat. `CATATAN-PWA.md` diperbarui.
 - Endpoint: 403 per peran, host palsu (`fcm.googleapis.com.evil.example`,
   `https://evil.example/#fcm.googleapis.com`), pindah akun, batas 10 perangkat, menghapus milik
   orang lain, env kosong.
-- Pengiriman: 404/410 menghapus, 500 dan timeout tidak, TTL, `Topic`, tanda tangan dipakai ulang.
+- Pengiriman: 404/410 menghapus, 500 dan timeout tidak, TTL, tanda tangan dipakai ulang.
 - Setiap titik §6: siapa yang dikabari, siapa yang tidak, dan pemanggil kedua diam.
 - **Pengirim yang melempar tidak menggagalkan** pembayaran, pembatalan, pindah jadwal, dan
   persetujuan.
