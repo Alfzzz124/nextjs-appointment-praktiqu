@@ -81,8 +81,12 @@ PHP
 
 ## 3. Frontend
 
-Merge PR `feat/notifikasi-push` di `raakanaka/laravel-praktiqu`. Langsung tayang. Kartu Notifikasi belum muncul di Settings,
-karena kuncinya belum dipasang.
+1. Merge PR `feat/notifikasi-push` di `raakanaka/laravel-praktiqu`. Langsung tayang. Kartu Notifikasi belum muncul di
+   Settings, karena kuncinya belum dipasang.
+2. **Sebelum lanjut ke langkah 4**, buka `https://appointment.praktiqu.com/sw.js` di browser dan cari `const VERSI`.
+   Isinya harus `pq-v4`. Kalau masih `pq-v3`, yang disajikan versi lama: tunggu, atau kosongkan cache Cloudflare untuk
+   alamat itu. Versi lama tidak bisa menampilkan notifikasi, dan iPhone mencabut izin aplikasi yang menerima notifikasi
+   tanpa menampilkannya.
 
 ## 4. Kunci
 
@@ -143,7 +147,7 @@ FROM log_entries WHERE resource = 'push' AND level IN ('WARN', 'ERROR') ORDER BY
 
 | Yang terlihat | Artinya |
 |---|---|
-| Kartu tidak muncul di Settings | Kunci belum terpasang atau tidak sah (cari `push: env tidak sah`), atau halamannya dibuka kurang dari satu jam setelah env diubah. |
+| Kartu tidak muncul di Settings | Kunci belum terpasang atau tidak sah (cari `push: env tidak sah`), atau yang masuk super admin: kartunya memang tidak ada untuknya. |
 | `status: 403` | Kunci di server bukan kunci yang dipakai saat perangkat itu mendaftar. |
 | `status: null` | Server tidak bisa menjangkau layanan push, atau jawabannya lebih dari 10 detik. |
 | Tidak ada baris sama sekali | Tidak ada penerima yang menyalakannya, atau penerimanya adalah pelakunya sendiri. |
@@ -151,10 +155,11 @@ FROM log_entries WHERE resource = 'push' AND level IN ('WARN', 'ERROR') ORDER BY
 ## Mematikan
 
 Kosongkan `VAPID_PRIVATE_KEY` di hPanel, lalu deploy ulang. Pengiriman langsung berhenti; booking dan pembayaran tidak
-terpengaruh. Perangkat yang sudah terdaftar tetap tersimpan dan aktif lagi begitu kunci yang **sama** dipasang kembali.
+terpengaruh. Kartunya hilang dari Settings paling lama satu jam kemudian. Perangkat yang sudah terdaftar tetap tersimpan dan
+aktif lagi begitu kunci yang **sama** dipasang kembali.
 
-**Jangan mengganti kunci tanpa alasan.** Langganan lama terikat pada kunci lama. Perangkat baru menerima kabar lagi setelah
-pemiliknya membuka dashboard.
+**Jangan mengganti kunci tanpa alasan.** Langganan lama terikat pada kunci lama. Perangkatnya baru menerima kabar lagi
+setelah pemiliknya masuk ke dashboard di sana.
 
 Membatalkan seluruhnya: revert PR frontend, lalu PR backend, lalu `DROP TABLE push_subscriptions`. Tabel itu tidak ditunjuk
 tabel lain.
