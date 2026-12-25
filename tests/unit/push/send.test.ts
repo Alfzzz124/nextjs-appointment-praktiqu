@@ -57,6 +57,8 @@ function request() {
   return {
     endpoint: r.endpoint,
     headers: r.headers as Record<string, string | number>,
+    // Tidak ada di definisi tipenya, tetapi inilah yang diteruskan pustakanya ke https.request.
+    agent: (r as unknown as { agent?: { options: object } }).agent,
     size: body.length,
     json: JSON.parse(ece.decrypt(body, { version: 'aes128gcm', privateKey: phone, authSecret: PHONE_AUTH }).toString('utf8')),
   };
@@ -92,6 +94,13 @@ describe('sendToDevice', () => {
     expect(log.logging.warn).not.toHaveBeenCalled();
   });
 
+  // Bawaan Node 250 ms. Server Apple lebih jauh dari itu, jadi semua alamatnya dianggap mati dan iPhone
+  // tidak pernah menerima kabar: 11 dari 12 percobaan gagal (diukur dari komputer pengembang 2026-12-25).
+  it('tiap alamat layanan push diberi 3 detik untuk tersambung', async () => {
+    await sendToDevice(CFG, device(), MESSAGE);
+    expect(request().agent?.options).toMatchObject({ autoSelectFamilyAttemptTimeout: 3000 });
+  });
+
   it('nama psikolog dan klinik sepanjang apa pun tetap di bawah batas 4 KB', async () => {
     const { toClinic, withClinicName } = await import('@/services/push/messages');
     const text = withClinicName(toClinic.refund('Jumat, 25 Des · 10:00 WIB', '👩🏽‍⚕️'.repeat(200), { kind: 'cancelled', by: 'psikolog' }), '🏥'.repeat(200));
@@ -118,6 +127,8 @@ describe('sendToDevice', () => {
     ['429', httpError(429), { status: 429 }],
     ['500', httpError(500), { status: 500 }],
     ['jaringan putus', new Error('getaddrinfo ENOTFOUND web.push.apple.com'), { status: null, detail: 'getaddrinfo ENOTFOUND web.push.apple.com' }],
+    // Bentuk galat Node bila semua alamat gagal: pesannya kosong, sebabnya hanya ada di kodenya.
+    ['semua alamat gagal', Object.assign(new Error(''), { name: 'AggregateError', code: 'ETIMEDOUT' }), { status: null, detail: 'ETIMEDOUT' }],
   ])('%s: dicatat dengan host dan sebabnya, barisnya dibiarkan', async (_nama, err, expected) => {
     push.sendNotification.mockRejectedValue(err);
     expect(await sendToDevice(CFG, device(), MESSAGE)).toBe('failed');

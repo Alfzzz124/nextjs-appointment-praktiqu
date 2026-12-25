@@ -4,6 +4,7 @@
  *
  * Tidak ada yang melempar dari sini, dan tidak ada yang dikirim ulang. Email tetap jalur utamanya.
  */
+import https from 'node:https';
 import webpush from 'web-push';
 import { logging } from '@/lib/logging';
 import { checkPushEndpoint } from './endpoint';
@@ -24,6 +25,12 @@ export interface PushMessage extends Text {
 export type DeliveryOutcome = 'sent' | 'gone' | 'failed';
 
 const TIMEOUT_MS = 10_000;
+
+/**
+ * Bawaan Node hanya memberi 250 ms untuk membuka sambungan ke tiap alamat. Server Apple bisa lebih
+ * jauh dari itu: semua alamatnya lalu dianggap mati, dan iPhone tidak pernah menerima kabar.
+ */
+const agent = new https.Agent({ autoSelectFamilyAttemptTimeout: 3_000 });
 
 /** Batas untuk seluruh permintaan. `timeout` milik web-push hanya menghitung soket yang diam. */
 async function withinTimeout<T>(work: Promise<T>): Promise<T> {
@@ -58,6 +65,7 @@ export async function sendToDevice(cfg: PushConfig, device: PushDevice, message:
           // Tanpa ini Android menunda kabarnya sampai HP-nya dipakai lagi.
           urgency: 'high',
           timeout: TIMEOUT_MS,
+          agent,
           // Tanda tangannya kami pakai ulang sendiri (vapid.ts); null mencegah web-push membuat yang baru.
           vapidDetails: null,
           headers: { Authorization: vapidAuthorization(cfg, origin) },
@@ -66,12 +74,14 @@ export async function sendToDevice(cfg: PushConfig, device: PushDevice, message:
     );
     return 'sent';
   } catch (err) {
-    const { statusCode: status = null, body: answer, message: reason } = err as { statusCode?: number; body?: string; message?: string };
+    const { statusCode: status = null, body: answer, message: reason, code } = err as {
+      statusCode?: number; body?: string; message?: string; code?: string;
+    };
     if (status === 404 || status === 410) {
       await removeDevicesById([device.id]).catch((e: Error) => warnFailure(device, host, status, `barisnya gagal dihapus: ${e.message}`));
       return 'gone';
     }
-    await warnFailure(device, host, status, answer || reason || String(err));
+    await warnFailure(device, host, status, answer || reason || code || String(err));
     return 'failed';
   }
 }

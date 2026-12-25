@@ -312,6 +312,9 @@ tetap tercatat sebagai psikolog.
 - Env belum dipasang → berhenti sebelum menyentuh basis data. Seluruh fitur mati selama env
   kosong, dan mengosongkannya lagi mematikan fitur ini tanpa rilis.
 - Dikirim serentak ke semua perangkat penerima, batas waktu 10 detik per perangkat.
+- Tiap alamat layanan push diberi 3 detik untuk tersambung. Bawaan Node hanya 250 ms: dari
+  komputer pengembang, 11 dari 12 kiriman ke Apple gagal dengan bawaan itu, dan tidak ada yang
+  gagal dengan 3 detik (diukur 2026-12-25).
 - `TTL`: sampai sesi dimulai, paling lama 3 hari, paling sedikit 60 detik. Kabar pembayaran dan
   refund: 3 hari. HP yang mati lebih lama dari itu tidak menerima kabar basi.
 - `Urgency: high`, supaya sampai saat HP tidur.

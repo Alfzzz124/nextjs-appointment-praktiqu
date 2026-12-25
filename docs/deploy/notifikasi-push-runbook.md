@@ -71,12 +71,13 @@ PHP
 3. Pastikan server bisa menjangkau layanan push. Ini belum pernah dites dari Hostinger.
 
    ```bash
-   ssh -o ConnectTimeout=40 praktiqu-hostinger 'for h in fcm.googleapis.com jmt17.google.com web.push.apple.com updates.push.services.mozilla.com; do curl -s -o /dev/null --max-time 15 -w "$h %{http_code}\n" https://$h/; done'
+   ssh -o ConnectTimeout=40 praktiqu-hostinger 'for h in fcm.googleapis.com jmt17.google.com web.push.apple.com updates.push.services.mozilla.com; do curl -s -o /dev/null --max-time 15 -w "$h %{http_code} tersambung dalam %{time_connect} detik\n" https://$h/; done'
    ```
 
    Angka berapa pun selain `000` berarti terjangkau; `404`, `405`, dan `406` wajar karena alamatnya memang kosong. Kalau
    muncul `000` dua kali berturut-turut, berhenti di sini: notifikasi ke perangkat itu tidak akan pernah sampai. Tanyakan
-   ke Hostinger apakah koneksi keluar ke host itu diblokir.
+   ke Hostinger apakah koneksi keluar ke host itu diblokir. Waktu tersambungnya harus di bawah 3 detik, batas yang dipakai
+   aplikasi.
 
 ## 3. Frontend
 
