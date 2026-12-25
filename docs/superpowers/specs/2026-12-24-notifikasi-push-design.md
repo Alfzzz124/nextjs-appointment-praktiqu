@@ -1,7 +1,7 @@
 # Notifikasi push untuk aplikasi HP
 
 **Tanggal:** 2026-12-24
-**Status:** menunggu persetujuan pengguna. Belum ada kode yang ditulis.
+**Status:** disetujui pengguna 2026-12-25.
 **Membangun di atas:** aplikasi HP (PWA) di repo frontend, `CATATAN-PWA.md`;
 `2026-10-19-approval-psikolog-design.md`; `2026-10-29-approval-tautan-email-design.md`;
 `2026-12-08-paket-sesi-design.md` dan `2026-12-18-paket-sesi-fase-3-design.md`
