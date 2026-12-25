@@ -513,10 +513,16 @@ alasan: semua langganan lama mati sampai pemiliknya membuka dashboard lagi.
 
 ## 16. Kaitan dengan pekerjaan lain
 
-`feat/peserta-tambahan` (peserta tambahan dalam satu janji, sedang dikerjakan) mengubah sebagian
-berkas yang sama: `schema.prisma`, `openapi.yaml`, `id-blocks.ts`, dan bagian hitung harga di
-`payment.service.ts`. Benturannya kecil dan tidak menyentuh isi notifikasi: satu janji tetap
-satu kabar, berapa pun pesertanya.
+`feat/peserta-tambahan` (peserta tambahan dalam satu janji) mengubah tempat-tempat yang sama. Isi
+notifikasinya tidak terpengaruh: satu janji tetap satu kabar, berapa pun pesertanya. Yang
+di-merge belakangan bentrok di sembilan berkas (diperiksa 2026-12-25 terhadap `bb0717c`). Kedua
+sisinya dipakai semua, dengan dua perhatian:
+- `public/appointments/route.ts`: `isStaffRequest` sudah diganti `staffActorOf`. Kabar Janji
+  Manual dan pembatalan otomatis memakai satu hasil pemeriksaan yang sama.
+- `payment.service.ts`: `pushPaidBooking` harus dipanggil **sebelum** `if (!booked) return;` dari
+  branch itu. Kalau sesudahnya, kabar pembayaran hilang setiap kali pembacaan ulang janjinya gagal.
+
+`openapi.yaml` tidak digabung dengan tangan: jalankan ulang `npm run openapi`.
 `fix/pengaman-halaman-dashboard` juga mengubah `package.json`.
 
 ## 17. Diserahkan ke pembangun
