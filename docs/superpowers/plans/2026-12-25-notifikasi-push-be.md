@@ -66,7 +66,7 @@ export function pushConfig(): PushConfig | null;                 // dibaca saat 
 export function vapidAuthorization(cfg: PushConfig, origin: string, now?: number): string;
 // messages.ts
 export interface Text { title: string; body: string }
-export function formatWhen(startsAt: Date, timezone: string): string;  // 'Kamis, 25 Des · 10:00 WIB'
+export function formatWhen(startsAt: Date, timezone: string): string;  // 'Jumat, 25 Des · 10:00 WIB'
 export const toProfessional: {...}; export const toClinic: {...};       // satu fungsi per baris §8
 ```
 

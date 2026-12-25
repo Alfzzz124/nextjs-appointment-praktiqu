@@ -189,7 +189,7 @@ Langganan dicari lebih dulu. Bila tidak ada, tidak ada pertanyaan lain ke basis 
 
 ## 8. Isi notifikasi
 
-Waktu ditulis `Kamis, 25 Des · 10:00 WIB` di zona waktu janjinya; label WIB/WITA/WIT untuk tiga
+Waktu ditulis `Jumat, 25 Des · 10:00 WIB` di zona waktu janjinya; label WIB/WITA/WIT untuk tiga
 zona Indonesia, tanpa label untuk zona lain. Tidak ada kata "besok" atau "hari ini", karena
 notifikasi bisa dibaca belakangan.
 

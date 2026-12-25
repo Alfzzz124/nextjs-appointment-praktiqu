@@ -34,3 +34,8 @@ try {
 } catch {
   // No .env.test.local — integration tests will self-skip via assertTestDb().
 }
+
+// Tests never send a real push: without these two the whole feature is off
+// (src/services/push/vapid.ts). The push suites install throwaway keys of their own.
+delete process.env.VAPID_PUBLIC_KEY;
+delete process.env.VAPID_PRIVATE_KEY;
