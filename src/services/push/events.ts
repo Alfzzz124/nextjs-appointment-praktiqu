@@ -50,8 +50,8 @@ async function announce<S extends Subject>(
     const items = (await findRecipients(a.subjects, a.roles, a.actor)).flatMap((r) => {
       const note = a.note(r);
       if (!note) return [];
-      const { text, ...rest } = note;
-      const message: PushMessage = { ...rest, ...withClinicName(text, r.clinicName) };
+      const { text, url, ...rest } = note;
+      const message: PushMessage = { ...rest, ...withClinicName(text, r.clinicName), url: addressFor(r.role, url) };
       return r.devices.map((device) => ({ device, message }));
     });
     await deliver(cfg, event, items);
@@ -87,13 +87,19 @@ function ttlUntilStart(rows: SessionRow[]): number {
 
 const byStart = (a: SessionRow, b: SessionRow): number => (startOf(a)?.getTime() ?? 0) - (startOf(b)?.getTime() ?? 0);
 
+const OPEN_PAGE = '/dashboard/notifikasi/buka';
+
 /** Halaman tujuan, lewat rute frontend yang memindahkan klinik aktif bila perlu (spec §12). */
 function pageFor(ke: 'janji' | 'persetujuan' | 'refund' | 'paket' | 'tagihan', o: { id?: number | string; clinicId?: number } = {}): string {
   const query = new URLSearchParams({ ke });
   if (o.id !== undefined) query.set('id', String(o.id));
   if (o.clinicId) query.set('klinik', String(o.clinicId));
-  return `/dashboard/notifikasi/buka?${query}`;
+  return `${OPEN_PAGE}?${query}`;
 }
+
+/** Sesi login sering sudah habis saat notifikasinya diketuk, dan portal masuk psikolog lain dari portal staf. */
+const addressFor = (role: PushRole, url: string): string =>
+  role === 'PROFESSIONAL' && url.startsWith(OPEN_PAGE) ? `${url}&untuk=psikolog` : url;
 
 /** Halaman setujui/tolak tanpa login, sama dengan tautan di email (`approvalActionLink`). */
 const approvalPage = (row: SessionRow): string =>

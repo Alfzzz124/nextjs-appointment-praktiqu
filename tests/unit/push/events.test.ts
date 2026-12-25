@@ -67,6 +67,8 @@ function received(): Partial<Record<Role, [string, string, string, string, numbe
 const nothingSent = () => (send.deliver.mock.calls.length === 0 ? true : (send.deliver.mock.calls[0][2] as unknown[]).length === 0);
 const actorPassed = () => recipients.findRecipients.mock.calls[0][2];
 const buka = (query: string) => `/dashboard/notifikasi/buka?${query}`;
+/** Untuk psikolog. Tandanya memilih portal masuknya di frontend, saat sesi loginnya sudah habis. */
+const bukaPsikolog = (query: string) => buka(`${query}&untuk=psikolog`);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -93,7 +95,7 @@ describe('booking dan pembayaran', () => {
   it('1: lunas tanpa persetujuan', async () => {
     await events.pushPaidBooking(row(), { awaitingApproval: false, free: false });
     expect(received()).toEqual({
-      PROFESSIONAL: ['Booking baru', WHEN, 'sesi-901', buka('ke=janji&id=901'), DAY],
+      PROFESSIONAL: ['Booking baru', WHEN, 'sesi-901', bukaPsikolog('ke=janji&id=901'), DAY],
       CLINIC_ADMIN: ['Pembayaran masuk', `${WHEN} · Pamela Dewi`, 'sesi-901', buka('ke=janji&id=901&klinik=4'), 3 * DAY],
       RECEPTIONIST: ['Pembayaran masuk', `${WHEN} · Pamela Dewi`, 'sesi-901', buka('ke=janji&id=901&klinik=4'), 3 * DAY],
     });
@@ -136,7 +138,7 @@ describe('booking dan pembayaran', () => {
     await events.pushManualBooking(901, STAFF);
     expect(sessions.findSessionById).toHaveBeenCalledWith(901);
     expect(received()).toEqual({
-      PROFESSIONAL: ['Booking baru', `${WHEN} · dibuat klinik, belum lunas`, 'sesi-901', buka('ke=janji&id=901'), DAY],
+      PROFESSIONAL: ['Booking baru', `${WHEN} · dibuat klinik, belum lunas`, 'sesi-901', bukaPsikolog('ke=janji&id=901'), DAY],
     });
     expect(actorPassed()).toBe(STAFF);
   });
@@ -161,7 +163,7 @@ describe('booking dan pembayaran', () => {
 
   it('5 dan 8: ditandai lunas, atau disetujui klinik', async () => {
     await events.pushConfirmed(row(), STAFF, 'paid');
-    expect(received()).toEqual({ PROFESSIONAL: ['Janji terjadwal', `${WHEN} · sudah lunas`, 'sesi-901', buka('ke=janji&id=901'), DAY] });
+    expect(received()).toEqual({ PROFESSIONAL: ['Janji terjadwal', `${WHEN} · sudah lunas`, 'sesi-901', bukaPsikolog('ke=janji&id=901'), DAY] });
     send.deliver.mockClear();
     await events.pushConfirmed(row(), STAFF, 'approved');
     expect(received().PROFESSIONAL![1]).toBe(`${WHEN} · disetujui klinik`);
@@ -169,7 +171,7 @@ describe('booking dan pembayaran', () => {
 
   it('6, 7, dan 17: sesi baru yang langsung terjadwal', async () => {
     await events.pushNewSession(row(), 'staff', STAFF);
-    expect(received()).toEqual({ PROFESSIONAL: ['Booking baru', `${WHEN} · dibuat klinik`, 'sesi-901', buka('ke=janji&id=901'), DAY] });
+    expect(received()).toEqual({ PROFESSIONAL: ['Booking baru', `${WHEN} · dibuat klinik`, 'sesi-901', bukaPsikolog('ke=janji&id=901'), DAY] });
     expect(actorPassed()).toBe(STAFF);
     send.deliver.mockClear();
     await events.pushNewSession(row(), 'client');
@@ -194,7 +196,7 @@ describe('batal, ditolak, dan pindah', () => {
   it('10: dibatalkan klien, tidak ada uang yang harus kembali', async () => {
     await events.pushCancelled([{ row: row(), refundOwed: false }], CLIENT);
     expect(received()).toEqual({
-      PROFESSIONAL: ['Janji dibatalkan', `${WHEN} · dibatalkan klien`, 'sesi-901', buka('ke=janji&id=901'), DAY],
+      PROFESSIONAL: ['Janji dibatalkan', `${WHEN} · dibatalkan klien`, 'sesi-901', bukaPsikolog('ke=janji&id=901'), DAY],
       CLINIC_ADMIN: ['Janji dibatalkan', `${WHEN} · Pamela Dewi · dibatalkan klien`, 'sesi-901', buka('ke=janji&id=901&klinik=4'), DAY],
       RECEPTIONIST: ['Janji dibatalkan', `${WHEN} · Pamela Dewi · dibatalkan klien`, 'sesi-901', buka('ke=janji&id=901&klinik=4'), DAY],
     });
@@ -242,7 +244,7 @@ describe('batal, ditolak, dan pindah', () => {
     );
     const tag = `massal-${NOW.getTime()}`;
     expect(received()).toEqual({
-      PROFESSIONAL: ['2 janji dibatalkan', `Dibatalkan klinik. Paling dekat ${WHEN}`, tag, buka('ke=janji'), 2 * DAY],
+      PROFESSIONAL: ['2 janji dibatalkan', `Dibatalkan klinik. Paling dekat ${WHEN}`, tag, bukaPsikolog('ke=janji'), 2 * DAY],
       CLINIC_ADMIN: ['3 janji dibatalkan', 'Beberapa psikolog · 2 perlu refund', tag, buka('ke=refund&klinik=4'), 3 * DAY],
       RECEPTIONIST: ['2 janji dibatalkan', 'Beberapa psikolog', tag, buka('ke=janji&klinik=4'), 2 * DAY],
     });
@@ -282,7 +284,7 @@ describe('batal, ditolak, dan pindah', () => {
     await events.pushMoved(row({ slotDate: '2026-12-26', startTime: '13:00:00' }), new Date('2026-12-25T03:00:00Z'), STAFF);
     const moved = `${WHEN} → Sabtu, 26 Des · 13:00 WIB`;
     expect(received()).toEqual({
-      PROFESSIONAL: ['Jadwal dipindah', moved, 'sesi-901', buka('ke=janji&id=901'), 2 * DAY + 3 * 3600],
+      PROFESSIONAL: ['Jadwal dipindah', moved, 'sesi-901', bukaPsikolog('ke=janji&id=901'), 2 * DAY + 3 * 3600],
       CLINIC_ADMIN: ['Jadwal dipindah', `${moved} · Pamela Dewi`, 'sesi-901', buka('ke=janji&id=901&klinik=4'), 2 * DAY + 3 * 3600],
       RECEPTIONIST: ['Jadwal dipindah', `${moved} · Pamela Dewi`, 'sesi-901', buka('ke=janji&id=901&klinik=4'), 2 * DAY + 3 * 3600],
     });
@@ -307,7 +309,7 @@ describe('paket sesi dan tagihan', () => {
     expect(sessions.listSessionsByIds).toHaveBeenCalledWith([901, 902]); // yang sudah kembali ke kuota tidak ikut
     const got = received();
     expect(got.PROFESSIONAL).toEqual([
-      '2 sesi baru', `Paling dekat ${WHEN} · 1 perlu persetujuan Anda`, `paket-${PAKET}`, buka('ke=persetujuan'), 2 * DAY,
+      '2 sesi baru', `Paling dekat ${WHEN} · 1 perlu persetujuan Anda`, `paket-${PAKET}`, bukaPsikolog('ke=persetujuan'), 2 * DAY,
     ]);
     const klinik = ['Pembayaran masuk', 'Paket sesi · Pamela Dewi', `paket-${PAKET}`, buka(`ke=paket&id=${PAKET}&klinik=4`), 3 * DAY];
     expect(got.CLINIC_ADMIN).toEqual(klinik);
@@ -317,13 +319,13 @@ describe('paket sesi dan tagihan', () => {
   it('16: tanpa yang menunggu persetujuan, ketukannya ke daftar janji', async () => {
     sessions.listSessionsByIds.mockResolvedValue([row(), row({ id: 902, slotDate: '2026-12-26' })]);
     await events.pushPackageActivated(purchase(), false);
-    expect(received().PROFESSIONAL!.slice(0, 4)).toEqual(['2 sesi baru', `Paling dekat ${WHEN}`, `paket-${PAKET}`, buka('ke=janji')]);
+    expect(received().PROFESSIONAL!.slice(0, 4)).toEqual(['2 sesi baru', `Paling dekat ${WHEN}`, `paket-${PAKET}`, bukaPsikolog('ke=janji')]);
   });
 
   it('16: satu sesi awal dikabarkan seperti booking biasa', async () => {
     sessions.listSessionsByIds.mockResolvedValue([row(), row({ id: 902, status: SESSION_STATUS.CANCELLED })]);
     await events.pushPackageActivated(purchase(), false);
-    expect(received().PROFESSIONAL).toEqual(['Booking baru', WHEN, 'sesi-901', buka('ke=janji&id=901'), DAY]);
+    expect(received().PROFESSIONAL).toEqual(['Booking baru', WHEN, 'sesi-901', bukaPsikolog('ke=janji&id=901'), DAY]);
     send.deliver.mockClear();
     approvals.findApprovals.mockResolvedValue(new Map([[901, { state: 'AWAITING' }]]));
     await events.pushPackageActivated(purchase(), false);
@@ -348,7 +350,7 @@ describe('paket sesi dan tagihan', () => {
   it('18: pembelian aktif dibatalkan staf, dengan refund', async () => {
     await events.pushPackageCancelled(purchase(), [row(), row({ id: 902, slotDate: '2026-12-26' }), past({ id: 904 })], true, STAFF);
     expect(received()).toEqual({
-      PROFESSIONAL: ['2 janji dibatalkan', `Dibatalkan klinik. Paling dekat ${WHEN}`, `paket-${PAKET}`, buka('ke=janji'), 2 * DAY],
+      PROFESSIONAL: ['2 janji dibatalkan', `Dibatalkan klinik. Paling dekat ${WHEN}`, `paket-${PAKET}`, bukaPsikolog('ke=janji'), 2 * DAY],
       CLINIC_ADMIN: ['Perlu refund', 'Paket sesi · Pamela Dewi · dibatalkan klinik', `refund-paket-${PAKET}`, buka(`ke=paket&id=${PAKET}&klinik=4`), 3 * DAY],
       RECEPTIONIST: ['2 janji dibatalkan', 'Pamela Dewi', `paket-${PAKET}`, buka('ke=janji&klinik=4'), 2 * DAY],
     });
