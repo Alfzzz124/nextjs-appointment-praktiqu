@@ -1,7 +1,7 @@
 # Notifikasi push untuk aplikasi HP
 
 **Tanggal:** 2026-12-24
-**Status:** disetujui pengguna 2026-12-25.
+**Status:** disetujui pengguna dan dibangun 2026-12-25. Belum tayang.
 **Membangun di atas:** aplikasi HP (PWA) di repo frontend, `CATATAN-PWA.md`;
 `2026-10-19-approval-psikolog-design.md`; `2026-10-29-approval-tautan-email-design.md`;
 `2026-12-08-paket-sesi-design.md` dan `2026-12-18-paket-sesi-fase-3-design.md`
@@ -530,3 +530,79 @@ sisinya dipakai semua, dengan dua perhatian:
 Nama dan pembagian berkas, bentuk fungsi pembantu, pengelompokan tes, kalimat galat kecil di
 kartu, dan gambar ikon kecil Android. Yang mengikat adalah perilaku di dokumen ini, bukan
 susunan kodenya. Pola yang ada di berkas sekitarnya didahulukan.
+
+## 18. Keputusan selama pembangunan
+
+Diambil tanpa bertanya ke pengguna, di luar §3. Sesudah tanda panah: akibatnya bila keputusan
+itu ternyata keliru.
+
+**Siapa yang dikabari**
+- Admin menerima "Persetujuan belum dijawab" satu jam sesudah permintaan, juga untuk sesi yang
+  dekat (§3.10). Rancangan yang disetujui menahan kabar ini tanpa pernah menyusulkannya. → satu
+  kabar tambahan untuk booking mendadak.
+- Klinik yang satu-satunya adminnya psikolog pemilik (§2): tidak ada yang menerima "Perlu
+  refund" dan "Paket lunas". Psikolognya tetap menerima "Booking baru". → hanya tahu dari email.
+- Klien yang membatalkan booking-nya sendiri sebelum dibayar: diam, juga lewat endpoint yang
+  butuh login. → staf tidak tahu pembatalan booking yang memang belum pernah dikabarkan.
+- Booking yang dibayar online sesudah staf menandainya lunas: diam. → klinik tidak dikabari
+  bahwa uangnya benar-benar masuk.
+- Tagihan yang dibayar online tetap dikabarkan walau staf sudah menandainya lunas. → satu kabar
+  tambahan; belum ada layar yang memulainya. Tagihan yang ditandai lunas manual: diam. → rekan
+  sekliniknya tidak tahu.
+- Pembelian paket yang belum lunas, tetapi sesinya gagal dibatalkan saat itu, tetap dikabarkan.
+  → kabarnya bisa mendahului pembatalannya sampai satu jam.
+- Resepsionis di beberapa klinik hanya menerima kabar klinik pertamanya, sama dengan klinik yang
+  bisa ia buka. → kabar klinik keduanya tidak sampai.
+- Impor CSV: diam, seperti perubahan di WordPress (§4). → perubahannya tidak dikabarkan.
+
+**Pengiriman**
+- Tanpa header `Topic` (§11). → HP yang baru menyala bisa berbunyi dua kali untuk satu janji.
+- Satu kabar per janji di layar, yang terbaru menggantikan yang lama (§11). → "Booking baru"
+  yang belum dibaca bisa tertimpa "Jadwal dipindah".
+- 3 detik untuk tersambung (§11). → jalur IPv6 yang mati menunda satu kabar 3 detik.
+- Akun yang dinonaktifkan tidak dikabari, tetapi baris perangkatnya dibiarkan. → baris yang
+  tidak terpakai.
+
+**Di perangkat**
+- Halaman yang tidak menjawab ketukan dalam 2 detik dipindahkan langsung. → HP yang sangat
+  lambat bisa kehilangan isian yang belum disimpan.
+- Ketukan mengabaikan saringan tanggal: Laporan selalu terbuka dengan dua tanggal terisi. →
+  rentang tanggal yang sudah dipilih hilang.
+- Ketukan hanya diserahkan ke alamat dashboard yang terdaftar di `HALAMAN_STAF`. → halaman
+  dashboard baru di alamat lain dibukakan jendela baru.
+- Muat ulang otomatis 30 menit ditahan selagi berpindah ke kabar (`Pwa.berpindah`). → data
+  halaman lama tidak disegarkan sampai halaman berikutnya.
+- Kabar dari klinik yang bukan lagi miliknya membuka beranda. → orangnya tidak tahu kenapa.
+- Tautan notifikasi memindahkan klinik aktif, hanya ke klinik milik orang itu. → tautan iseng
+  bisa mengganti klinik yang sedang ia buka.
+- Keadaan "diblokir" punya tombol **Coba lagi**. → tidak berguna selama masih diblokir.
+- **Coba lagi** sesudah percobaan gagal mendaftar dari awal. → kalau pendaftaran barunya gagal,
+  notifikasinya mati dan harus dinyalakan lagi.
+- Tanda akun di browser hanya dihapus bila langganannya memang lepas. → kalau gagal lepas dan
+  orang yang sama masuk lagi, notifikasinya nyala tanpa diminta.
+- Tiap panggilan saat keluar dibatasi 5 detik, termasuk pencabutan token yang tadinya 30. →
+  backend yang tidak tersambung dalam 5 detik tidak mencabut token 7 harinya.
+- Kabar tetap masuk setelah sesi login habis sendiri. → HP yang dipinjamkan tanpa keluar dari
+  akun tetap menerima kabar.
+- Kartu tidak selalu tahu bila notifikasi dimatikan di pengaturan HP, atau perangkatnya tergeser
+  batas sepuluh. → kartunya berkata nyala, HP-nya diam, sampai orangnya masuk lagi.
+- Tidak ada penangan `pushsubscriptionchange`; tiap halaman yang dibuka memeriksa langganannya.
+  → kabar bisa terlewat sampai dashboard dibuka lagi.
+- Browser yang mendukung notifikasi tetapi tidak punya layanan push (Brave bawaan) mendapat
+  "Notifikasi belum bisa dinyalakan". → pesannya kurang menjelaskan.
+- Bilah "Ada kabar baru" tidak dibacakan pembaca layar, sama seperti bilah PWA lainnya. →
+  penggunanya tidak tahu ada yang menunggu.
+
+**Kode, tanpa akibat bagi pengguna:** `isStaffRequest` menjadi `staffActorOf` (branch lain yang
+masih memakai nama lama tidak akan ter-compile); `professionalNameOf` pindah ke
+`src/lib/professional-name.ts`; `releaseUnusedSessions` menjawab `{ failed, released }`;
+`pushBillPaid` menerima angka; `formatWhen` boleh menjawab `null`; pembatas laju frontend bernama
+`notifikasi`; `adaIsian` pindah ke `pwa.js`.
+
+**Diketahui, belum dikerjakan**
+- Galat basis data tepat sesudah pembayaran atau status tersimpan membuat kabar itu hilang.
+- Aplikasi yang dipasang di laptop mendapat petunjuk membuka blokir untuk HP.
+- Tulisan di "Request Features" yang belum dikirim hilang bila notifikasi diketuk selagi tampilan
+  lain terbuka.
+- `performPasswordReset` di `src/services/auth/service.ts` tidak dipakai siapa pun dan tidak ikut
+  menghapus perangkat.
