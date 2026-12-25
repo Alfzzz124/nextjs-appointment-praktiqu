@@ -1203,6 +1203,28 @@ model SessionApproval {
   @@map("session_approvals")
 }
 
+/// One device (a browser or the installed app) that receives push notifications for one staff account.
+/// Table from prisma/manual/2026-12-24-notifikasi-push.sql — never db push.
+model PushSubscription {
+  id           BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  /// wp_users.ID
+  wpUserId     BigInt   @db.UnsignedBigInt
+  /// PROFESSIONAL | CLINIC_ADMIN | RECEPTIONIST, from the token that registered the device
+  role         String   @db.VarChar(20)
+  /// sha256 hex of `endpoint`, which is too long to index
+  endpointHash String   @unique(map: "push_subscriptions_endpointHash_key") @db.Char(64)
+  /// Secret: whoever knows it can address this device
+  endpoint     String   @db.Text
+  p256dh       String   @db.VarChar(120)
+  auth         String   @db.VarChar(40)
+  userAgent    String?  @db.VarChar(255)
+  createdAt    DateTime @default(now()) @db.DateTime(3)
+  updatedAt    DateTime @default(now()) @db.DateTime(3)
+
+  @@index([wpUserId], map: "push_subscriptions_wpUserId_idx")
+  @@map("push_subscriptions")
+}
+
 /// A client-supplied Idempotency-Key for public booking.
 ///
 /// The gateway gives up at ~8s while the write carries on, so the caller cannot
