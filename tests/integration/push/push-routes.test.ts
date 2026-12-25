@@ -184,7 +184,7 @@ describe('POST subscriptions', () => {
     const [to, payload] = push.sendNotification.mock.calls[0];
     expect(to).toEqual({ endpoint: sub.endpoint, keys: sub.keys });
     expect(JSON.parse(payload)).toEqual({
-      title: 'Notifikasi aktif', body: 'Kabar jadwal akan muncul di perangkat ini', tag: 'uji', url: '/dashboard',
+      title: 'Notifikasi aktif', body: 'Kabar jadwal akan muncul di perangkat ini', tag: 'uji', url: '/dashboard/notifikasi/buka',
     });
   });
 

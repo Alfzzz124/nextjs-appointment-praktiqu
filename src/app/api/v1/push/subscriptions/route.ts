@@ -45,6 +45,6 @@ export const POST = withAuth(async (req: NextRequest, { actor }) => {
   const device = await saveDevice({ ...account, endpoint, p256dh: keys.p256dh, auth: keys.auth, userAgent: userAgent ?? null });
   if (!test) return NextResponse.json({ data: { test: null } });
 
-  const outcome = await sendToDevice(cfg, device, { ...TEST_MESSAGE, tag: 'uji', url: '/dashboard', ttlSeconds: 60 });
+  const outcome = await sendToDevice(cfg, device, { ...TEST_MESSAGE, tag: 'uji', url: '/dashboard/notifikasi/buka', ttlSeconds: 60 });
   return NextResponse.json({ data: { test: outcome === 'sent' ? 'sent' : 'failed' } });
 });
