@@ -546,6 +546,8 @@ itu ternyata keliru.
   persetujuan masih dikirim lewat email; pembayaran paket hanya terlihat di dashboard.
 - Klien yang membatalkan booking-nya sendiri sebelum dibayar: diam, juga lewat endpoint yang
   butuh login. → staf tidak tahu pembatalan booking yang memang belum pernah dikabarkan.
+- Janji Manual yang dibatalkan lewat endpoint publik: diam, karena tidak ada catatan bahwa janji
+  itu dibuat staf. Belum ada tombolnya di frontend. → psikolog tidak tahu janjinya batal.
 - Booking yang dibayar online sesudah staf menandainya lunas: diam. → klinik tidak dikabari
   bahwa uangnya benar-benar masuk.
 - Tagihan yang dibayar online tetap dikabarkan walau staf sudah menandainya lunas. → satu kabar
@@ -582,6 +584,8 @@ itu ternyata keliru.
   notifikasinya mati dan harus dinyalakan lagi.
 - Tanda akun di browser hanya dihapus bila langganannya memang lepas. → kalau gagal lepas dan
   orang yang sama masuk lagi, notifikasinya nyala tanpa diminta.
+- Dua halaman yang dibuka bersamaan bisa saling menimpa catatan perangkat di sesi login. Halaman
+  berikutnya mendaftarkannya lagi. → satu permintaan tambahan.
 - Tiap panggilan saat keluar dibatasi 5 detik, termasuk pencabutan token yang tadinya 30. →
   backend yang tidak tersambung dalam 5 detik tidak mencabut token 7 harinya.
 - Kabar tetap masuk setelah sesi login habis sendiri. → HP yang dipinjamkan tanpa keluar dari
