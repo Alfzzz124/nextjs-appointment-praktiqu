@@ -4,7 +4,7 @@
 **Status:** menunggu persetujuan pengguna. Belum ada kode yang ditulis.
 **Membangun di atas:** aplikasi HP (PWA) di repo frontend, `CATATAN-PWA.md`;
 `2026-10-19-approval-psikolog-design.md`; `2026-10-29-approval-tautan-email-design.md`;
-`2026-12-08-paket-sesi-design.md`
+`2026-12-08-paket-sesi-design.md` dan `2026-12-18-paket-sesi-fase-3-design.md`
 **Cabang:** `feat/notifikasi-push` di backend dan di frontend. Plugin WordPress tidak diubah.
 
 ## 1. Tujuan
@@ -99,40 +99,55 @@ terjadwal berebut.
 | 4 | Staf menandai lunas, psikolog memakai persetujuan | Perlu persetujuan | – | – | `transitionSession`, bila `holdForApproval` menjawab `true` |
 | 5 | Staf menandai lunas, tanpa persetujuan | Janji terjadwal | – | – | `transitionSession`, PENDING → BOOKED |
 | 6 | Sesi dibuat staf lewat `POST /api/v1/sessions` | Booking baru | – | – | `createSession`, bila statusnya BOOKED |
-| 7 | Staf menyetujui atas nama psikolog | Janji terjadwal | – | – | `approveAwaiting`, bila hasilnya `booked` |
-| 8 | Permintaan ditolak | Janji dibatalkan | Perlu refund | Janji dibatalkan | `rejectAwaiting` |
-| 9 | Janji dibatalkan, tidak ada uang yang harus kembali | Janji dibatalkan | Janji dibatalkan | Janji dibatalkan | `transitionSession`, `bulkCancelSessions`, `cancelPublicAppointment`, `cancelFromLink` |
-| 10 | Janji lunas dibatalkan | Janji dibatalkan | Perlu refund | Janji dibatalkan | sama dengan 9, bila `flagRefundOnCancel` menjawab `true` |
-| 11 | Uang masuk setelah janji batal | – | Perlu refund | – | `recordPaidAfterCancel`, sesudah `recordRefundNeeded` menang |
-| 12 | Uang masuk setelah pembelian paket batal | – | Perlu refund | – | `recordPurchasePaidAfterCancel`, sesudah `markRefundOwed` menang |
+| 7 | Janji Manual dari kuota paket | Booking baru | – | – | `scheduleByStaff`, bila statusnya berhasil dipindah ke BOOKED |
+| 8 | Staf menyetujui atas nama psikolog | Janji terjadwal | – | – | `approveAwaiting`, bila hasilnya `booked` |
+| 9 | Permintaan ditolak | Janji dibatalkan | Perlu refund | Janji dibatalkan | `rejectAwaiting`, sesudah status tertulis |
+| 10 | Janji dibatalkan, tidak ada uang yang harus kembali | Janji dibatalkan | Janji dibatalkan | Janji dibatalkan | `transitionSession`, `bulkCancelSessions`, `cancelPublicAppointment`, `cancelFromLink` |
+| 11 | Janji lunas dibatalkan | Janji dibatalkan | Perlu refund | Janji dibatalkan | sama dengan 10, bila `flagRefundOnCancel` menjawab `true` |
+| 12 | Uang masuk setelah janji batal | – | Perlu refund | – | `recordPaidAfterCancel`, sesudah `recordRefundNeeded` menang |
 | 13 | Jadwal dipindah | Jadwal dipindah | Jadwal dipindah | Jadwal dipindah | `rescheduleSession`, sesudah plugin menerima |
-| 14 | Persetujuan belum dijawab | – | Persetujuan belum dijawab | – | `handleApprovalReminder`, di cabang `plan.escalate`, sebelum `markEscalated` |
+| 14 | Persetujuan belum dijawab | – | Persetujuan belum dijawab | – | `handleApprovalReminder`, di cabang `plan.escalate` |
 | 15 | Paket sesi lunas | – | Pembayaran masuk | Pembayaran masuk | `applyPaidSideEffectsPackage`, bila `activatePurchase` menjawab `true` |
 | 16 | Sesi awal paket ikut terkonfirmasi | satu kabar gabungan | – | – | `confirmScheduledSessions`, sesudah perulangan |
 | 17 | Klien menjadwalkan sesi dari paketnya | Booking baru / Perlu persetujuan | – | – | `scheduleFromLink`, sesudah `confirmPackageAppointment` |
-| 18 | Tagihan sesi dibayar online | – | Pembayaran masuk | Pembayaran masuk | `applyPaidSideEffectsSession`, bila `markBillPaid` menjawab `true` |
+| 18 | Staf membatalkan pembelian paket yang aktif | Janji dibatalkan (gabungan) | Perlu refund bila ada, selain itu Janji dibatalkan | Janji dibatalkan (gabungan) | `cancelActive` di `staff-cancel.service.ts`, sesudah `cancelActivePurchaseLocked` menang |
+| 19 | Uang masuk setelah pembelian paket batal | – | Perlu refund | – | `recordPurchasePaidAfterCancel`, sesudah `markRefundOwed` menang |
+| 20 | Tagihan sesi dibayar online | – | Pembayaran masuk | Pembayaran masuk | `applyPaidSideEffectsSession`, bila `markBillPaid` menjawab `true` |
 
 Rincian:
 
-- **Sesi paket yang ditolak (8)** tidak menimbulkan refund, jadi admin menerima "Janji
+- **Sesi paket yang ditolak (9)** tidak menimbulkan refund, jadi admin menerima "Janji
   dibatalkan".
-- **Klien membatalkan booking yang belum dibayar (9): diam.** Psikolog dan klinik belum pernah
+- **Membatalkan pembelian paket (18)** melepas beberapa janji sekaligus. Yang dikabarkan adalah
+  janji yang dilepas (`releaseUnusedSessions`), termasuk yang gagal dibatalkan saat itu, karena
+  sapuan per jam menyelesaikannya tanpa kabar lagi. Pembelian tanpa janji terjadwal hanya
+  menghasilkan "Perlu refund" untuk admin. Pembelian yang belum lunas: diam.
+- **Klien membatalkan booking yang belum dibayar (10): diam.** Psikolog dan klinik belum pernah
   mendengar booking itu. Tandanya: status sebelumnya PENDING dan tidak ada catatan persetujuan.
   Staf yang membatalkan janji PENDING tetap dikabarkan, karena bisa jadi itu Janji Manual yang
   sudah diumumkan.
 - **`cancelPublicAppointment` hari ini tidak punya tombol di frontend**; klien hanya bisa
   membatalkan sesi paket (`cancelFromLink`). Tetap disambungkan, karena endpoint-nya terbuka.
-- **Diam juga:** booking online yang baru dibuat, pelepasan otomatis booking yang tidak dibayar
-  (`handleUnpaidBookingCancel`, `cancelIfStillPending`, `packages/unpaid.ts`), dan jalur
-  pemulihan (`completeApproval`, `finishRejection`, `settleExternal`).
+- **Diam juga:** booking online yang baru dibuat; pelepasan otomatis booking yang tidak dibayar
+  (`handleUnpaidBookingCancel`, `cancelIfStillPending`, `packages/unpaid.ts`); hari libur baru
+  (`invalidatePendingForOffDay`, hanya menyentuh yang belum dibayar); jalur pemulihan
+  (`completeApproval`, `finishRejection`, `settleExternal`); dan sapuan pembatalan di
+  rekonsiliasi paket.
+- **Rekonsiliasi paket yang mengonfirmasi sesi** (`handlePending`) tetap mengabarkan psikolog
+  seperti 7 atau 17. Itu berarti konfirmasi pertamanya gagal dan belum pernah dikabarkan.
 - **Layanan gratis (1, 2)** lewat jalur pembayaran yang sama dengan order Rp 0. Klinik menerima
   judul "Booking baru", bukan "Pembayaran masuk". Paket seharga 0 menerima "Paket baru".
 - **Sesi yang jam mulainya sudah lewat tidak dikabarkan**, kecuali pembayaran dan refund.
-- **Beberapa sesi sekaligus (9, 10, 16)** dikirim sebagai satu notifikasi per orang. Fungsi
-  kejadian pembatalan dan booking baru karena itu menerima daftar baris.
-- **`confirmPackageAppointment`** hari ini menjawab `'booked'`/`'held'` juga kepada pemanggil
-  yang kalah. Ia diubah menjawab `'skipped'` bila `payment_confirmed` bukan `true` atau
-  `holdForApproval` menjawab `false`, sesuai keterangannya sendiri ("oleh panggilan ini").
+- **Beberapa sesi sekaligus (10, 11, 16, 18)** dikirim sebagai satu notifikasi per orang. Fungsi
+  kejadian pembatalan dan booking baru karena itu menerima daftar baris. Tiap orang menerima
+  hitungan sesi yang menjadi urusannya: psikolog sesinya sendiri, staf sesi di kliniknya. Super
+  admin bisa membatalkan sesi dari beberapa klinik sekaligus.
+- **Yang dihitung batal** hanya janji yang sebelumnya PENDING atau BOOKED. `bulkCancelSessions`
+  menerima id apa pun, termasuk yang sudah batal atau sudah selesai, jadi barisnya dibaca dulu.
+- **`confirmPackageAppointment` dan `bookStaffPackageAppointment`** hari ini menjawab
+  `'booked'`/`'held'` juga kepada pemanggil yang kalah (plugin menjawab `claimed: false`, atau
+  `holdForApproval` menjawab `false`). Hanya panggilan yang benar-benar memindahkan statusnya
+  yang boleh mengabarkan. `scheduleByStaff` tetap melaporkan sukses bila janjinya sudah BOOKED.
 - **Janji Manual (3):** `isStaffRequest` hanya menjawab ya/tidak. Diperlukan juga siapa
   orangnya, supaya psikolog yang membuat janjinya sendiri tidak dikabari.
 
@@ -180,7 +195,7 @@ notifikasi bisa dibaca belakangan.
 | Perlu refund | `{waktu} · {psikolog} · dibatalkan klien setelah lunas` (atau `psikolog`, `klinik`) |
 | Perlu refund | `{waktu} · {psikolog} · ditolak psikolog` (atau `klinik`) |
 | Perlu refund | `{waktu} · {psikolog} · dibayar setelah dibatalkan` |
-| Perlu refund | `Paket sesi · {psikolog} · dibayar setelah dibatalkan. Rinciannya di email.` |
+| Perlu refund | `Paket sesi · {psikolog} · dibatalkan klinik` atau `· dibayar setelah dibatalkan` |
 | Persetujuan belum dijawab | `{waktu} · {psikolog}` |
 | Janji dibatalkan | `{waktu} · {psikolog} · dibatalkan klien` (atau `psikolog`, `klinik`) |
 | Jadwal dipindah | `{waktu lama} → {waktu baru} · {psikolog}` |
@@ -197,8 +212,8 @@ super admin, dan psikolog pemilik yang sedang mengelola klinik.
 | Perlu persetujuan Anda | `/persetujuan/t/{token}`, tautan yang sama dengan email |
 | Perlu refund (janji) | tab Perlu refund di halaman Persetujuan |
 | Persetujuan belum dijawab | halaman Persetujuan untuk booking itu |
+| Paket sesi lunas, perlu refund (paket) | Paket Klien |
 | Tagihan sesi | Billing |
-| Perlu refund (paket) | beranda dashboard, karena belum ada halaman refund paket |
 | Lainnya | daftar Appointments |
 
 ## 9. Data
@@ -343,8 +358,8 @@ Middleware `staff:any`, di luar grup `klinik.halaman`, dan di atas rute umum
 | `DELETE /dashboard/notifikasi` | mematikan perangkat ini |
 | `GET /dashboard/notifikasi/buka` | mengantar ketukan notifikasi ke halaman yang tepat |
 
-`buka` menerima `ke` (`janji`, `persetujuan`, `refund`, `tagihan`, selain itu beranda), `id`, dan
-`klinik`:
+`buka` menerima `ke` (`janji`, `persetujuan`, `refund`, `paket`, `tagihan`, selain itu beranda),
+`id`, dan `klinik`:
 - Admin yang memegang beberapa klinik dipindahkan ke klinik asal kabarnya, bila klinik itu ada di
   `clinics` miliknya. Tanpa ini tautannya berujung 404 atau daftar klinik yang salah.
 - Psikolog yang sedang dalam mode pemilik dikembalikan ke "Praktik saya".
@@ -441,11 +456,11 @@ alasan: semua langganan lama mati sampai pemiliknya membuka dashboard lagi.
 
 ## 16. Kaitan dengan pekerjaan lain
 
-Cabang `feat/paket-sesi-fase-3` (belum di `main`, 81 berkas) mengubah berkas yang sama:
-`packages/{paid.service,appointments,link.service}.ts`, `session.service.ts`,
-`payment.service.ts`, `schema.prisma`, dan `id-blocks.ts`. Ia juga menambah jalur baru: Janji
-Manual dari kuota paket, serta pembatalan pembelian dan refund oleh staf. Cabang yang masuk
-belakangan menyambungkan jalur itu ke fungsi kejadian di sini.
+`feat/peserta-tambahan` (peserta tambahan dalam satu janji, sedang dikerjakan) mengubah sebagian
+berkas yang sama: `schema.prisma`, `openapi.yaml`, `id-blocks.ts`, dan bagian hitung harga di
+`payment.service.ts`. Benturannya kecil dan tidak menyentuh isi notifikasi: satu janji tetap
+satu kabar, berapa pun pesertanya.
+`fix/pengaman-halaman-dashboard` juga mengubah `package.json`.
 
 ## 17. Diserahkan ke pembangun
 
