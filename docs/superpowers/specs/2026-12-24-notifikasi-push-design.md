@@ -56,10 +56,12 @@ meninjau.
 7. **Email yang ada sekarang tetap jalan.** Push menambah, tidak menggantikan.
 8. **Tidak ada pilihan per jenis kabar.** Notifikasi nyala atau mati untuk satu perangkat.
 9. **Super admin dan klien tidak menerima apa pun.**
-10. **"Persetujuan belum dijawab" tidak dikirim bila permintaannya baru berumur kurang dari satu
-    jam.** Untuk sesi yang kurang dari sehari lagi, pekerjaan pengingat berjalan satu menit
-    setelah pembayaran. Kabar "Pembayaran masuk" sudah menulis "menunggu persetujuan psikolog",
-    jadi kabar kedua semenit kemudian hanya mengulang. Email ke admin tetap seperti sekarang.
+10. **"Persetujuan belum dijawab" dikirim paling cepat satu jam sesudah permintaannya.** Untuk
+    sesi yang kurang dari sehari lagi, pekerjaan pengingat berjalan satu menit setelah
+    pembayaran. Kabar "Pembayaran masuk" sudah menulis "menunggu persetujuan psikolog", jadi
+    kabar kedua semenit kemudian hanya mengulang. Kabarnya ditahan, lalu dikirim saat
+    permintaannya berumur satu jam bila masih belum dijawab. Email ke admin tetap seperti
+    sekarang.
 11. **"Perlu refund" mengikuti daftar refund yang sudah ada**, sama dengan email dan tab Refund,
     supaya notifikasi dan halaman yang dibukanya tidak pernah berbeda.
 
@@ -112,7 +114,7 @@ karena webhook, polling, dan pekerjaan terjadwal bisa memproses kejadian yang sa
 | 11 | Janji lunas dibatalkan | Janji dibatalkan | Perlu refund | Janji dibatalkan | sama dengan 10, bila `flagRefundOnCancel` menjawab `true` |
 | 12 | Uang masuk setelah janji batal | – | Perlu refund | – | `recordPaidAfterCancel`, sesudah `recordRefundNeeded` menang |
 | 13 | Jadwal dipindah | Jadwal dipindah | Jadwal dipindah | Jadwal dipindah | `rescheduleSession`, sesudah plugin menerima |
-| 14 | Persetujuan belum dijawab | – | Persetujuan belum dijawab | – | `handleApprovalReminder`, di cabang `plan.escalate`, bila permintaannya sudah berumur satu jam (§3.10) |
+| 14 | Persetujuan belum dijawab | – | Persetujuan belum dijawab | – | `handleApprovalReminder`, bila `plan.pushAdmins` (§3.10) |
 | 15 | Paket sesi lunas | – | Pembayaran masuk | Pembayaran masuk | `applyPaidSideEffectsPackage`, bila `activatePurchase` menjawab `true` |
 | 16 | Sesi awal paket ikut terkonfirmasi | satu kabar gabungan | – | – | `applyPaidSideEffectsPackage`, sesudah `confirmScheduledSessions`, hanya oleh pemenang `activatePurchase` |
 | 17 | Klien menjadwalkan sesi dari paketnya | Booking baru / Perlu persetujuan | – | – | `scheduleFromLink`, sesudah `confirmPackageAppointment` |
@@ -372,7 +374,7 @@ Kalimat keduanya mengikuti peran (tabel §2). Admin dan resepsionis dibedakan de
 | Diblokir | cara membukanya lagi di pengaturan HP atau browser |
 | iPhone, belum dipasang | "Di iPhone, pasang dulu aplikasinya ke layar utama, lalu nyalakan dari sana. Perlu iOS 16.4 ke atas." |
 | Browser tidak mendukung | "Browser ini belum mendukung notifikasi." |
-| Percobaan gagal terkirim | "Sudah nyala, tetapi notifikasi percobaan gagal dikirim." dan tombol coba lagi |
+| Percobaan gagal terkirim | "Sudah nyala, tetapi notifikasi percobaan gagal dikirim." dan tombol **Coba lagi**, yang mendaftar ulang dari awal: layanan push bisa sudah melupakan langganan yang lama |
 
 - Izin **hanya** diminta dari tombol itu. Kunci publik diambil saat Settings dibuka, supaya
   `Notification.requestPermission()` bisa dipanggil langsung di dalam ketukan. iPhone menolak
@@ -400,7 +402,8 @@ Middleware `staff:any`, di luar grup `klinik.halaman`, dan di atas rute umum
 - Psikolog yang sedang dalam mode pemilik dikembalikan ke "Praktik saya".
 - `persetujuan` dan `refund` hanya bila `PersetujuanController::boleh()`; selain itu beranda.
 - Alamatnya di bawah `/dashboard/`, jadi orang yang sesinya habis diantar ke sana setelah masuk
-  (`StaffAuth` menyimpan `url.intended`).
+  (`StaffAuth` menyimpan `url.intended`). Alamat untuk psikolog memuat `untuk=psikolog`, yang
+  mengantarnya ke portal masuk psikolog: portal staf menolak akunnya.
 
 ### Menjaga langganan tetap hidup
 
@@ -412,24 +415,34 @@ itu ada (`public/js/notifikasi.js`):
   VAPID berganti, atau langganannya hilang sementara izinnya masih ada, perangkat berlangganan
   lagi diam-diam.
 
+Sudah atau belum terkirim dilihat dari `data-perangkat` di halaman: 16 heksa pertama hash yang
+tersimpan di sesi, dicocokkan dengan alamat langganan yang ada di browser. Langganan baru yang
+gagal disimpan karena itu dikirim lagi di halaman berikutnya.
+
 Perangkat tanpa tanda itu tidak menambah satu permintaan pun.
 
 ### Keluar dari akun
 
 `AuthController::logout()` membaca hash dari sesi dan memanggil `DELETE` sebelum logout backend.
 Kegagalannya dicatat dan tidak menghalangi keluar. Urutannya penting: panggilan itu boleh
-memperbarui token yang kedaluwarsa, lalu logout mencabut token yang terbaru.
+memperbarui token yang kedaluwarsa, lalu logout mencabut token yang terbaru. Tiap panggilannya
+dibatasi 5 detik.
 
-Di browser, form keluar juga membatalkan langganan dan menghapus tanda `pq_notif`, menunggu
-paling lama 1,5 detik. Setelah masuk lagi, notifikasi harus dinyalakan ulang.
+Di browser, form keluar juga menutup notifikasi yang masih tampil, membatalkan langganan, dan
+menghapus tanda `pq_notif`, menunggu paling lama 1,5 detik. Menutupnya penting: "Perlu
+persetujuan" membuka halaman yang tidak meminta masuk (§3.6). Hal yang sama dilakukan saat
+notifikasi dimatikan dan saat akun lain masuk. Setelah masuk lagi, notifikasi harus dinyalakan
+ulang.
 
 ### Service worker (`public/sw.js`)
 
 `VERSI` dinaikkan.
 - `push`: **selalu** menampilkan notifikasi, juga bila isinya rusak ("PraktiQu · Ada kabar baru").
   Safari mencabut izin situs yang menerima push tanpa menampilkannya.
-- `notificationclick`: bila sudah ada jendela dashboard, jendela itu difokuskan dan diberi pesan;
-  bila tidak ada, `clients.openWindow`. Alamat di luar situs sendiri diabaikan.
+- `notificationclick`: bila sudah ada jendela dashboard, jendela itu difokuskan dan diberi pesan.
+  Halaman yang tidak menjawab dalam 2 detik (halaman galat, layar luring, aplikasi iPhone yang
+  baru saja dibuka) dipindahkan langsung. Bila tidak ada jendelanya, `clients.openWindow`. Alamat
+  di luar situs sendiri diabaikan.
 - Halaman yang menerima pesan itu langsung berpindah, kecuali ada isian yang sudah diketik atau
   modal terbuka: di sana muncul bilah "Ada kabar baru" dengan tombol **Buka**. Tidak ada ketikan
   yang hilang.
@@ -488,8 +501,9 @@ alasan: semua langganan lama mati sampai pemiliknya membuka dashboard lagi.
   "Perlu refund". Email dan tab Refund hari ini berperilaku sama.
 - Booking gratis yang dibatalkan masuk daftar refund dengan nominal Rp 0, jadi notifikasinya
   ikut berbunyi "Perlu refund". Ini kekeliruan lama di daftar refund, diperbaiki terpisah.
-- Dua orang yang membatalkan janji yang sama di detik yang sama bisa menghasilkan dua kabar.
-  Penulisan status batal tidak punya tanda pemenang, dan rancangan ini tidak mengubahnya.
+- Dua orang yang membatalkan janji yang sama, atau menandainya lunas, di detik yang sama bisa
+  menghasilkan dua kabar. Penulisan statusnya tidak punya tanda pemenang, dan rancangan ini
+  tidak mengubahnya.
 - Satu akun yang dipakai beberapa orang dihitung satu orang. Kalau salah satunya membatalkan
   janji, perangkat yang lain tidak dikabari.
 - Push tidak dijamin sampai. HP yang mati, hemat daya, atau tanpa internet bisa melewatkannya.

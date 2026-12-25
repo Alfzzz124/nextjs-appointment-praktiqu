@@ -120,7 +120,8 @@ Belum bisa dites sebelum rilis, jadi langkah ini wajib. Perlu satu Android dan s
 3. Dari akun admin klinik di perangkat lain, buat Janji Manual untuk psikolog itu. Psikolog menerima "Booking baru".
 4. Batalkan janji itu dari akun admin. Psikolog menerima "Janji dibatalkan" dan notifikasi lamanya tergantikan.
 5. Ketuk notifikasinya, sekali saat aplikasinya terbuka dan sekali saat tertutup. Yang terbuka harus daftar Appointments.
-6. Keluar dari akun, lalu buat satu janji lagi. Perangkat itu tidak boleh menerima apa pun.
+6. Keluar dari akun selagi satu notifikasi masih tampil. Notifikasi itu ikut hilang. Buat satu janji lagi: perangkat itu
+   tidak boleh menerima apa pun.
 
 ## Memeriksa pengiriman
 
@@ -141,8 +142,8 @@ berarti perangkatnya sudah tidak ada, dan barisnya sudah dihapus.
 Kegagalan dan env yang salah pasang:
 
 ```sql
-SELECT occurredAt, level, message, metadata
-FROM log_entries WHERE resource = 'push' AND level IN ('WARN', 'ERROR') ORDER BY occurredAt DESC LIMIT 20;
+SELECT occurredAt, level, message, resource, resourceId, metadata, LEFT(errorStack, 300) AS galat
+FROM log_entries WHERE message LIKE 'push:%' AND level IN ('WARN', 'ERROR') ORDER BY occurredAt DESC LIMIT 20;
 ```
 
 | Yang terlihat | Artinya |
@@ -150,7 +151,8 @@ FROM log_entries WHERE resource = 'push' AND level IN ('WARN', 'ERROR') ORDER BY
 | Kartu tidak muncul di Settings | Kunci belum terpasang atau tidak sah (cari `push: env tidak sah`), atau yang masuk super admin: kartunya memang tidak ada untuknya. |
 | `status: 403` | Kunci di server bukan kunci yang dipakai saat perangkat itu mendaftar. |
 | `status: null` | Server tidak bisa menjangkau layanan push, atau jawabannya lebih dari 10 detik. |
-| Tidak ada baris sama sekali | Tidak ada penerima yang menyalakannya, atau penerimanya adalah pelakunya sendiri. |
+| `push: kabar … gagal` | Satu kejadian tidak dikabarkan ke siapa pun, biasanya karena basis datanya sedang tidak bisa dibaca. Sebabnya di kolom `galat`. Booking dan pembayarannya sendiri tidak terpengaruh. |
+| Tidak ada baris di kedua kueri | Tidak ada penerima yang menyalakannya, atau penerimanya adalah pelakunya sendiri. |
 
 ## Mematikan
 
@@ -159,7 +161,15 @@ terpengaruh. Kartunya hilang dari Settings paling lama satu jam kemudian. Perang
 aktif lagi begitu kunci yang **sama** dipasang kembali.
 
 **Jangan mengganti kunci tanpa alasan.** Langganan lama terikat pada kunci lama. Perangkatnya baru menerima kabar lagi
-setelah pemiliknya masuk ke dashboard di sana.
+setelah pemiliknya masuk ke dashboard di sana. Kalau terpaksa diganti, kosongkan juga kunci yang diingat frontend selama
+satu jam. Tanpa itu, yang masuk dalam satu jam pertama mendaftar lagi dengan kunci lama:
+
+```bash
+ssh praktiqu-laravel 'cd ~/domains/appointment.praktiqu.com/app && php artisan cache:forget notifikasi:kunci-publik'
+```
+
+Perintah ini belum pernah dicoba di server itu. Kalau gagal, ingatannya habis sendiri setelah satu jam, dan yang
+terlanjur mendaftar dengan kunci lama ikut benar saat ia masuk berikutnya.
 
 Membatalkan seluruhnya: revert PR frontend, lalu PR backend, lalu `DROP TABLE push_subscriptions`. Tabel itu tidak ditunjuk
 tabel lain.
