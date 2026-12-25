@@ -19,6 +19,7 @@ import { GET as practicesGet } from '@/app/api/v1/practices/route';
 import { GET as emailTemplatesGet } from '@/app/api/v1/email-templates/route';
 import { GET as interventionPlansGet } from '@/app/api/v1/intervention-plans/route';
 import { GET as sessionNotesGet } from '@/app/api/v1/session-notes/route';
+import { GET as pushPublicKeyGet } from '@/app/api/v1/push/public-key/route';
 
 const noAuthReq = (url: string) => new NextRequest(url);
 
@@ -31,6 +32,7 @@ describe('auth guard — unauthenticated requests are rejected', () => {
     ['email-templates', emailTemplatesGet as never, 'http://localhost/api/v1/email-templates'],
     ['intervention-plans', interventionPlansGet as never, 'http://localhost/api/v1/intervention-plans'],
     ['session-notes', sessionNotesGet as never, 'http://localhost/api/v1/session-notes'],
+    ['push/public-key', pushPublicKeyGet as never, 'http://localhost/api/v1/push/public-key'],
   ];
 
   it.each(cases)('%s GET without a token → 401/403', async (_name, handler, url) => {

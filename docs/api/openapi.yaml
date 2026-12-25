@@ -14894,6 +14894,310 @@ paths:
               schema:
                 $ref: '#/components/schemas/StandardResponse'
       security: []
+  /api/v1/push/public-key:
+    get:
+      tags:
+        - push
+      summary: VAPID public key for Web Push
+      description: >-
+        Kunci untuk `pushManager.subscribe`. `null` selama notifikasi belum dipasang di server. PROFESSIONAL,
+        CLINIC_ADMIN, dan RECEPTIONIST; peran lain 403.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Public key
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      publicKey:
+                        type: string
+                        nullable: true
+                    required:
+                      - publicKey
+                required:
+                  - data
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+  /api/v1/push/subscriptions:
+    post:
+      tags:
+        - push
+      summary: Save or refresh the caller's device
+      description: >-
+        Isinya dari `PushSubscription.toJSON()`. PROFESSIONAL, CLINIC_ADMIN, dan RECEPTIONIST; peran lain 403.
+        Endpoint yang sama dari akun lain berpindah ke pemanggil; paling banyak 10 perangkat per akun, yang
+        paling lama tidak diperbarui diganti. `test: true` mengirim satu notifikasi uji dan melaporkan
+        hasilnya di `data.test`. 422 `validation_failed` (`p256dh` 65 bita, `auth` 16 bita) atau
+        `push_service_unsupported` (bukan layanan push Google, Apple, Mozilla, atau Microsoft); 503
+        `push_not_configured`; 400 `invalid_json`.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                endpoint:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                keys:
+                  type: object
+                  properties:
+                    p256dh:
+                      type: string
+                    auth:
+                      type: string
+                  required:
+                    - p256dh
+                    - auth
+                userAgent:
+                  type: string
+                  nullable: true
+                  maxLength: 2048
+                test:
+                  type: boolean
+              required:
+                - endpoint
+                - keys
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      test:
+                        type: string
+                        nullable: true
+                        enum:
+                          - sent
+                          - failed
+                    required:
+                      - test
+                required:
+                  - data
+        '400':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '422':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '503':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+  /api/v1/push/subscriptions/{hash}:
+    delete:
+      tags:
+        - push
+      summary: Forget one of the caller's devices
+      description: >-
+        `hash` = sha256 heksadesimal dari `endpoint`. PROFESSIONAL, CLINIC_ADMIN, dan RECEPTIONIST; peran lain
+        403. 204 juga bila perangkatnya sudah tidak ada atau milik orang lain (yang tidak dihapus). 404 bila
+        `hash` bukan 64 digit heksadesimal huruf kecil.
+      security:
+        - bearerAuth: []
+      parameters:
+        - schema:
+            type: string
+            pattern: ^[0-9a-f]{64}$
+          required: true
+          name: hash
+          in: path
+      responses:
+        '204':
+          description: Forgotten
+        '401':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '403':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
+        '404':
+          description: RFC-7807 problem detail
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                  title:
+                    type: string
+                  status:
+                    type: integer
+                  detail:
+                    type: string
+                required:
+                  - type
+                  - title
+                  - status
   /api/v1/ratings:
     get:
       tags:

@@ -132,6 +132,7 @@ export const ID_BLOCKS: readonly Row[] = [
   [9_480_000, 'integration/packages/fase-3.test.ts', 'service_packages, package_purchases (by doctorId), payment_orders (by wcOrderId), booking_idempotency_keys (paket-bayar:/paket-staf: per pembelian), kc_appointments (by doctor_id), wp_users, wp_usermeta'],
   [9_500_000, 'integration/push/push-store.test.ts', 'push_subscriptions (by wpUserId)'],
   [9_510_000, 'integration/push/push-recipients.test.ts', 'push_subscriptions, users (by wpUserId), kc_clinics, kc_doctor_clinic_mappings, kc_receptionist_clinic_mappings, wp_users, wp_usermeta'],
+  [9_520_000, 'integration/push/push-routes.test.ts', 'push_subscriptions, users (by wpUserId), kc_clinics, kc_doctor_clinic_mappings, wp_users, wp_usermeta'],
 ];
 
 export interface IdBlock {

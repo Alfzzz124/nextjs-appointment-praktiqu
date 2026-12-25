@@ -94,6 +94,12 @@ import {
   staffScheduledResponseSchema,
   staffSessionBodySchema,
 } from '../src/services/packages/staff-validation';
+import {
+  endpointHashSchema,
+  publicKeyResponseSchema,
+  subscribeBodySchema,
+  subscribeResponseSchema,
+} from '../src/services/push/validation';
 
 const SPEC_PATH = resolve(process.cwd(), 'docs/api/openapi.yaml');
 const CHECK_ONLY = process.argv.includes('--check');
@@ -117,6 +123,8 @@ const OWNED_PREFIXES = [
   '/api/v1/internal/package-sessions',
   // Paket sesi fase 3 — API staf, milik generator sejak lahir (/api/v1/clients sudah dimiliki).
   '/api/v1/package-purchases',
+  // Notifikasi push — milik generator sejak lahir.
+  '/api/v1/push',
 ];
 
 const registry = new OpenAPIRegistry();
@@ -1343,6 +1351,50 @@ registry.registerPath({
   security: auth,
   request: { params: z.object({ id: clientIdParam }) },
   responses: { 200: json(packageQuotaResponseSchema, 'Quota'), 400: problem, 401: problem, 403: problem },
+});
+
+/* ------------------------------------------------------------------ */
+/* Notifikasi push (spec 2026-12-24-notifikasi-push §10)               */
+/* ------------------------------------------------------------------ */
+
+const PUSH_ROLE_NOTE = 'PROFESSIONAL, CLINIC_ADMIN, dan RECEPTIONIST; peran lain 403.';
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/v1/push/public-key',
+  tags: ['push'],
+  summary: 'VAPID public key for Web Push',
+  description: `Kunci untuk \`pushManager.subscribe\`. \`null\` selama notifikasi belum dipasang di server. ${PUSH_ROLE_NOTE}`,
+  security: auth,
+  responses: { 200: json(publicKeyResponseSchema, 'Public key'), 401: problem, 403: problem },
+});
+
+registry.registerPath({
+  method: 'post',
+  path: '/api/v1/push/subscriptions',
+  tags: ['push'],
+  summary: "Save or refresh the caller's device",
+  description:
+    `Isinya dari \`PushSubscription.toJSON()\`. ${PUSH_ROLE_NOTE} Endpoint yang sama dari akun lain berpindah ke pemanggil; ` +
+    'paling banyak 10 perangkat per akun, yang paling lama tidak diperbarui diganti. `test: true` mengirim satu notifikasi ' +
+    'uji dan melaporkan hasilnya di `data.test`. 422 `validation_failed` (`p256dh` 65 bita, `auth` 16 bita) atau ' +
+    '`push_service_unsupported` (bukan layanan push Google, Apple, Mozilla, atau Microsoft); 503 `push_not_configured`; 400 `invalid_json`.',
+  security: auth,
+  request: { body: { content: { 'application/json': { schema: subscribeBodySchema } }, required: true } },
+  responses: { 200: json(subscribeResponseSchema, 'Saved'), 400: problem, 401: problem, 403: problem, 422: problem, 503: problem },
+});
+
+registry.registerPath({
+  method: 'delete',
+  path: '/api/v1/push/subscriptions/{hash}',
+  tags: ['push'],
+  summary: "Forget one of the caller's devices",
+  description:
+    `\`hash\` = sha256 heksadesimal dari \`endpoint\`. ${PUSH_ROLE_NOTE} 204 juga bila perangkatnya sudah tidak ada atau milik ` +
+    'orang lain (yang tidak dihapus). 404 bila `hash` bukan 64 digit heksadesimal huruf kecil.',
+  security: auth,
+  request: { params: z.object({ hash: endpointHashSchema }) },
+  responses: { 204: { description: 'Forgotten' }, 401: problem, 403: problem, 404: problem },
 });
 
 type Spec = {
