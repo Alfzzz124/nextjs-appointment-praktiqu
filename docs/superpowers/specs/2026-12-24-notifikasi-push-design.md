@@ -540,8 +540,10 @@ itu ternyata keliru.
 - Admin menerima "Persetujuan belum dijawab" satu jam sesudah permintaan, juga untuk sesi yang
   dekat (§3.10). Rancangan yang disetujui menahan kabar ini tanpa pernah menyusulkannya. → satu
   kabar tambahan untuk booking mendadak.
-- Klinik yang satu-satunya adminnya psikolog pemilik (§2): tidak ada yang menerima "Perlu
-  refund" dan "Paket lunas". Psikolognya tetap menerima "Booking baru". → hanya tahu dari email.
+- Klinik yang tidak punya akun admin selain psikolog pemiliknya (§2): "Perlu refund" dan
+  "Persetujuan belum dijawab" tidak sampai ke siapa pun, dan pembayaran paket hanya ke
+  resepsionis kalau ada. Kabar janjinya sendiri tetap sampai ke psikolognya. → refund dan
+  persetujuan masih dikirim lewat email; pembayaran paket hanya terlihat di dashboard.
 - Klien yang membatalkan booking-nya sendiri sebelum dibayar: diam, juga lewat endpoint yang
   butuh login. → staf tidak tahu pembatalan booking yang memang belum pernah dikabarkan.
 - Booking yang dibayar online sesudah staf menandainya lunas: diam. → klinik tidak dikabari
