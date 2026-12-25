@@ -130,14 +130,16 @@ Rincian:
   menghasilkan "Perlu refund" untuk admin.
 - **Pembelian paket yang belum lunas dilepas** (`releaseSessions`, otomatis atau oleh staf):
   diam, kecuali untuk janji yang sudah pernah dikabarkan. Itu janji yang ditandai lunas manual
-  (BOOKED) atau yang menunggu persetujuan. Pembatalannya dikabarkan seperti 10.
+  (BOOKED) atau yang menunggu persetujuan. Pembatalannya dikabarkan seperti 10, termasuk yang
+  gagal dibatalkan saat itu, dengan alasan yang sama seperti 18.
 - **Sesi awal paket (16):** webhook dan polling bisa mengonfirmasi sesi yang sama berselang-
   seling, jadi hitungan "yang dikonfirmasi panggilan ini" bisa separuh. Pemenang
   `activatePurchase` mengabarkan semua janji terjadwal pembelian itu, sekali.
 - **Klien membatalkan booking yang belum dibayar (10): diam.** Psikolog dan klinik belum pernah
   mendengar booking itu. Tandanya: status sebelumnya PENDING dan tidak ada catatan persetujuan.
   Staf yang membatalkan janji PENDING tetap dikabarkan, karena bisa jadi itu Janji Manual yang
-  sudah diumumkan.
+  sudah diumumkan. Aturan yang sama berlaku bila klien membatalkannya lewat endpoint yang butuh
+  login.
 - **`cancelPublicAppointment` hari ini tidak punya tombol di frontend**; klien hanya bisa
   membatalkan sesi paket (`cancelFromLink`). Tetap disambungkan, karena endpoint-nya terbuka.
   Janji Manual yang belum lunas dan dibatalkan lewat sana ikut diam: tidak ada catatan bahwa
@@ -218,7 +220,7 @@ notifikasi bisa dibaca belakangan.
 | Perlu refund | `{waktu} · {psikolog} · dibayar setelah dibatalkan` |
 | Perlu refund | `Paket sesi · {psikolog} · dibatalkan klinik` atau `· dibayar setelah dibatalkan` |
 | Persetujuan belum dijawab | `{waktu} · {psikolog}` |
-| Janji dibatalkan | `{waktu} · {psikolog} · dibatalkan klien` (atau `psikolog`, `klinik`), atau `· paketnya tidak dibayar` |
+| Janji dibatalkan | `{waktu} · {psikolog} · dibatalkan klien` (atau `psikolog`, `klinik`), `· ditolak psikolog` (atau `klinik`), atau `· paketnya tidak dibayar` |
 | Jadwal dipindah | `{waktu lama} → {waktu baru} · {psikolog}` |
 | 5 janji dibatalkan | `{psikolog}` atau `Beberapa psikolog`; untuk admin ditambah ` · 2 perlu refund` |
 
@@ -231,6 +233,7 @@ super admin, dan psikolog pemilik yang sedang mengelola klinik.
 | Notifikasi | Tujuan |
 |---|---|
 | Perlu persetujuan Anda | `/persetujuan/t/{token}`, tautan yang sama dengan email |
+| 3 sesi baru, sebagian perlu persetujuan | halaman Persetujuan |
 | Perlu refund (janji) | tab Perlu refund di halaman Persetujuan |
 | Persetujuan belum dijawab | halaman Persetujuan untuk booking itu |
 | Paket sesi lunas, perlu refund (paket) | Paket Klien |
