@@ -3,7 +3,10 @@ import { lastInsertIdNumber } from '@/lib/last-insert-id';
 import { KcError } from '@/lib/kc-response';
 import { sendEmail } from '@/lib/email';
 import type { KcActor } from '@/services/billing/kc-actor';
-import type { FollowupScope } from '@/services/billing/followup-scope';
+import { assertCreateInScope } from '@/services/billing/create-scope';
+import { followupScopeFor, type FollowupScope } from '@/services/billing/followup-scope';
+import { assertEncounterInScope } from '@/services/billing/prescription.service';
+import { escapeHtml } from '@/services/session/reminder-email';
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -200,6 +203,7 @@ export async function createChain(input: ChainCreateInput, kc: KcActor): Promise
     ? kc.wpUserId
     : BigInt(input.doctorId ?? Number(kc.wpUserId));
   if (!clinicId || clinicId <= 0n) throw new KcError('clinicId is required', 400);
+  await assertCreateInScope(input, kc);
 
   const id = await prisma.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(
@@ -316,9 +320,21 @@ export async function createFollowup(input: FollowupCreateInput, kc: KcActor): P
     ? kc.wpUserId
     : BigInt(input.doctorId ?? Number(kc.wpUserId));
   if (!clinicId || clinicId <= 0n) throw new KcError('clinicId is required', 400);
+  await assertCreateInScope(input, kc);
 
-  // A followup must belong to an in-scope chain.
-  await assertChainInScope(input.chainId, kc.actor.role === 'SUPER_ADMIN' ? null : { clinicId, doctorId: kc.actor.role === 'PROFESSIONAL' ? doctorId : undefined });
+  // A followup must belong to an in-scope chain, and be about the client that chain is about.
+  const chain = await assertChainInScope(input.chainId, kc.actor.role === 'SUPER_ADMIN' ? null : { clinicId, doctorId: kc.actor.role === 'PROFESSIONAL' ? doctorId : undefined });
+  if (Number(chain.patient_id) !== input.patientId) throw new KcError('Patient not found', 404);
+
+  // So must what it refers to: the same client's, and within the caller's own scope.
+  if (input.encounterId) {
+    const encounter = await assertEncounterInScope(input.encounterId, kc);
+    if (encounter.patient_id !== input.patientId) throw new KcError('Encounter not found', 404);
+  }
+  if (input.parentFollowupId) {
+    const parent = await getFollowup(input.parentFollowupId, followupScopeFor(kc));
+    if (parent.patient_id !== input.patientId) throw new KcError('Followup not found', 404);
+  }
 
   const id = await prisma.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(
@@ -523,10 +539,10 @@ export async function sendReminderNow(followupId: number, kc: KcActor, scope: Fo
   const clinicName = f.clinic_name ?? 'your clinic';
   const reason = f.reason ?? 'a follow-up';
   const subject = `Follow-up reminder from ${clinicName}`;
-  const html = `<p>Hello ${f.patient_name ?? ''},</p>
-<p>This is a reminder about your follow-up: ${reason}.</p>
+  const html = `<p>Hello ${escapeHtml(f.patient_name ?? '')},</p>
+<p>This is a reminder about your follow-up: ${escapeHtml(reason)}.</p>
 <p>Suggested date: ${f.suggested_date_utc ?? ''}.</p>
-<p>— ${clinicName}</p>`;
+<p>— ${escapeHtml(clinicName)}</p>`;
   const text = `Follow-up reminder: ${reason}. Suggested date: ${f.suggested_date_utc ?? ''}. — ${clinicName}`;
 
   const emailReminders = reminders.filter((r) => r.channel === 'email');

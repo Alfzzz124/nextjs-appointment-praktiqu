@@ -1,6 +1,14 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { assertTestDb, seedFollowupChain, seedFollowup, cleanup, useIdBlock } from './fixtures';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+
+// The real sender (which only logs without RESEND_API_KEY), with its calls recorded.
+vi.mock('@/lib/email', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/email')>();
+  return { ...actual, sendEmail: vi.fn(actual.sendEmail) };
+});
+
+import { assertTestDb, seedFollowupChain, seedFollowup, seedPatient, cleanup, useIdBlock } from './fixtures';
 import { prisma } from '@/lib/db';
+import { sendEmail } from '@/lib/email';
 import {
   createChain, getChain, createFollowup, getFollowup, listFollowups,
   completeFollowup, bulkSetFollowupStatus, listDueFollowups, listActivity,
@@ -136,5 +144,26 @@ describe('followup.service', () => {
     await createReminder(Number(f.id), { reminderType: 'sms-alert', offsetDays: 0, channel: 'sms' }, scopeSuper);
 
     await expect(sendReminderNow(Number(f.id), kcSuper, scopeSuper)).rejects.toMatchObject({ httpStatus: 501 });
+  });
+
+  it('sendReminderNow puts the reason, client name and clinic name in the email as text, not HTML', async () => {
+    const clinicId = BASE + 90, patientId = BASE + 91;
+    await prisma.kcClinic.create({
+      data: { id: BigInt(clinicId), name: 'Klinik <i>Damai</i>', clinicAdminId: 0n, clinicLogo: 0n, status: 1, createdAt: new Date() } as any,
+    });
+    await seedPatient({ id: patientId, name: 'Ani <u>Putri</u>' });
+    const chain = await seedFollowupChain({ id: BASE + 92, clinicId, doctorId: DOCTOR, patientId });
+    const reason = '<a href="https://evil.test">Klik di sini</a>';
+    const f = await seedFollowup({ id: BASE + 93, chainId: chain.id, clinicId, doctorId: DOCTOR, patientId, reason });
+
+    vi.mocked(sendEmail).mockClear();
+    await sendReminderNow(Number(f.id), kcSuper, scopeSuper);
+
+    const { html, text } = vi.mocked(sendEmail).mock.calls[0][0];
+    expect(html).toContain('&lt;a href=&quot;https://evil.test&quot;&gt;Klik di sini&lt;/a&gt;');
+    // The template's own paragraphs are the only markup left.
+    expect(html.replace(/<\/?p>/g, '')).not.toMatch(/[<>]/);
+    // The plain-text part is never rendered as HTML, so it keeps what was typed.
+    expect(text).toContain(reason);
   });
 });

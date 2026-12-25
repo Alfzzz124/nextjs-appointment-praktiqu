@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/db';
 import { KcError } from '@/lib/kc-response';
 import type { KcActor } from '@/services/billing/kc-actor';
+import { assertCreateInScope } from '@/services/billing/create-scope';
 import {
   ENCOUNTER_STATUS,
   createEncounter as wpCreateEncounter,
@@ -142,6 +143,18 @@ export async function createEncounter(input: EncounterCreateInput, kc: KcActor):
     : BigInt(input.doctorId ?? Number(kc.wpUserId));
 
   if (!clinicId || clinicId <= 0n) throw new KcError('clinicId is required', 400);
+  await assertCreateInScope(input, kc);
+
+  // Closing an encounter emails its notes to the client of the APPOINTMENT, so that has to
+  // be this client's, with this psychologist. The scope also holds clinic staff to sessions
+  // of their own clinic.
+  if (input.appointmentId) {
+    const appointment = await prisma.kcAppointment.findFirst({
+      where: { id: BigInt(input.appointmentId), patientId: BigInt(input.patientId), doctorId, ...encounterScopeFor(kc) },
+      select: { id: true },
+    });
+    if (!appointment) throw new KcError('Appointment not found', 404);
+  }
 
   // Through the plugin, not Prisma: `kc_encounter_save` carries KiviCare's own
   // bookkeeping, and a direct INSERT fires none of it.
