@@ -28,13 +28,6 @@ import {
 } from './service';
 import * as store from './store';
 
-/**
- * A request younger than this is not pushed as unanswered (spec 2026-12-24 §3.10). For a session
- * less than a day away the first run is a minute after the payment, and the clinic's payment
- * notification has just said it waits for the psychologist.
- */
-const UNANSWERED_AFTER_MS = 3_600_000;
-
 export async function handleApprovalReminder(data: Record<string, unknown>, now: Date = new Date()): Promise<void> {
   // Crosses a JSON boundary from WordPress, which may send "7". Coerced, then checked.
   const appointmentId = Number(data.appointmentId);
@@ -139,8 +132,8 @@ export async function handleApprovalReminder(data: Record<string, unknown>, now:
     // on every run. The queue still shows the booking to the super admin.
     await store.markEscalated(appointmentId, now);
     escalated = admin ? 'sent' : 'no_admin';
-    if (now.getTime() - approval.requestedAt.getTime() >= UNANSWERED_AFTER_MS) void pushApprovalUnanswered(row);
   }
+  if (plan.pushAdmins) void pushApprovalUnanswered(row);
 
   if (plan.nextRunAt) await scheduleReminder(appointmentId, plan.nextRunAt);
 

@@ -131,18 +131,22 @@ describe('kabar notifikasi "persetujuan belum dijawab"', () => {
     expect(push.pushApprovalUnanswered).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['semenit', 1, 0],
-    ['59 menit', 59, 0],
-    ['satu jam', 60, 1],
-  ])('sesi kurang dari sehari lagi, diminta %s yang lalu', async (_nama, minutes, times) => {
-    // Pekerjaan pertamanya berjalan semenit sesudah lunas; "Pembayaran masuk" sudah berkata "menunggu persetujuan".
-    const now = at(60);
-    store.findApproval.mockResolvedValue(record({ requestedAt: new Date(now.getTime() - minutes * 60_000) }));
-    await handleApprovalReminder({ appointmentId: 7 }, now);
-    expect(store.markEscalated).toHaveBeenCalledTimes(1);
-    expect(recipients()).toContain('admin@klinik.test');
-    expect(push.pushApprovalUnanswered).toHaveBeenCalledTimes(times);
+  it('sesi kurang dari sehari lagi: emailnya semenit sesudah lunas, notifikasinya satu jam sesudahnya', async () => {
+    const soon = row({ slotDate: '2026-10-20', startTime: '18:00:00' }); // T0 + 8 jam
+    sessions.findSessionById.mockResolvedValue(soon);
+    const first = new Date(T0.getTime() + 60_000);
+    await handleApprovalReminder({ appointmentId: 7 }, first);
+    expect(recipients()).toEqual(['admin@klinik.test']);
+    // "Pembayaran masuk" baru saja berkata "menunggu persetujuan psikolog".
+    expect(push.pushApprovalUnanswered).not.toHaveBeenCalled();
+    expect(jobsClient.jobs.enqueue.mock.calls.map(([j]) => j.runAt)).toEqual([at(1)]);
+
+    email.sendEmail.mockClear();
+    store.findApproval.mockResolvedValue(record({ escalatedAt: first }));
+    await handleApprovalReminder({ appointmentId: 7 }, at(1));
+    expect(push.pushApprovalUnanswered.mock.calls).toEqual([[soon]]);
+    expect(recipients()).toEqual([]);
+    expect(jobsClient.jobs.enqueue).toHaveBeenCalledTimes(1);
   });
 });
 
