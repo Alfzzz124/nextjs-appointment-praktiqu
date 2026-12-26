@@ -13,7 +13,7 @@ describe('susunSkripBerkas', () => {
     const s = susunSkripBerkas(c);
     expect(s).toContain('"$HOME/domains/endpoint.praktiqu.com"/hbuilds/current');
     expect(s).toContain('https://api-appointment.praktiqu.com/wp-json/');
-    for (const k of ['s1_build', 's2_api', 's2_wp', 's3_du', 'j4_jadwal', 'j4_google', 'a3_versi', 'a3_http']) {
+    for (const k of ['s1_build', 's2_api', 's2_wp', 's3_du', 's3_tolak', 'j4_jadwal', 'j4_google', 'a3_versi', 'a3_http']) {
       expect(s).toContain(`p ${k};`);
     }
     expect(s.trimEnd().endsWith('p selesai')).toBe(true);
